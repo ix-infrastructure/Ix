@@ -116,6 +116,12 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: ix-cli/package-lock.json
+      - name: Set up Ix CLI action (smoke test)
+        uses: ./.github/actions/setup-ix
+        with:
+          version: latest
+      - name: Verify Ix CLI is on PATH
+        run: ix --version
       - name: Install (ix-cli only — no native build needed)
         working-directory: ix-cli
         run: npm ci --silent
