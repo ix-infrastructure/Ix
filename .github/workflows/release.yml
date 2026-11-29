@@ -470,6 +470,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TARGET: ${{ matrix.target }}
+          EVENT_NAME: ${{ github.event_name }}
           NODE_PATH: ""
         run: |
           node --input-type=module - <<'CHECK'
@@ -484,7 +485,7 @@ jobs:
             process.exit(1);
           }
 
-          const { VERSION, TARGET, RUNNER_TEMP } = process.env;
+          const { VERSION, TARGET, EVENT_NAME, RUNNER_TEMP } = process.env;
           if (!RUNNER_TEMP) fail('RUNNER_TEMP is not set');
           const name = `ix-${VERSION}-${TARGET}`;
           const windows = process.platform === 'win32';
@@ -528,10 +529,25 @@ jobs:
           const letters = (text) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
           const used = new Set();
           // v0.14.0 and older tags have no grammarStatus(), and v0.14.0 cannot
-          // parse Kotlin (its query was fixed after it, in #1033). Rebuilding
-          // one still checks that every package is there and core-ingestion
-          // loads, and warns below that the rest was not checked.
+          // parse Kotlin (its query was fixed after it, in #1033). Only a manual
+          // rebuild of one of those may go without it: that still checks that
+          // every package is there and core-ingestion loads, and warns below
+          // that the rest was not checked. Anywhere else it must be there, or a
+          // bad archive would pass. This needs both the event and the version:
+          // a pull request builds 0.0.0-pr, which looks older than 0.14.0, and
+          // a new tag can be dispatched by hand. A version this cannot read
+          // counts as new.
           const hasStatus = typeof core.grammarStatus === 'function';
+          const [major, minor, patch] = (/^(\d+)\.(\d+)\.(\d+)(?:[-+]|$)/.exec(VERSION) ?? [])
+            .slice(1)
+            .map(Number);
+          const upTo0140 = major === 0 && (minor < 14 || (minor === 14 && patch === 0));
+          if (!hasStatus && !(EVENT_NAME === 'workflow_dispatch' && upTo0140)) {
+            problems.push(
+              'core-ingestion does not export grammarStatus(), so its grammars cannot be checked; '
+                + `only a manual rebuild of v0.14.0 or older may lack it (event ${EVENT_NAME}, version ${VERSION})`,
+            );
+          }
           const status = hasStatus ? core.grammarStatus() : [];
           for (const { language, loaded, package: named, reason } of status) {
             const dep = named
