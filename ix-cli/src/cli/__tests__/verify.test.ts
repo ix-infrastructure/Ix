@@ -7,6 +7,7 @@ import * as nodePath from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { IxHttpError } from "../../client/http-error.js";
 import { saveIngestBaseline } from "../ingest-baseline.js";
 import { fileIdentity, repoWorkspaceIdFor } from "../system.js";
 import { canonicalWorkspacePath, verifyRecordPath } from "../config.js";
@@ -313,6 +314,112 @@ describe("runVerify", () => {
     expect(JSON.stringify(report)).not.toMatch(/edge|predicate|CONTAINS/i);
     // The record is saved for status/doctor.
     expect(loadVerifyRecord(root)).toMatchObject({ graph: "diverged", files: 3, diverged: 1, stale: 1, divergedFiles: ["b.ts"] });
+  });
+
+  describe("reading several files at once", () => {
+    /** Three files: one missing a node, one with leftover nodes of two kinds (one kind only /v1/stats knows). */
+    async function threeFiles() {
+      const root = nodePath.join(home, "repo");
+      fs.mkdirSync(root);
+      fs.writeFileSync(nodePath.join(root, "a.ts"), "export function a() { return 1; }\n");
+      fs.writeFileSync(nodePath.join(root, "b.ts"), "export function b() { return 2; }\nexport class B {}\n");
+      fs.writeFileSync(nodePath.join(root, "c.ts"), "export function c() { return 3; }\n");
+      register(root);
+      const files = await Promise.all(["a.ts", "b.ts", "c.ts"].map((rel) => ingestedRows(root, rel, "ws1")));
+      const [a, b, c] = files as [typeof files[0], typeof files[0], typeof files[0]];
+      saveIngestBaseline(root, new Map(["a.ts", "b.ts", "c.ts"].map((f, i) => [nodePath.join(root, f), i])), 3,
+        new Date(), new Map(), a.extractor);
+      const fn = a.rows.find((r) => r.kind === "function")!;
+      const ghost = (id: string, kind: string) => ({ ...fn, id, kind, name: id });
+      const store = {
+        stats: true,
+        rows: [
+          ghost("ghost-z", "legacy_kind"), ghost("ghost-y", "function"), ghost("ghost-x", "class"),
+          ...a.rows, ...b.rows.filter((r) => r.kind !== "function"), ...c.rows,
+          // Holds "a.ts" in its path: the list's substring scope returns it too.
+          { ...fn, id: "nested", provenance: { ...fn.provenance, sourceUri: "lib/a.ts" } },
+        ],
+        hashes: [["a.ts", a.hash], ["b.ts", b.hash], ["c.ts", c.hash]]
+          .map(([uri, hash]) => ({ workspaceId: "ws1", uri: uri!, hash: hash! })),
+      };
+      return { root, store };
+    }
+
+    /** `fakeClient` plus the by-file route, counting its reads. */
+    function withRoute(store: Parameters<typeof fakeClient>[0], endpoint: string, truncated: string[] = []) {
+      const fake = fakeClient(store);
+      const reads: string[][] = [];
+      Object.assign(fake.client, {
+        endpoint,
+        async nodesByFile(uris: string[], opts: { workspaceId: string; excludeKinds?: string[] }) {
+          expect(opts).toEqual({ workspaceId: "ws1", excludeKinds: ["chunk"] });
+          reads.push(uris);
+          return { files: uris.map((uri) => ({
+            uri,
+            truncated: truncated.includes(uri),
+            nodes: truncated.includes(uri) ? [] : store.rows.filter((r) => r.kind !== "chunk" && r.provenance.sourceUri === uri),
+          })) };
+        },
+      });
+      return { ...fake, reads };
+    }
+
+    const now = () => new Date("2026-11-29T00:00:00Z");
+
+    it("reports exactly what the per-kind lists report, in one read", async () => {
+      const { root, store } = await threeFiles();
+      const perKind = fakeClient(store);
+      const before = await runVerify(perKind.client, root, { sample: 10, now });
+      expect(before.files.find((f) => f.path === "a.ts")!.extra).toHaveLength(3);
+      expect(before.files.find((f) => f.path === "b.ts")!.missing).toHaveLength(1);
+
+      const batched = withRoute(store, "http://by-file.example");
+      const after = await runVerify(batched.client, root, { sample: 10, now });
+      expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+      expect(batched.reads).toHaveLength(1);
+      expect(batched.calls).toEqual([]);
+      expect(perKind.calls.length).toBeGreaterThan(30);
+    });
+
+    it("lists a truncated file by kind, and only that one", async () => {
+      const { root, store } = await threeFiles();
+      const before = await runVerify(fakeClient(store).client, root, { sample: 10, now });
+      const batched = withRoute(store, "http://truncated.example", ["a.ts"]);
+      const after = await runVerify(batched.client, root, { sample: 10, now });
+      expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+      expect(new Set(batched.calls.map((c) => c.scope))).toEqual(new Set(["a.ts"]));
+    });
+
+    it("lists by kind on a backend without the route, and asks it only once", async () => {
+      const { root, store } = await threeFiles();
+      const before = await runVerify(fakeClient(store).client, root, { sample: 10, now });
+      const old = fakeClient(store);
+      let asked = 0;
+      Object.assign(old.client, {
+        endpoint: "http://old-backend.example",
+        async nodesByFile() { asked++; throw new IxHttpError(404, "not found"); },
+      });
+      for (let i = 0; i < 2; i++) {
+        expect(JSON.stringify(await runVerify(old.client, root, { sample: 10, now }))).toBe(JSON.stringify(before));
+      }
+      expect(asked).toBe(1);
+    });
+
+    it("lists by kind when the read fails or answers something else, without remembering it", async () => {
+      const { root, store } = await threeFiles();
+      const before = await runVerify(fakeClient(store).client, root, { sample: 10, now });
+      const flaky = fakeClient(store);
+      const answers = [async () => { throw new IxHttpError(500, "boom"); }, async () => ({ files: [null, { uri: "a.ts" }] })];
+      let asked = 0;
+      Object.assign(flaky.client, {
+        endpoint: "http://flaky.example",
+        async nodesByFile() { return answers[asked++]!(); },
+      });
+      for (let i = 0; i < 2; i++) {
+        expect(JSON.stringify(await runVerify(flaky.client, root, { sample: 10, now }))).toBe(JSON.stringify(before));
+      }
+      expect(asked).toBe(2);
+    });
   });
 
   it("diverged when the graph holds an extra node the re-parse does not (hash current)", async () => {
