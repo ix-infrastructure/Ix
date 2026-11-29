@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import chalk from "chalk";
 import { IxClient } from "../../client/api.js";
 import { createClient } from "../../client/factory.js";
+import { expandSoon, expandWidth } from "../../client/expand-coalescer.js";
 import { answerAmbiguous, resolveFileOrEntityFull, resolveFileOrReport, shownTarget, activeReadScope, ensureReadScope } from "../resolve.js";
 import type { ResolvedEntity } from "../resolve.js";
 import {
@@ -85,13 +86,13 @@ async function traceEdgeScore(
 ): Promise<number> {
   if (direction === "both") {
     const [upstream, downstream] = await Promise.all([
-      client.expand(nodeId, { direction: "in", predicates, hops: 1 }),
-      client.expand(nodeId, { direction: "out", predicates, hops: 1 }),
+      expandSoon(client, nodeId, { direction: "in", predicates, hops: 1 }),
+      expandSoon(client, nodeId, { direction: "out", predicates, hops: 1 }),
     ]);
     return upstream.nodes.length + downstream.nodes.length;
   }
 
-  const result = await client.expand(nodeId, {
+  const result = await expandSoon(client, nodeId, {
     direction: direction === "upstream" ? "in" : "out",
     predicates,
     hops: 1,
@@ -190,8 +191,10 @@ async function buildTraceTree(
     // One call per node for all predicates, split by edge predicate (as in
     // depends.ts — order and dedup are stable)
     predicates,
-    expand: (nodeId, p) => client.expand(nodeId, { direction, predicates: [p], hops: 1 }),
-    expandAll: (nodeId, ps) => client.expand(nodeId, { direction, predicates: ps, hops: 1 }),
+    // Read for nodes, and edges that touch `nodeId` only (`splitByPredicate`),
+    // so the walk's expands may share batch requests.
+    expand: (nodeId, p) => expandSoon(client, nodeId, { direction, predicates: [p], hops: 1 }),
+    expandAll: (nodeId, ps) => expandSoon(client, nodeId, { direction, predicates: ps, hops: 1 }),
     makeNode: (n, _p, { name, resolved, cycle }) => ({
       id: n.id,
       name: resolved ? name : n.id.slice(0, 8),
@@ -201,8 +204,16 @@ async function buildTraceTree(
       children: [],
       ...(cycle ? { cycle: true } : {}),
     }),
-    limiter,
+    limiter: limiter ?? traceLimiter(client),
   });
+}
+
+/**
+ * The walk's in-flight bound: `EXPAND_CONCURRENCY` as always, wider once the
+ * batch route answers, when open expands share requests (`expandWidth`).
+ */
+function traceLimiter(client: IxClient): Limiter {
+  return createLimiter(() => expandWidth(client, EXPAND_CONCURRENCY));
 }
 
 // ── Path search (BFS) ────────────────────────────────────────────────
@@ -260,13 +271,15 @@ export async function searchPath(
   // not change. What changes is that an entry's neighbours are requested as
   // soon as it is queued, a bounded number at a time, instead of when the
   // loop reaches it.
-  const limit = createLimiter(EXPAND_CONCURRENCY);
+  const limit = traceLimiter(client);
   let done = false;
   const noNodes = { nodes: [] as any[], edges: [] as any[] };
+  // Nodes, and the edges between `id` and each of them (`linkPredicate`):
+  // nothing a batch answer lacks.
   const neighbours = (id: string) => {
     const both = Promise.all([
-      limit(() => (done ? Promise.resolve(noNodes) : client.expand(id, { direction: "out", predicates, hops: 1 }))),
-      limit(() => (done ? Promise.resolve(noNodes) : client.expand(id, { direction: "in", predicates, hops: 1 }))),
+      limit(() => (done ? Promise.resolve(noNodes) : expandSoon(client, id, { direction: "out", predicates, hops: 1 }))),
+      limit(() => (done ? Promise.resolve(noNodes) : expandSoon(client, id, { direction: "in", predicates, hops: 1 }))),
     ]);
     both.catch(() => {}); // read later, or never once a route is found
     return both;
@@ -718,7 +731,7 @@ export function registerTraceCommand(program: Command): void {
         // ── Both: run up + down in parallel ────────────────────────
         if (doBoth) {
           // One limiter for both walks, so the in-flight bound is per command.
-          const limiter = createLimiter(EXPAND_CONCURRENCY);
+          const limiter = traceLimiter(client);
           const [upResult, downResult] = await Promise.all([
             buildTraceTree(client, target.id, { direction: "in", predicates, maxDepth, maxNodes, limiter }),
             buildTraceTree(client, target.id, { direction: "out", predicates, maxDepth, maxNodes, limiter }),

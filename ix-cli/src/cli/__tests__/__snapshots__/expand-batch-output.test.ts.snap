@@ -1,0 +1,542 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`ix 'context --from-issue' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix context --from-issue issue.md --format json
+exit: 0
+--- stdout
+{"schema":"ix-context-bundle/1","generatedAt":"<TIME>","target":{"id":"00000000-0000-4000-8000-000000000030","name":"loadConfig","kind":"function","resolutionMode":"issue","path":"src/config.ts"},"issue":{"startingPoints":[{"token":"loadConfig","id":"00000000-0000-4000-8000-000000000030","name":"loadConfig","kind":"function","path":"src/config.ts","lineStart":2,"lineEnd":2,"via":"identifier in issue"},{"token":"tick","id":"00000000-0000-4000-8000-000000000013","name":"tick","kind":"method","path":"src/engine.ts","lineStart":6,"lineEnd":6,"via":"identifier in issue"},{"token":"format","id":"00000000-0000-4000-8000-000000000023","name":"format","kind":"function","path":"src/util.ts","lineStart":5,"lineEnd":5,"via":"identifier in issue"}],"unresolved":["src/engine.ts","src/util.ts"],"fallback":false},"rankedFiles":[{"path":"src/config.ts","score":0,"reason":"no bm25 match; starting point (identifier in issue: loadConfig); boost 0.00; one hop from tick"},{"path":"src/engine.ts","score":0,"reason":"no bm25 match; starting point (identifier in issue: tick); boost 0.00; one hop from loadConfig"},{"path":"src/util.ts","score":0,"reason":"no bm25 match; starting point (identifier in issue: format); boost 0.00; one hop from loadConfig"},{"path":"src/app.ts","score":0,"reason":"no bm25 match; one hop from tick"}],"entities":[{"id":"00000000-0000-4000-8000-000000000030","name":"loadConfig","kind":"function","path":"src/config.ts","lineStart":2,"lineEnd":2,"stale":false,"score":10.761893419951873},{"id":"00000000-0000-4000-8000-000000000013","name":"tick","kind":"method","path":"src/engine.ts","lineStart":6,"lineEnd":6,"stale":false,"score":6.585393365962973},{"id":"00000000-0000-4000-8000-000000000023","name":"format","kind":"function","path":"src/util.ts","lineStart":5,"lineEnd":5,"stale":false,"score":6.585393365962973},{"id":"00000000-0000-4000-8000-000000000041","name":"run","kind":"function","path":"src/app.ts","lineStart":3,"lineEnd":3,"stale":false,"score":2.6594857824081237},{"id":"00000000-0000-4000-8000-000000000031","name":"saveConfig","kind":"function","path":"src/config.ts","lineStart":3,"lineEnd":3,"stale":false,"score":2.3187475484127775},{"id":"00000000-0000-4000-8000-000000000011","name":"start","kind":"method","path":"src/engine.ts","lineStart":4,"lineEnd":4,"stale":false,"score":0},{"id":"00000000-0000-4000-8000-000000000004","name":"app.ts","kind":"file","path":"src/app.ts","stale":false,"score":0},{"id":"00000000-0000-4000-8000-000000000005","name":"app.test.ts","kind":"file","path":"src/app.test.ts","stale":false,"score":0},{"id":"00000000-0000-4000-8000-000000000003","name":"config.ts","kind":"file","path":"src/config.ts","stale":false,"score":0}],"relationships":[{"src":"00000000-0000-4000-8000-000000000003","dst":"00000000-0000-4000-8000-000000000030","predicate":"CONTAINS"},{"src":"00000000-0000-4000-8000-000000000011","dst":"00000000-0000-4000-8000-000000000030","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000030","dst":"00000000-0000-4000-8000-000000000023","predicate":"CALLS"}],"claims":[],"decisions":[],"conflicts":[],"intents":[],"provenance":{"sourceUri":"src/config.ts","introducedRev":1,"historyLength":0,"stale":false},"freshness":{"stale":false,"classification":"unverified"},"evidence":[{"id":"target:00000000-0000-4000-8000-000000000030","kind":"target","source":"resolution","title":"loadConfig (function)","score":0,"reason":"resolved target — the bundle is centered on this entity","refs":["00000000-0000-4000-8000-000000000030"],"location":{"path":"src/config.ts","lineStart":2,"lineEnd":2}},{"id":"issue-starts","kind":"target","source":"issue.starts","title":"starting points: loadConfig (src/config.ts:2), tick (src/engine.ts:6), format (src/util.ts:5)","score":1000,"reason":"loadConfig: identifier in issue; tick: identifier in issue; format: identifier in issue; unresolved: src/engine.ts, src/util.ts","refs":["00000000-0000-4000-8000-000000000030","00000000-0000-4000-8000-000000000013","00000000-0000-4000-8000-000000000023"],"location":{"path":"src/config.ts","lineStart":2,"lineEnd":2}},{"id":"issue-ranked-files","kind":"structural","source":"issue.ranking","title":"ranked files: src/config.ts, src/engine.ts, src/util.ts, src/app.ts","score":1001,"reason":"bm25 against the issue text, starting points boosted by up to 10% of the best bm25 score, graph neighbours of a starting point boosted up to 10%; config.ts (no bm25 match; starting point (identifier in issue: loadConfig); boost 0.00; one hop from tick); engine.ts (no bm25 match; starting point (identifier in issue: tick); boost 0.00; one hop from loadConfig); util.ts (no bm25 match; starting point (identifier in issue: format); boost 0.00; one hop from loadConfig); app.ts (no bm25 match; one hop from tick)","refs":[]},{"id":"container:00000000-0000-4000-8000-000000000003","source":"facts.container","title":"container config.ts (file)","reason":"contains the target","refs":["00000000-0000-4000-8000-000000000003"],"location":{"path":"src/config.ts"},"kind":"structural","score":2000},{"id":"related-files","source":"facts.related","title":"related files: src/app.ts, src/app.test.ts","reason":"two steps from the target, ranked; app.ts via engine.ts, start; app.test.ts via app.ts","refs":["00000000-0000-4000-8000-000000000004","00000000-0000-4000-8000-000000000005"],"kind":"structural","score":2001},{"id":"used-by","source":"facts.callers","title":"used by (1 of 1): start (engine.ts)","reason":"calls, imports or references the target, most relevant first; src/engine.ts:4","refs":["00000000-0000-4000-8000-000000000011"],"count":{"shown":1,"total":1},"location":{"path":"src/engine.ts","lineStart":4,"lineEnd":4},"kind":"structural","score":2002},{"id":"provenance:00000000-0000-4000-8000-000000000030","kind":"provenance","source":"provenance + facts.history","title":"history length 0, introduced rev 1","score":5000,"reason":"provenance unknown, extractor unknown","refs":["00000000-0000-4000-8000-000000000030"]}],"budgets":{"maxEntities":50,"maxRelationships":100,"maxEvidence":25,"maxTokens":3000,"maxChars":6420,"format":"json"},"truncation":{"entitiesTruncated":0,"relationshipsTruncated":0,"evidenceTruncated":0,"charactersTruncated":0,"conflictsTruncated":0},"metadata":{"rankingRule":"issue-bm25"}}
+
+--- stderr
+"
+`;
+
+exports[`ix 'context --from-issue' > --format json > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000002","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000005","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000021","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000032","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000041","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000042","direction":"in","predicates":["CONTAINS"],"hops":2}",
+]
+`;
+
+exports[`ix 'context --from-issue' > --format text > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix context --from-issue issue.md --format text
+exit: 0
+--- stdout
+
+Context: loadConfig
+  kind:          function
+  path:          src/config.ts
+  classification:unverified
+  entities:      9
+  relationships: 3
+  claims:        0
+  decisions:     0
+  conflicts:     0
+  intents:       0
+  from issue:    3 starting point(s), 4 ranked files
+
+Evidence (highest relevance first)
+  [0] target — loadConfig (function)
+         src/config.ts:2 — resolved target — the bundle is centered on this entity
+  [1000] target — starting points: loadConfig (src/config.ts:2), tick (src/engine.ts:6), format (src/util.ts:5)
+         src/config.ts:2 — loadConfig: identifier in issue; tick: identifier in issue; format: identifier in issue; unresolved: src/engine.ts, src/util.ts
+  [1001] structural — ranked files: src/config.ts, src/engine.ts, src/util.ts, src/app.ts
+         bm25 against the issue text, starting points boosted by up to 10% of the best bm25 score, graph neighbours of a starting point boosted up to 10%; config.ts (no bm25 match; starting point (identifier in issue: loadConfig); boost 0.00; one hop from tick); engine.ts (no bm25 match; starting point (identifier in issue: tick); boost 0.00; one hop from loadConfig); util.ts (no bm25 match; starting point (identifier in issue: format); boost 0.00; one hop from loadConfig); app.ts (no bm25 match; one hop from tick)
+  [2000] structural — container config.ts (file)
+         src/config.ts — contains the target
+  [2001] structural — related files: src/app.ts, src/app.test.ts
+         two steps from the target, ranked; app.ts via engine.ts, start; app.test.ts via app.ts
+  [2002] structural — used by (1 of 1): start (engine.ts)
+         src/engine.ts:4 — calls, imports or references the target, most relevant first; src/engine.ts:4
+  [5000] provenance — history length 0, introduced rev 1
+         provenance unknown, extractor unknown
+
+Next
+  ix read src/config.ts:2-2
+  ix read src/engine.ts:4-4
+
+
+--- stderr
+"
+`;
+
+exports[`ix 'context --from-issue' > --format text > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000002","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000005","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000021","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000032","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000041","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000042","direction":"in","predicates":["CONTAINS"],"hops":2}",
+]
+`;
+
+exports[`ix 'context of a class' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix context Engine --format json
+exit: 0
+--- stdout
+{"schema":"ix-context-bundle/1","generatedAt":"<TIME>","target":{"id":"00000000-0000-4000-8000-000000000010","name":"Engine","kind":"class","resolutionMode":"exact","path":"src/engine.ts"},"entities":[{"id":"00000000-0000-4000-8000-000000000010","name":"Engine","kind":"class","path":"src/engine.ts","lineStart":3,"lineEnd":8,"stale":false},{"id":"00000000-0000-4000-8000-000000000013","name":"tick","kind":"method","path":"src/engine.ts","lineStart":6,"lineEnd":6,"stale":false},{"id":"00000000-0000-4000-8000-000000000011","name":"start","kind":"method","path":"src/engine.ts","lineStart":4,"lineEnd":4,"stale":false},{"id":"00000000-0000-4000-8000-000000000014","name":"reset","kind":"method","path":"src/engine.ts","lineStart":7,"lineEnd":7,"stale":false},{"id":"00000000-0000-4000-8000-000000000012","name":"stop","kind":"method","path":"src/engine.ts","lineStart":5,"lineEnd":5,"stale":false},{"id":"00000000-0000-4000-8000-000000000015","name":"boot","kind":"function","path":"src/engine.ts","lineStart":9,"lineEnd":9,"stale":false},{"id":"00000000-0000-4000-8000-000000000030","name":"loadConfig","kind":"function","path":"src/config.ts","lineStart":2,"lineEnd":2,"stale":false},{"id":"00000000-0000-4000-8000-000000000021","name":"clamp","kind":"method","path":"src/util.ts","lineStart":2,"lineEnd":2,"stale":false},{"id":"00000000-0000-4000-8000-000000000031","name":"saveConfig","kind":"function","path":"src/config.ts","lineStart":3,"lineEnd":3,"stale":false},{"id":"00000000-0000-4000-8000-000000000023","name":"format","kind":"function","path":"src/util.ts","lineStart":5,"lineEnd":5,"stale":false},{"id":"00000000-0000-4000-8000-000000000022","name":"lerp","kind":"method","path":"src/util.ts","lineStart":3,"lineEnd":3,"stale":false},{"id":"00000000-0000-4000-8000-000000000004","name":"app.ts","kind":"file","path":"src/app.ts","stale":false},{"id":"00000000-0000-4000-8000-000000000005","name":"app.test.ts","kind":"file","path":"src/app.test.ts","stale":false},{"id":"00000000-0000-4000-8000-000000000001","name":"engine.ts","kind":"file","path":"src/engine.ts","stale":false}],"relationships":[{"src":"00000000-0000-4000-8000-000000000001","dst":"00000000-0000-4000-8000-000000000010","predicate":"CONTAINS"},{"src":"00000000-0000-4000-8000-000000000010","dst":"00000000-0000-4000-8000-000000000011","predicate":"CONTAINS"},{"src":"00000000-0000-4000-8000-000000000010","dst":"00000000-0000-4000-8000-000000000012","predicate":"CONTAINS"},{"src":"00000000-0000-4000-8000-000000000010","dst":"00000000-0000-4000-8000-000000000013","predicate":"CONTAINS"},{"src":"00000000-0000-4000-8000-000000000010","dst":"00000000-0000-4000-8000-000000000014","predicate":"CONTAINS"},{"src":"00000000-0000-4000-8000-000000000011","dst":"00000000-0000-4000-8000-000000000021","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000011","dst":"00000000-0000-4000-8000-000000000030","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000012","dst":"00000000-0000-4000-8000-000000000031","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000013","dst":"00000000-0000-4000-8000-000000000022","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000013","dst":"00000000-0000-4000-8000-000000000023","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000015","dst":"00000000-0000-4000-8000-000000000010","predicate":"REFERENCES"}],"claims":[],"decisions":[],"conflicts":[],"intents":[],"provenance":{"sourceUri":"src/engine.ts","introducedRev":1,"historyLength":0,"stale":false},"freshness":{"stale":false,"classification":"unverified"},"evidence":[{"id":"target:00000000-0000-4000-8000-000000000010","kind":"target","source":"resolution","title":"Engine (class)","score":0,"reason":"resolved target — the bundle is centered on this entity","refs":["00000000-0000-4000-8000-000000000010"],"location":{"path":"src/engine.ts","lineStart":3,"lineEnd":8}},{"id":"container:00000000-0000-4000-8000-000000000001","source":"facts.container","title":"container engine.ts (file)","reason":"contains the target","refs":["00000000-0000-4000-8000-000000000001"],"location":{"path":"src/engine.ts"},"kind":"structural","score":2000},{"id":"member:00000000-0000-4000-8000-000000000013","source":"facts.members","title":"member tick","reason":"defined in the target; used by 3 across 2 other files","refs":["00000000-0000-4000-8000-000000000013"],"location":{"path":"src/engine.ts","lineStart":6,"lineEnd":6},"kind":"structural","score":2001},{"id":"member:00000000-0000-4000-8000-000000000011","source":"facts.members","title":"member start","reason":"defined in the target; used by 2 across 1 other file","refs":["00000000-0000-4000-8000-000000000011"],"location":{"path":"src/engine.ts","lineStart":4,"lineEnd":4},"kind":"structural","score":2002},{"id":"member:00000000-0000-4000-8000-000000000014","source":"facts.members","title":"member reset","reason":"defined in the target; used by 1 across 1 other file","refs":["00000000-0000-4000-8000-000000000014"],"location":{"path":"src/engine.ts","lineStart":7,"lineEnd":7},"kind":"structural","score":2003},{"id":"member:00000000-0000-4000-8000-000000000012","source":"facts.members","title":"member stop","reason":"defined in the target; used by 1 across 1 other file","refs":["00000000-0000-4000-8000-000000000012"],"location":{"path":"src/engine.ts","lineStart":5,"lineEnd":5},"kind":"structural","score":2004},{"id":"related-files","source":"facts.related","title":"related files: src/app.ts, src/app.test.ts","reason":"two steps from the target, ranked; app.ts via engine.ts, boot; app.test.ts via app.ts","refs":["00000000-0000-4000-8000-000000000004","00000000-0000-4000-8000-000000000005"],"kind":"structural","score":2005},{"id":"used-by","source":"facts.dependents","title":"used by (1 of 1): boot (engine.ts)","reason":"calls, imports or references the target, most relevant first; src/engine.ts:9","refs":["00000000-0000-4000-8000-000000000015"],"count":{"shown":1,"total":1},"location":{"path":"src/engine.ts","lineStart":9,"lineEnd":9},"kind":"structural","score":2006},{"id":"calls:00000000-0000-4000-8000-000000000030","kind":"structural","source":"facts.callees","title":"calls loadConfig","score":3003,"reason":"the target's member start calls this","refs":["00000000-0000-4000-8000-000000000030"],"location":{"path":"src/config.ts","lineStart":2,"lineEnd":2}},{"id":"calls:00000000-0000-4000-8000-000000000021","kind":"structural","source":"facts.callees","title":"calls clamp","score":3004,"reason":"the target's member start calls this","refs":["00000000-0000-4000-8000-000000000021"],"location":{"path":"src/util.ts","lineStart":2,"lineEnd":2}},{"id":"calls:00000000-0000-4000-8000-000000000031","kind":"structural","source":"facts.callees","title":"calls saveConfig","score":3005,"reason":"the target's member stop calls this","refs":["00000000-0000-4000-8000-000000000031"],"location":{"path":"src/config.ts","lineStart":3,"lineEnd":3}},{"id":"calls:00000000-0000-4000-8000-000000000023","kind":"structural","source":"facts.callees","title":"calls format","score":3006,"reason":"the target's member tick calls this","refs":["00000000-0000-4000-8000-000000000023"],"location":{"path":"src/util.ts","lineStart":5,"lineEnd":5}},{"id":"calls:00000000-0000-4000-8000-000000000022","kind":"structural","source":"facts.callees","title":"calls lerp","score":3007,"reason":"the target's member tick calls this","refs":["00000000-0000-4000-8000-000000000022"],"location":{"path":"src/util.ts","lineStart":3,"lineEnd":3}},{"id":"provenance:00000000-0000-4000-8000-000000000010","kind":"provenance","source":"provenance + facts.history","title":"history length 0, introduced rev 1","score":5000,"reason":"provenance unknown, extractor unknown","refs":["00000000-0000-4000-8000-000000000010"]}],"budgets":{"maxEntities":50,"maxRelationships":100,"maxEvidence":25,"maxTokens":3000,"maxChars":6420,"format":"json"},"truncation":{"entitiesTruncated":0,"relationshipsTruncated":0,"evidenceTruncated":0,"charactersTruncated":0,"conflictsTruncated":0},"metadata":{"rankingRule":"deterministic-tier"}}
+
+--- stderr
+"
+`;
+
+exports[`ix 'context of a class' > --format json > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000002","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000005","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"in","predicates":["CALLS","REFERENCES","IMPORTS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"out","predicates":["CALLS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000012","direction":"in","predicates":["CALLS","REFERENCES","IMPORTS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000012","direction":"out","predicates":["CALLS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS","REFERENCES","IMPORTS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CALLS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000014","direction":"in","predicates":["CALLS","REFERENCES","IMPORTS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000014","direction":"out","predicates":["CALLS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000015","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000021","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000022","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000031","direction":"in","predicates":["CONTAINS"],"hops":2}",
+]
+`;
+
+exports[`ix 'context of a class' > --format text > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix context Engine --format text
+exit: 0
+--- stdout
+
+Context: Engine
+  kind:          class
+  path:          src/engine.ts
+  classification:unverified
+  entities:      14
+  relationships: 11
+  claims:        0
+  decisions:     0
+  conflicts:     0
+  intents:       0
+
+Evidence (highest relevance first)
+  [0] target — Engine (class)
+         src/engine.ts:3-8 — resolved target — the bundle is centered on this entity
+  [2000] structural — container engine.ts (file)
+         src/engine.ts — contains the target
+  [2001] structural — member tick
+         src/engine.ts:6 — defined in the target; used by 3 across 2 other files
+  [2002] structural — member start
+         src/engine.ts:4 — defined in the target; used by 2 across 1 other file
+  [2003] structural — member reset
+         src/engine.ts:7 — defined in the target; used by 1 across 1 other file
+  [2004] structural — member stop
+         src/engine.ts:5 — defined in the target; used by 1 across 1 other file
+  [2005] structural — related files: src/app.ts, src/app.test.ts
+         two steps from the target, ranked; app.ts via engine.ts, boot; app.test.ts via app.ts
+  [2006] structural — used by (1 of 1): boot (engine.ts)
+         src/engine.ts:9 — calls, imports or references the target, most relevant first; src/engine.ts:9
+  [3003] structural — calls loadConfig
+         src/config.ts:2 — the target's member start calls this
+  [3004] structural — calls clamp
+         src/util.ts:2 — the target's member start calls this
+  [3005] structural — calls saveConfig
+         src/config.ts:3 — the target's member stop calls this
+  [3006] structural — calls format
+         src/util.ts:5 — the target's member tick calls this
+  [3007] structural — calls lerp
+         src/util.ts:3 — the target's member tick calls this
+  [5000] provenance — history length 0, introduced rev 1
+         provenance unknown, extractor unknown
+
+Next
+  ix read src/engine.ts:3-8
+  ix read src/engine.ts:6-6
+  ix read src/engine.ts:4-4
+
+
+--- stderr
+"
+`;
+
+exports[`ix 'context of a class' > --format text > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000002","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000005","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"in","predicates":["CALLS","REFERENCES","IMPORTS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"out","predicates":["CALLS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000012","direction":"in","predicates":["CALLS","REFERENCES","IMPORTS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000012","direction":"out","predicates":["CALLS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS","REFERENCES","IMPORTS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CALLS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000014","direction":"in","predicates":["CALLS","REFERENCES","IMPORTS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000014","direction":"out","predicates":["CALLS"],"hops":1,"limit":50}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000015","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000021","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000022","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000031","direction":"in","predicates":["CONTAINS"],"hops":2}",
+]
+`;
+
+exports[`ix 'context of a method' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix context tick --format json
+exit: 0
+--- stdout
+{"schema":"ix-context-bundle/1","generatedAt":"<TIME>","target":{"id":"00000000-0000-4000-8000-000000000013","name":"tick","kind":"method","resolutionMode":"exact","path":"src/engine.ts"},"entities":[{"id":"00000000-0000-4000-8000-000000000013","name":"tick","kind":"method","path":"src/engine.ts","lineStart":6,"lineEnd":6,"stale":false},{"id":"00000000-0000-4000-8000-000000000023","name":"format","kind":"function","path":"src/util.ts","lineStart":5,"lineEnd":5,"stale":false},{"id":"00000000-0000-4000-8000-000000000022","name":"lerp","kind":"method","path":"src/util.ts","lineStart":3,"lineEnd":3,"stale":false},{"id":"00000000-0000-4000-8000-000000000041","name":"run","kind":"function","path":"src/app.ts","lineStart":3,"lineEnd":3,"stale":false},{"id":"00000000-0000-4000-8000-000000000032","name":"spin","kind":"function","path":"src/config.ts","lineStart":4,"lineEnd":4,"stale":false},{"id":"00000000-0000-4000-8000-000000000042","name":"loop","kind":"function","path":"src/app.ts","lineStart":4,"lineEnd":4,"stale":false},{"id":"00000000-0000-4000-8000-000000000005","name":"app.test.ts","kind":"file","path":"src/app.test.ts","stale":false},{"id":"00000000-0000-4000-8000-000000000010","name":"Engine","kind":"class","path":"src/engine.ts","stale":false}],"relationships":[{"src":"00000000-0000-4000-8000-000000000010","dst":"00000000-0000-4000-8000-000000000013","predicate":"CONTAINS"},{"src":"00000000-0000-4000-8000-000000000013","dst":"00000000-0000-4000-8000-000000000022","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000013","dst":"00000000-0000-4000-8000-000000000023","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000032","dst":"00000000-0000-4000-8000-000000000013","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000041","dst":"00000000-0000-4000-8000-000000000013","predicate":"CALLS"},{"src":"00000000-0000-4000-8000-000000000042","dst":"00000000-0000-4000-8000-000000000013","predicate":"CALLS"}],"claims":[],"decisions":[],"conflicts":[],"intents":[],"provenance":{"sourceUri":"src/engine.ts","introducedRev":1,"historyLength":0,"stale":false},"freshness":{"stale":false,"classification":"unverified"},"evidence":[{"id":"target:00000000-0000-4000-8000-000000000013","kind":"target","source":"resolution","title":"tick (method)","score":0,"reason":"resolved target — the bundle is centered on this entity","refs":["00000000-0000-4000-8000-000000000013"],"location":{"path":"src/engine.ts","lineStart":6,"lineEnd":6}},{"id":"container:00000000-0000-4000-8000-000000000010","source":"facts.container","title":"container Engine (class)","reason":"contains the target","refs":["00000000-0000-4000-8000-000000000010"],"location":{"path":"src/engine.ts","lineStart":3,"lineEnd":8},"kind":"structural","score":2000},{"id":"related-files","source":"facts.related","title":"related files: src/app.test.ts","reason":"two steps from the target, ranked; app.test.ts via app.ts","refs":["00000000-0000-4000-8000-000000000005"],"kind":"structural","score":2001},{"id":"used-by","source":"facts.callers","title":"used by (3 of 3): run (app.ts), spin (config.ts), loop (app.ts)","reason":"calls, imports or references the target, most relevant first; src/app.ts:3, src/config.ts:4, src/app.ts:4","refs":["00000000-0000-4000-8000-000000000041","00000000-0000-4000-8000-000000000032","00000000-0000-4000-8000-000000000042"],"count":{"shown":3,"total":3},"location":{"path":"src/app.ts","lineStart":3,"lineEnd":3},"kind":"structural","score":2002},{"id":"calls:00000000-0000-4000-8000-000000000023","source":"facts.callees","title":"calls format","reason":"the target calls this","refs":["00000000-0000-4000-8000-000000000023"],"location":{"path":"src/util.ts","lineStart":5,"lineEnd":5},"kind":"structural","score":2003},{"id":"calls:00000000-0000-4000-8000-000000000022","source":"facts.callees","title":"calls lerp","reason":"the target calls this","refs":["00000000-0000-4000-8000-000000000022"],"location":{"path":"src/util.ts","lineStart":3,"lineEnd":3},"kind":"structural","score":2004},{"id":"provenance:00000000-0000-4000-8000-000000000013","kind":"provenance","source":"provenance + facts.history","title":"history length 0, introduced rev 1","score":5000,"reason":"provenance unknown, extractor unknown","refs":["00000000-0000-4000-8000-000000000013"]}],"budgets":{"maxEntities":50,"maxRelationships":100,"maxEvidence":25,"maxTokens":3000,"maxChars":6420,"format":"json"},"truncation":{"entitiesTruncated":0,"relationshipsTruncated":0,"evidenceTruncated":0,"charactersTruncated":0,"conflictsTruncated":0},"metadata":{"rankingRule":"deterministic-tier"}}
+
+--- stderr
+"
+`;
+
+exports[`ix 'context of a method' > --format json > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000005","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000032","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000041","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000042","direction":"in","predicates":["CONTAINS"],"hops":2}",
+]
+`;
+
+exports[`ix 'context of a method' > --format text > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix context tick --format text
+exit: 0
+--- stdout
+
+Context: tick
+  kind:          method
+  path:          src/engine.ts
+  classification:unverified
+  entities:      8
+  relationships: 6
+  claims:        0
+  decisions:     0
+  conflicts:     0
+  intents:       0
+
+Evidence (highest relevance first)
+  [0] target — tick (method)
+         src/engine.ts:6 — resolved target — the bundle is centered on this entity
+  [2000] structural — container Engine (class)
+         src/engine.ts:3-8 — contains the target
+  [2001] structural — related files: src/app.test.ts
+         two steps from the target, ranked; app.test.ts via app.ts
+  [2002] structural — used by (3 of 3): run (app.ts), spin (config.ts), loop (app.ts)
+         src/app.ts:3 — calls, imports or references the target, most relevant first; src/app.ts:3, src/config.ts:4, src/app.ts:4
+  [2003] structural — calls format
+         src/util.ts:5 — the target calls this
+  [2004] structural — calls lerp
+         src/util.ts:3 — the target calls this
+  [5000] provenance — history length 0, introduced rev 1
+         provenance unknown, extractor unknown
+
+Next
+  ix read src/engine.ts:6-6
+  ix read src/engine.ts:3-8
+  ix read src/app.ts:3-3
+
+
+--- stderr
+"
+`;
+
+exports[`ix 'context of a method' > --format text > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000005","direction":"both","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"both","predicates":["IMPORTS","CALLS","REFERENCES"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CALLS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000032","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000041","direction":"in","predicates":["CONTAINS"],"hops":2}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000042","direction":"in","predicates":["CONTAINS"],"hops":2}",
+]
+`;
+
+exports[`ix 'trace --downstream' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace main --downstream --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"main","kind":"function","path":"src/app.ts"},"direction":"downstream","kind":"mixed","depth":3,"tree":[{"name":"boot","kind":"function","path":"src/engine.ts","children":[{"name":"start","kind":"method","path":"src/engine.ts","children":[{"name":"loadConfig","kind":"function","path":"src/config.ts"},{"name":"clamp","kind":"method","path":"src/util.ts"}]},{"name":"Engine","kind":"class","path":"src/engine.ts","children":[{"name":"start","kind":"method","path":"src/engine.ts","cycle":true},{"name":"stop","kind":"method","path":"src/engine.ts"},{"name":"tick","kind":"method","path":"src/engine.ts"},{"name":"reset","kind":"method","path":"src/engine.ts"}]}]},{"name":"start","kind":"method","path":"src/engine.ts","cycle":true},{"name":"reset","kind":"method","path":"src/engine.ts","cycle":true}],"summary":{"nodes_visited":11,"max_depth":3,"depth_limited":true},"diagnostics":[{"code":"depth_limited","message":"Stopped descending at depth 3; there may be more below. Raise --depth to look further."}]}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --downstream' > --format json > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000014","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000015","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000021","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000040","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --downstream' > --format text > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace main --downstream --format text
+exit: 0
+--- stdout
+Resolved: function main
+
+Trace
+  Direction:        Downstream
+  Kind:             Mixed
+
+Path
+  main
+  ├─ function   boot
+  │  ├─ method     start (src/engine.ts)
+  │  │  ├─ function   loadConfig
+  │  │  └─ method     clamp
+  │  └─ class      Engine
+  │     ├─ method     start ↺
+  │     ├─ method     stop
+  │     ├─ method     tick
+  │     └─ method     reset (src/engine.ts)
+  ├─ method     start ↺
+  └─ method     reset ↺
+
+Summary
+  Nodes visited:    11
+  Max depth:        3
+  Depth-limited:    true (stopped descending at depth 3)
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --downstream' > --format text > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000014","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000015","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000021","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000030","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000040","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --to' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace main --to format --format json
+exit: 0
+--- stdout
+{"mode":"path","from":{"name":"main","kind":"function","path":"src/app.ts"},"to":{"name":"format","kind":"function","path":"src/util.ts"},"kind":"mixed","path":[{"name":"main","kind":"function"},{"name":"start","kind":"method","via":"CALLS"},{"name":"loadConfig","kind":"function","via":"CALLS"},{"name":"format","kind":"function","via":"CALLS"}],"summary":{"path_length":4}}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --to' > --format text > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace main --to format --format text
+exit: 0
+--- stdout
+Resolved: function main
+
+Trace
+  From:             main
+  To:               format
+  Kind:             Mixed
+
+Route
+  function   main
+  --CALLS--> method     start
+  --CALLS--> function   loadConfig
+  --CALLS--> function   format
+
+Summary
+  Path length:      4
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace, both directions' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace tick --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"tick","kind":"method","path":"src/engine.ts"},"direction":"both","kind":"mixed","depth":3,"upstream":{"tree":[{"name":"run","kind":"function","path":"src/app.ts","children":[{"name":"app.ts","kind":"file","path":"src/app.ts","children":[{"name":"app.test.ts","kind":"file","path":"src/app.test.ts"}]}]},{"name":"loop","kind":"function","path":"src/app.ts","children":[{"name":"run","kind":"function","path":"src/app.ts","cycle":true},{"name":"app.ts","kind":"file","path":"src/app.ts","cycle":true}]},{"name":"spin","kind":"function","path":"src/config.ts","children":[{"name":"run","kind":"function","path":"src/app.ts","cycle":true},{"name":"config.ts","kind":"file","path":"src/config.ts","children":[{"name":"engine.ts","kind":"file","path":"src/engine.ts"}]}]},{"name":"Engine","kind":"class","path":"src/engine.ts","children":[{"name":"boot","kind":"function","path":"src/engine.ts","children":[{"name":"main","kind":"function","path":"src/app.ts"},{"name":"engine.ts","kind":"file","path":"src/engine.ts","cycle":true}]},{"name":"engine.ts","kind":"file","path":"src/engine.ts","cycle":true}]}],"summary":{"nodes_visited":15,"max_depth":3,"depth_limited":true}},"downstream":{"tree":[{"name":"lerp","kind":"method","path":"src/util.ts"},{"name":"format","kind":"function","path":"src/util.ts"}],"summary":{"nodes_visited":2,"max_depth":2}},"diagnostics":[{"code":"depth_limited","message":"Stopped descending at depth 3; there may be more below. Raise --depth to look further."}]}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace, both directions' > --format json > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000015","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000022","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000032","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000041","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000042","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace, both directions' > --format text > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace tick --format text
+exit: 0
+--- stdout
+Resolved: method tick
+
+Trace
+  Direction:        Both
+  Kind:             Mixed
+
+Upstream
+  tick
+  ├─ function   run (src/app.ts)
+  │  └─ file       app.ts (src/app.ts)
+  │     └─ file       app.test.ts
+  ├─ function   loop
+  │  ├─ function   run ↺
+  │  └─ file       app.ts ↺
+  ├─ function   spin
+  │  ├─ function   run ↺
+  │  └─ file       config.ts
+  │     └─ file       engine.ts (src/engine.ts)
+  └─ class      Engine
+     ├─ function   boot
+     │  ├─ function   main
+     │  └─ file       engine.ts ↺
+     └─ file       engine.ts ↺
+
+Downstream
+  tick
+  ├─ method     lerp
+  └─ function   format
+
+Summary
+  Nodes visited:    17
+  Max depth:        3
+  Depth-limited:    true (stopped descending at depth 3)
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace, both directions' > --format text > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000015","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000022","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000023","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000032","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000041","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000042","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;

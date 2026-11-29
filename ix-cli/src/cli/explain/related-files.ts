@@ -1,6 +1,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import type { IxClient } from "../../client/api.js";
+import { expandSoon, expandWidth } from "../../client/expand-coalescer.js";
 import { relativePath } from "../format.js";
 import type { EntityLocation } from "./facts.js";
 
@@ -140,8 +141,10 @@ export async function collectRelatedFiles(
         .slice(0, MAX_NEIGHBOUR_SEEDS)
         .map((ref) => ref.id),
     ];
+    // Nodes only, so these may share batch requests.
     const containers = await mapLimit(near, (id) =>
-      client.expand(id, { direction: "in", predicates: ["CONTAINS"], hops: 2 }).catch(() => EMPTY));
+      expandSoon(client, id, { direction: "in", predicates: ["CONTAINS"], hops: 2 }).catch(() => EMPTY),
+    expandWidth(client, CONCURRENCY));
     for (const result of containers) {
       for (const node of result.nodes as GraphNodeLike[]) {
         if (node.kind === "file" && !seeds.includes(node.id)) {
@@ -157,6 +160,9 @@ export async function collectRelatedFiles(
     if (!adjacency.has(a)) adjacency.set(a, new Set());
     adjacency.get(a)!.add(b);
   };
+  // Single expands: the adjacency below reads every edge of the answer, the
+  // induced edges between the neighbours included, which the batch route
+  // does not return.
   const walks = await mapLimit(seeds, (id) =>
     client.expand(id, { direction: "both", predicates: WALK_PREDICATES, hops: 2 }).catch(() => EMPTY));
   for (const walk of walks) {
@@ -237,15 +243,15 @@ export async function collectRelatedFiles(
     // imported by thirty commands, ranked as if nothing imported it. Its node
     // is one CONTAINS step above whatever was reached in it.
     if (!fileNodes.has(path) && c.best) {
-      const up = await client.expand(c.best.id, { direction: "in", predicates: ["CONTAINS"], hops: 2 }).catch(() => EMPTY);
+      const up = await expandSoon(client, c.best.id, { direction: "in", predicates: ["CONTAINS"], hops: 2 }).catch(() => EMPTY);
       const file = (up.nodes as GraphNodeLike[]).find((n) => n.kind === "file");
       if (file) fileNodes.set(path, file);
     }
     const file = fileNodes.get(path);
     if (!file) return undefined;
-    const result = await client.expand(file.id, { direction: "both", predicates: ["IMPORTS"] }).catch(() => undefined);
+    const result = await expandSoon(client, file.id, { direction: "both", predicates: ["IMPORTS"] }).catch(() => undefined);
     return result?.nodes.length;
-  });
+  }, expandWidth(client, CONCURRENCY));
 
   const ranked = pool.map(([path, c], index) => {
     // A file with no node in the walk cannot be measured; the busiest node
@@ -282,7 +288,7 @@ export async function collectRelatedFiles(
 
 const EMPTY = { nodes: [] as unknown[], edges: [] as unknown[] };
 
-async function mapLimit<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+async function mapLimit<T, R>(items: T[], fn: (item: T) => Promise<R>, limit = CONCURRENCY): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   const worker = async () => {
@@ -291,7 +297,7 @@ async function mapLimit<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<
       out[index] = await fn(items[index]);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return out;
 }
 

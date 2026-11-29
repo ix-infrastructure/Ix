@@ -172,6 +172,18 @@ export interface ExpandResponse {
   edges: GraphEdge[];
 }
 
+/** What one expand asks for: the body of `POST /v1/expand`, and one item of `POST /v1/expand/batch`. */
+export interface ExpandRequest {
+  nodeId: string;
+  /** Default `both`. */
+  direction?: string;
+  predicates?: string[];
+  /** Default 1. */
+  hops?: number;
+  /** Sent only when set: the backend's own default applies otherwise. */
+  limit?: number;
+}
+
 /**
  * `GET /v1/entity/{id}`: a node with its claims and edges. A 200 for an id the
  * backend does not hold may carry no node at all (`null`, `{}` or

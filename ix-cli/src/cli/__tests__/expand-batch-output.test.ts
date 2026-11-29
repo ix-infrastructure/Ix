@@ -1,0 +1,318 @@
+// Copyright 2026 Ix Infrastructure Inc.
+
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { FakeBackend, type ReadEdge, type ReadGraph, type ReadNode } from "./helpers/fake-backend.js";
+import { runCommand, type RunCommandResult } from "./helpers/run-command.js";
+import { normalise } from "./helpers/normalise-output.js";
+
+/**
+ * `ix context` and `ix trace` print the same thing whether their expands go
+ * out one `POST /v1/expand` each or a few `POST /v1/expand/batch` requests
+ * (Ix-memory 1.0.33+), and a backend without the batch route sees exactly the
+ * single expands it always did.
+ *
+ * Two FakeBackends serve one graph. Both answer a single expand the way
+ * Ix-memory does by default (`induced`: the edges between the returned
+ * neighbours too), which the batch route never returns; one serves the batch
+ * route, the other answers it 404 like an older backend. The snapshots were
+ * recorded by the CLI before it used the batch route, so they pin the output
+ * and the single expands of today's code.
+ */
+
+const gid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** `lines` of source, an entity on each named line range. */
+function file(lines: string[]): string {
+  return `${lines.join("\n")}\n`;
+}
+
+const ENGINE_TS = file([
+  "import { Helper, format } from './util';",          // 1
+  "import { loadConfig, saveConfig } from './config';", // 2
+  "export class Engine {",                               // 3
+  "  start() { loadConfig(); Helper.clamp(); }",         // 4
+  "  stop() { saveConfig(); }",                          // 5
+  "  tick() { Helper.lerp(); format(); }",               // 6
+  "  reset() {}",                                        // 7
+  "}",                                                   // 8
+  "export function boot() { new Engine().start(); }",    // 9
+]);
+const UTIL_TS = file([
+  "export class Helper {",                               // 1
+  "  static clamp() { return format(); }",               // 2
+  "  static lerp() { return 0; }",                       // 3
+  "}",                                                   // 4
+  "export function format() { return ''; }",             // 5
+]);
+const CONFIG_TS = file([
+  "import { format } from './util';",                    // 1
+  "export function loadConfig() { return format(); }",   // 2
+  "export function saveConfig() {}",                     // 3
+  "export function spin() { new Engine().tick(); }",     // 4
+]);
+const APP_TS = file([
+  "import { Engine, boot } from './engine';",            // 1
+  "export function main() { boot(); new Engine().start(); new Engine().reset; }", // 2
+  "export function run() { new Engine().tick(); loop(); }", // 3
+  "export function loop() { new Engine().tick(); new Engine().stop(); }", // 4
+]);
+const APP_TEST_TS = file([
+  "import { main } from './app';",                       // 1
+  "export function testMain() { main(); }",              // 2
+]);
+
+const at = (uri: string, lineStart: number, lineEnd = lineStart) =>
+  ({ uri, attrs: { language: "typescript", line_start: lineStart, line_end: lineEnd } });
+
+const NODES: ReadNode[] = [
+  { id: gid(1), kind: "file", name: "engine.ts", ...at("src/engine.ts", 1, 9) },
+  { id: gid(2), kind: "file", name: "util.ts", ...at("src/util.ts", 1, 5) },
+  { id: gid(3), kind: "file", name: "config.ts", ...at("src/config.ts", 1, 4) },
+  { id: gid(4), kind: "file", name: "app.ts", ...at("src/app.ts", 1, 4) },
+  { id: gid(5), kind: "file", name: "app.test.ts", ...at("src/app.test.ts", 1, 2) },
+  { id: gid(10), kind: "class", name: "Engine", ...at("src/engine.ts", 3, 8) },
+  { id: gid(11), kind: "method", name: "start", ...at("src/engine.ts", 4) },
+  { id: gid(12), kind: "method", name: "stop", ...at("src/engine.ts", 5) },
+  { id: gid(13), kind: "method", name: "tick", ...at("src/engine.ts", 6) },
+  { id: gid(14), kind: "method", name: "reset", ...at("src/engine.ts", 7) },
+  { id: gid(15), kind: "function", name: "boot", ...at("src/engine.ts", 9) },
+  { id: gid(20), kind: "class", name: "Helper", ...at("src/util.ts", 1, 4) },
+  { id: gid(21), kind: "method", name: "clamp", ...at("src/util.ts", 2) },
+  { id: gid(22), kind: "method", name: "lerp", ...at("src/util.ts", 3) },
+  { id: gid(23), kind: "function", name: "format", ...at("src/util.ts", 5) },
+  { id: gid(30), kind: "function", name: "loadConfig", ...at("src/config.ts", 2) },
+  { id: gid(31), kind: "function", name: "saveConfig", ...at("src/config.ts", 3) },
+  { id: gid(32), kind: "function", name: "spin", ...at("src/config.ts", 4) },
+  { id: gid(40), kind: "function", name: "main", ...at("src/app.ts", 2) },
+  { id: gid(41), kind: "function", name: "run", ...at("src/app.ts", 3) },
+  { id: gid(42), kind: "function", name: "loop", ...at("src/app.ts", 4) },
+  { id: gid(50), kind: "function", name: "testMain", ...at("src/app.test.ts", 2) },
+];
+
+let edgeId = 1000;
+const edge = (src: number, dst: number, predicate: string): ReadEdge =>
+  ({ id: gid(edgeId++), src: gid(src), dst: gid(dst), predicate });
+
+const EDGES: ReadEdge[] = [
+  // Containment.
+  edge(1, 10, "CONTAINS"), edge(10, 11, "CONTAINS"), edge(10, 12, "CONTAINS"), edge(10, 13, "CONTAINS"),
+  edge(10, 14, "CONTAINS"), edge(1, 15, "CONTAINS"),
+  edge(2, 20, "CONTAINS"), edge(20, 21, "CONTAINS"), edge(20, 22, "CONTAINS"), edge(2, 23, "CONTAINS"),
+  edge(3, 30, "CONTAINS"), edge(3, 31, "CONTAINS"), edge(3, 32, "CONTAINS"),
+  edge(4, 40, "CONTAINS"), edge(4, 41, "CONTAINS"), edge(4, 42, "CONTAINS"),
+  edge(5, 50, "CONTAINS"),
+  // Imports.
+  edge(1, 2, "IMPORTS"), edge(1, 3, "IMPORTS"), edge(3, 2, "IMPORTS"), edge(4, 1, "IMPORTS"), edge(5, 4, "IMPORTS"),
+  // Calls: callers of `tick` call each other (run -> loop), so a single
+  // expand's induced edges differ from the batch route's walked edges.
+  edge(40, 15, "CALLS"), edge(40, 11, "CALLS"), edge(40, 14, "REFERENCES"),
+  edge(41, 13, "CALLS"), edge(41, 42, "CALLS"), edge(42, 13, "CALLS"), edge(42, 12, "CALLS"),
+  edge(15, 11, "CALLS"), edge(15, 10, "REFERENCES"),
+  edge(11, 30, "CALLS"), edge(11, 21, "CALLS"), edge(12, 31, "CALLS"),
+  edge(13, 22, "CALLS"), edge(13, 23, "CALLS"),
+  edge(21, 23, "CALLS"), edge(30, 23, "CALLS"),
+  edge(50, 40, "CALLS"),
+  // `tick`'s callers are run, loop and spin; run also calls spin. A single
+  // expand of tick's callers holds run -> loop and run -> spin as well, which
+  // rank run first among them; by the walked edges alone loop comes first.
+  edge(32, 13, "CALLS"), edge(41, 32, "CALLS"),
+];
+
+const ISSUE_MD = file([
+  "# Engine.tick stalls after loadConfig",
+  "",
+  "`tick` in src/engine.ts never returns once `loadConfig` has run;",
+  "src/util.ts `format` looks involved.",
+]);
+
+const GRAPH: ReadGraph = {
+  nodes: NODES,
+  edges: EDGES,
+  files: {
+    "src/engine.ts": ENGINE_TS, "src/util.ts": UTIL_TS, "src/config.ts": CONFIG_TS,
+    "src/app.ts": APP_TS, "src/app.test.ts": APP_TEST_TS, "issue.md": ISSUE_MD,
+  },
+};
+
+/** The expand-family routes: what this test counts. */
+const EXPAND_ROUTES = new Set(["/v1/expand", "/v1/expand/batch", "/v1/expand-by-name"]);
+
+const backends: FakeBackend[] = [];
+function backendWith(batch: boolean): FakeBackend {
+  const b = new FakeBackend();
+  b.readGraph = GRAPH;
+  b.inducedExpand = true;
+  if (!batch) b.expandBatchStatus = 404;
+  backends.push(b);
+  return b;
+}
+
+afterEach(() => {
+  for (const b of backends) {
+    expect(b.unknownPaths, "endpoints the fake does not implement").toEqual([]);
+  }
+});
+afterAll(async () => {
+  await Promise.all(backends.map((b) => b.stop()));
+});
+
+interface Observed {
+  text: string;
+  /** Requests to each expand-family route. */
+  counts: Record<string, number>;
+  /** The single `/v1/expand` bodies, sorted: the expands a run asked for one at a time. */
+  singles: string[];
+}
+
+/** A bundle's `generatedAt`: the one value that differs per run. */
+const TIMESTAMP = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g;
+
+function render(argv: string[], run: RunCommandResult): string {
+  const clean = (text: string) => normalise(text, run).replace(TIMESTAMP, "<TIME>");
+  return [
+    `$ ix ${argv.join(" ")}`,
+    `exit: ${run.exitCode}`,
+    "--- stdout",
+    clean(run.stdout),
+    "--- stderr",
+    clean(run.stderr),
+  ].join("\n");
+}
+
+async function observe(backend: FakeBackend, argv: string[]): Promise<Observed> {
+  backend.reads.length = 0;
+  // A fresh backend per run: which routes it serves is remembered per endpoint.
+  const run = await runCommand(argv, { backend, files: GRAPH.files });
+  const counts: Record<string, number> = {};
+  const singles: string[] = [];
+  for (const r of backend.reads) {
+    if (!EXPAND_ROUTES.has(r.path)) continue;
+    counts[r.path] = (counts[r.path] ?? 0) + 1;
+    if (r.path === "/v1/expand") singles.push(JSON.stringify(r.body));
+  }
+  return { text: render(argv, run), counts, singles: singles.sort() };
+}
+
+const total = (o: Observed) => Object.values(o.counts).reduce((a, b) => a + b, 0);
+
+/**
+ * `maxWithBatch` is a concrete bound on the expand-family requests with the
+ * batch route; without it these runs send about twice as many or more.
+ * `speculative`: the walk asks ahead for neighbours it may never read and stops
+ * asking once it finds its route, so which of them go out depends on how fast
+ * answers come back -- for today's code as much as for this one.
+ */
+const CASES: Array<{ name: string; argv: string[]; maxWithBatch: number; speculative?: boolean }> = [
+  { name: "context of a class", argv: ["context", "Engine"], maxWithBatch: 18 },
+  { name: "context of a method", argv: ["context", "tick"], maxWithBatch: 12 },
+  { name: "context --from-issue", argv: ["context", "--from-issue", "issue.md"], maxWithBatch: 26 },
+  { name: "trace, both directions", argv: ["trace", "tick"], maxWithBatch: 6 },
+  { name: "trace --downstream", argv: ["trace", "main", "--downstream"], maxWithBatch: 4 },
+  { name: "trace --to", argv: ["trace", "main", "--to", "format"], maxWithBatch: 5, speculative: true },
+];
+
+/** Every expand a `--to` search may send: one per direction for each node, all predicates, one hop. */
+const TRACE_PATH_EXPANDS = new Set(NODES.flatMap((n) => ["out", "in"].map((direction) => JSON.stringify({
+  nodeId: n.id, direction, predicates: ["CALLS", "IMPORTS", "REFERENCES", "EXTENDS", "CONTAINS"], hops: 1,
+}))));
+
+describe.each(CASES)("ix $name", ({ argv, maxWithBatch, speculative }) => {
+  describe.each(["text", "json"])("--format %s", (format) => {
+    it("prints the same with and without the batch route, in fewer requests with it", async () => {
+      const args = [...argv, "--format", format];
+      const without = await observe(backendWith(false), args);
+      const withBatch = await observe(backendWith(true), args);
+
+      // Today's output, byte for byte, either way.
+      expect(without.text).toMatchSnapshot("output");
+      expect(withBatch.text).toBe(without.text);
+
+      // Without the route: the single expands today's code sends, and at most
+      // one batch request that found the route missing.
+      if (speculative) {
+        for (const body of without.singles) expect(TRACE_PATH_EXPANDS).toContain(body);
+      } else {
+        expect(without.singles).toMatchSnapshot("single expands");
+      }
+      expect(without.counts["/v1/expand/batch"] ?? 0).toBeLessThanOrEqual(1);
+
+      // With it: far fewer expand-family requests.
+      expect(total(withBatch)).toBeLessThanOrEqual(maxWithBatch);
+      expect(total(withBatch)).toBeLessThan(total(without) - (without.counts["/v1/expand/batch"] ?? 0));
+    });
+  });
+});
+
+/**
+ * A member whose users call each other a lot: a single expand's induced edges
+ * take its answer to the usage cap (`used by 3+`), the batch route's walked
+ * edges do not. `ix context` asks a leading member's count again alone, so the
+ * `+` survives the batch route.
+ */
+const HUB_TS = file([
+  "export class Hub {",                                  // 1
+  "  ping() {}",                                          // 2
+  "  pong() {}",                                          // 3
+  "}",                                                    // 4
+]);
+const USERS_TS = file([
+  "import { Hub } from './hub';",                         // 1
+  "export function u1() { new Hub().ping(); u2(); }",     // 2
+  "export function u2() { new Hub().ping(); u3(); }",     // 3
+  "export function u3() { new Hub().ping(); u1(); new Hub().pong(); }", // 4
+]);
+const HUB_GRAPH: ReadGraph = {
+  nodes: [
+    { id: gid(201), kind: "file", name: "hub.ts", ...at("src/hub.ts", 1, 4) },
+    { id: gid(202), kind: "file", name: "users.ts", ...at("src/users.ts", 1, 4) },
+    { id: gid(210), kind: "class", name: "Hub", ...at("src/hub.ts", 1, 4) },
+    { id: gid(211), kind: "method", name: "ping", ...at("src/hub.ts", 2) },
+    { id: gid(212), kind: "method", name: "pong", ...at("src/hub.ts", 3) },
+    { id: gid(221), kind: "function", name: "u1", ...at("src/users.ts", 2) },
+    { id: gid(222), kind: "function", name: "u2", ...at("src/users.ts", 3) },
+    { id: gid(223), kind: "function", name: "u3", ...at("src/users.ts", 4) },
+  ],
+  edges: [
+    edge(201, 210, "CONTAINS"), edge(210, 211, "CONTAINS"), edge(210, 212, "CONTAINS"),
+    edge(202, 221, "CONTAINS"), edge(202, 222, "CONTAINS"), edge(202, 223, "CONTAINS"),
+    edge(202, 201, "IMPORTS"),
+    edge(221, 211, "CALLS"), edge(222, 211, "CALLS"), edge(223, 211, "CALLS"), edge(223, 212, "CALLS"),
+    // Sixty edges among ping's users: induced in a single expand of ping.
+    ...Array.from({ length: 60 }, (_, i) => edge(221 + (i % 3), 221 + ((i + 1) % 3), "CALLS")),
+  ],
+  files: { "src/hub.ts": HUB_TS, "src/users.ts": USERS_TS },
+};
+
+describe("ix context: a leading member's usage cap", () => {
+  it.each(["text", "json"])("--format %s: the same `+` with and without the batch route", async (format) => {
+    const hubBackend = (batch: boolean) => {
+      const b = backendWith(batch);
+      b.readGraph = HUB_GRAPH;
+      return b;
+    };
+    const argv = ["context", "Hub", "--format", format];
+    const observeHub = async (b: FakeBackend) => {
+      b.reads.length = 0;
+      const run = await runCommand(argv, { backend: b, files: HUB_GRAPH.files });
+      return { text: render(argv, run), reads: b.reads.map((r) => r.path) };
+    };
+    const without = await observeHub(hubBackend(false));
+    const withBatch = await observeHub(hubBackend(true));
+    if (format === "text") expect(without.text).toContain("used by 3+ across 1 other file");
+    expect(withBatch.text).toBe(without.text);
+    expect(withBatch.reads).toContain("/v1/expand/batch");
+  });
+});
+
+// `ix explain` shares `collectFacts`, whose node-only expands may now share a
+// batch request: its output must not change either.
+describe("ix explain (shares collectFacts)", () => {
+  it.each(["text", "json"])("--format %s: the same with and without the batch route", async (format) => {
+    const args = ["explain", "Engine", "--format", format];
+    const without = await observe(backendWith(false), args);
+    const withBatch = await observe(backendWith(true), args);
+    expect(without.text).toContain("Engine");
+    expect(withBatch.text).toBe(without.text);
+    expect(withBatch.counts["/v1/expand/batch"] ?? 0).toBeGreaterThan(0);
+  });
+});

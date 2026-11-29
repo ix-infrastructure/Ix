@@ -3,13 +3,14 @@
 import { DEFAULT_ENDPOINT, isLoopbackEndpoint } from "../cli/endpoint.js";
 import { isPreConnectionFailure, RESET_RECONCILIATION_ERROR } from "./transport.js";
 import { httpStatusOf, isIxHttpError, IxHttpError, jsonCode } from "./http-error.js";
-import { Limiter, RequestMemo } from "./request-memo.js";
-import { routeMissing } from "./features.js";
+import { Limiter, mapLimit, RequestMemo } from "./request-memo.js";
+import { featureOff, markFeatureOff, routeMissing } from "./features.js";
 import { CORRELATION_ID_HEADER, debugRequest, nextCorrelationId } from "./correlation.js";
 import { contextResponse, entityResponse, expandResponse, searchResponse } from "./contract.js";
 import type {
   StructuredContext,
   GraphNode,
+  ExpandRequest,
   ExpandResponse,
   EntityResponse,
   MapResult,
@@ -114,6 +115,60 @@ const SHARED_READ_PREFIXES = [
 /** Per-request bound on the single-row note and session writes. */
 const NOTE_WRITE_TIMEOUT_MS = 15_000;
 
+/**
+ * The most expands one `POST /v1/expand/batch` carries: the backend's own cap
+ * (`expand_batch_max_requests` in `/v1/capabilities` limits). Larger lists go
+ * out as several requests.
+ */
+const EXPAND_BATCH_MAX_REQUESTS = 256;
+
+/** Batch requests one `expandEach` call keeps in flight; the client's own in-flight cap applies too. */
+const EXPAND_BATCH_CONCURRENCY = 4;
+
+/**
+ * How long a backend that does not serve `POST /v1/expand/batch` is sent
+ * single expands before the batch route is tried again, so a long-lived
+ * `ix mcp` server picks it up after a backend upgrade.
+ */
+const EXPAND_BATCH_OFF_TTL_MS = 10 * 60_000;
+
+/** The body of one expand, the same for `POST /v1/expand` and an item of the batch route. */
+function expandBody(req: ExpandRequest): Record<string, unknown> {
+  return {
+    nodeId: req.nodeId,
+    direction: req.direction ?? "both",
+    predicates: req.predicates,
+    hops: req.hops ?? 1,
+    // Only when asked for, so every existing caller sends the body it did.
+    ...(req.limit !== undefined ? { limit: req.limit } : {}),
+  };
+}
+
+/** One expand's answer as `expandEach` keeps it: the JSON text, and whether the batch route gave it. */
+interface ExpandItemAnswer {
+  text: string;
+  batched: boolean;
+}
+
+/** One expand waiting for its batch: its body, and how to settle it. */
+interface PendingExpand {
+  req: ExpandRequest;
+  body: Record<string, unknown>;
+  resolve: (answer: ExpandItemAnswer) => void;
+  reject: (err: unknown) => void;
+}
+
+/** The answers `expandEach` took from the batch route rather than a single expand. */
+const batchedAnswers = new WeakSet<object>();
+
+/**
+ * Whether `expandEach` took this answer from `POST /v1/expand/batch`: it then
+ * holds no induced edges, which a single expand would have added.
+ */
+export function answeredByBatch(answer: object): boolean {
+  return batchedAnswers.has(answer);
+}
+
 function isSharedRead(path: string): boolean {
   return SHARED_READ_PREFIXES.some((prefix) => path.startsWith(prefix));
 }
@@ -128,6 +183,14 @@ function untilAborted(signal: AbortSignal): Promise<never> {
 
 export class IxClient {
   private readonly memo?: RequestMemo<SuccessBody>;
+  /**
+   * Expands answered by the batch route, by body, under `shareReads`. Kept
+   * apart from `memo`: a batch answer has no induced edges, so it must never
+   * answer a single `/v1/expand`.
+   */
+  private readonly expandItemMemo?: RequestMemo<ExpandItemAnswer>;
+  /** Whether this client has had an answer from `POST /v1/expand/batch`. */
+  private expandBatchAnswered = false;
   private readonly limiter?: Limiter;
   private readonly token?: string;
   private readonly readDeadlineMs?: number;
@@ -147,7 +210,10 @@ export class IxClient {
     private deadlineSignal?: AbortSignal,
     options: IxClientOptions = {},
   ) {
-    if (options.shareReads) this.memo = new RequestMemo();
+    if (options.shareReads) {
+      this.memo = new RequestMemo();
+      this.expandItemMemo = new RequestMemo();
+    }
     if (options.maxInFlight !== undefined) this.limiter = new Limiter(options.maxInFlight);
     if (options.token) this.token = options.token;
     if (options.readDeadlineMs && options.readDeadlineMs > 0) {
@@ -176,7 +242,7 @@ export class IxClient {
 
   /** Reads answered from `shareReads` instead of the backend, for diagnostics and tests. */
   get sharedReadHits(): number {
-    return this.memo?.hits ?? 0;
+    return (this.memo?.hits ?? 0) + (this.expandItemMemo?.hits ?? 0);
   }
 
   // Combine a per-request timeout with the optional shared deadline, and for a
@@ -343,14 +409,123 @@ export class IxClient {
     id: string,
     opts?: { direction?: string; predicates?: string[]; hops?: number; limit?: number }
   ): Promise<ExpandResponse> {
-    return expandResponse(await this.post<unknown>("/v1/expand", {
-      nodeId: id,
-      direction: opts?.direction ?? "both",
-      predicates: opts?.predicates,
-      hops: opts?.hops ?? 1,
-      // Only when asked for, so every existing caller sends the body it did.
-      ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
-    }));
+    return expandResponse(await this.post<unknown>("/v1/expand", expandBody({ ...opts, nodeId: id })));
+  }
+
+  /**
+   * Many expands, one answer per request in request order, sent as few
+   * `POST /v1/expand/batch` requests as the backend's cap allows (Ix-memory
+   * 1.0.33+). Rejects when any of them fails; `expandEach` settles each one
+   * on its own.
+   */
+  async expandBatch(requests: ExpandRequest[], opts: { maxPerRequest?: number } = {}): Promise<ExpandResponse[]> {
+    return Promise.all(this.expandEach(requests, opts));
+  }
+
+  /**
+   * One promise per request, in request order, each settled as soon as its
+   * batch is answered. Where the batch route cannot answer an expand, it is
+   * sent alone as `POST /v1/expand`, so every promise settles as `expand`
+   * would have:
+   * - a backend without the route (404/405/501; remembered for this endpoint
+   *   for a while, and every expand goes out alone meanwhile), or a batch
+   *   that failed or came back in a shape the CLI cannot read: each of its
+   *   expands is sent alone;
+   * - an answer the backend marked `truncated`: the batch shares one edge
+   *   budget, so a large neighbour can cut a small one short. That expand is
+   *   asked again alone, under its own budget.
+   * A lone request goes out as `POST /v1/expand` too: a batch of one saves
+   * nothing.
+   *
+   * The batch route never returns induced edges (the edges between the
+   * neighbours that a single expand adds), so an answer from it holds only
+   * the edges walked from its seed. Use it where nothing reads edges that do
+   * not touch the seed. Its nodes come back in full, never projected.
+   *
+   * Under `shareReads`, an expand asked for twice is sent once.
+   */
+  expandEach(requests: ExpandRequest[], opts: { maxPerRequest?: number } = {}): Promise<ExpandResponse>[] {
+    if (featureOff("expandBatch", String(this.endpoint))) {
+      return requests.map((req) => this.expand(req.nodeId, req));
+    }
+    const pending: PendingExpand[] = [];
+    const inCall = new Map<string, Promise<ExpandItemAnswer>>();
+    const answers = requests.map((req) => {
+      const body = expandBody(req);
+      const key = JSON.stringify(body);
+      const load = (): Promise<ExpandItemAnswer> => new Promise<ExpandItemAnswer>((resolve, reject) => {
+        pending.push({ req, body, resolve, reject });
+      });
+      let text = inCall.get(key);
+      if (!text) {
+        text = this.expandItemMemo ? this.expandItemMemo.run(key, load) : load();
+        inCall.set(key, text);
+      }
+      // Parsed per caller, so a caller that edits its arrays changes no one else's.
+      return text.then((a) => {
+        const parsed = expandResponse(JSON.parse(a.text), "POST /v1/expand/batch");
+        if (a.batched) batchedAnswers.add(parsed);
+        return parsed;
+      });
+    });
+    if (pending.length === 1) this.expandAlone(pending[0]!);
+    else if (pending.length > 1) {
+      const max = Math.max(1, Math.min(opts.maxPerRequest ?? EXPAND_BATCH_MAX_REQUESTS, EXPAND_BATCH_MAX_REQUESTS));
+      const chunks: PendingExpand[][] = [];
+      for (let i = 0; i < pending.length; i += max) chunks.push(pending.slice(i, i + max));
+      void mapLimit(chunks, EXPAND_BATCH_CONCURRENCY, (chunk) => this.sendExpandBatch(chunk));
+    }
+    return answers;
+  }
+
+  /**
+   * Whether this client has had a `POST /v1/expand/batch` answer and the
+   * route is not known to be missing: a walk can then keep more expands open
+   * at once, since they share requests rather than each taking one.
+   */
+  get expandBatchServed(): boolean {
+    return this.expandBatchAnswered && !featureOff("expandBatch", String(this.endpoint));
+  }
+
+  /** One expand as `POST /v1/expand`, settling its pending entry. */
+  private expandAlone(item: PendingExpand): void {
+    this.expand(item.req.nodeId, item.req).then(
+      (answer) => item.resolve({ text: JSON.stringify(answer), batched: false }),
+      item.reject,
+    );
+  }
+
+  /** One `POST /v1/expand/batch`; never rejects (every item settles). */
+  private async sendExpandBatch(chunk: PendingExpand[]): Promise<void> {
+    let answer: unknown;
+    try {
+      answer = await this.post<unknown>("/v1/expand/batch", { requests: chunk.map((item) => item.body) });
+    } catch (err) {
+      // Removable once MIN_BACKEND_VERSION reaches 1.0.33 (`expandBatch` in features.ts).
+      if (routeMissing("expandBatch", err)) markFeatureOff("expandBatch", String(this.endpoint), EXPAND_BATCH_OFF_TTL_MS);
+      for (const item of chunk) this.expandAlone(item);
+      return;
+    }
+    const results = (answer as { results?: unknown } | null)?.results;
+    if (!Array.isArray(results) || results.length !== chunk.length) {
+      for (const item of chunk) this.expandAlone(item);
+      return;
+    }
+    this.expandBatchAnswered = true;
+    chunk.forEach((item, i) => {
+      const result = results[i] as { nodeId?: unknown; nodes?: unknown; edges?: unknown; truncated?: unknown } | null;
+      if (result === null || typeof result !== "object" || result.truncated === true ||
+          (result.nodeId !== undefined && result.nodeId !== item.body.nodeId)) {
+        this.expandAlone(item);
+        return;
+      }
+      try {
+        const checked = expandResponse({ nodes: result.nodes, edges: result.edges }, "POST /v1/expand/batch");
+        item.resolve({ text: JSON.stringify({ nodes: checked.nodes, edges: checked.edges }), batched: true });
+      } catch {
+        this.expandAlone(item);
+      }
+    });
   }
 
   /**
