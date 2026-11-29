@@ -229,3 +229,60 @@ describe("the architecture document (#987)", () => {
     expect(doc).toContain("`ix-cli/src/client/graph-schema.ts`");
   });
 });
+
+describe("the release runbook (#1177)", () => {
+  const RUNBOOK = "docs/releasing.md";
+  // Said while release.yml has no environment gate, and only then: the
+  // environment's reviewers do nothing until the job names the environment.
+  const NOT_YET = "does not declare `environment: release` yet";
+
+  interface ReleaseWorkflow {
+    on: {
+      push?: { tags?: string[] };
+      workflow_dispatch?: { inputs?: Record<string, unknown> };
+    };
+    jobs: Record<string, { environment?: string | { name?: string } }>;
+  }
+  const workflow = () => parse(read(".github/workflows/release.yml")) as ReleaseWorkflow;
+
+  it("exists and is linked from the docs index and the architecture document", () => {
+    expect(existsSync(join(ROOT, RUNBOOK)), `${RUNBOOK} exists`).toBe(true);
+    expect(read("docs/README.md")).toContain("(releasing.md)");
+    expect(read("docs/architecture.md")).toContain("(releasing.md)");
+  });
+
+  it("protects every tag pattern the release workflow triggers on", () => {
+    const tags = workflow().on.push?.tags ?? [];
+    expect(tags.length).toBeGreaterThan(0);
+    const doc = read(RUNBOOK);
+    for (const tag of tags) expect(doc).toContain(`\`refs/tags/${tag}\``);
+  });
+
+  it("names the publishing job and the environment it uses", () => {
+    const { jobs } = workflow();
+    expect(Object.keys(jobs)).toContain("release");
+    const doc = read(RUNBOOK);
+    expect(doc).toContain("`release` job");
+    const env = jobs.release.environment;
+    const envName = typeof env === "string" ? env : env?.name;
+    if (envName === undefined) {
+      expect(doc, "the runbook says the gate is not in the workflow yet").toContain(NOT_YET);
+    } else {
+      expect(envName).toBe("release");
+      expect(doc, "the runbook no longer says the gate is missing").not.toContain(NOT_YET);
+    }
+  });
+
+  it("dispatches re-runs from the tag, with inputs the workflow accepts", () => {
+    const inputs = Object.keys(workflow().on.workflow_dispatch?.inputs ?? {});
+    const runs = [...read(RUNBOOK).matchAll(/^gh workflow run release\.yml .*$/gm)].map(
+      (m) => m[0],
+    );
+    expect(runs.length).toBeGreaterThan(0);
+    for (const run of runs) {
+      // From the tag, never from main: the environment admits `v*` tags only.
+      expect(run).toMatch(/--ref (v\S+) -f tag=\1(?:\s|$)/);
+      for (const [, name] of run.matchAll(/-f ([a-z_]+)=/g)) expect(inputs).toContain(name);
+    }
+  });
+});
