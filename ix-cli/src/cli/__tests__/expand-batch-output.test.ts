@@ -342,14 +342,24 @@ describe.each(LOOP_CASES)("ix $name, over return edges", ({ argv, capped }) => {
     const without = await observe(loopBackend(false), args, LOOP_GRAPH);
     const withBatch = await observe(loopBackend(true), args, LOOP_GRAPH);
     expect(without.text).toMatchSnapshot("output");
+    // Output first: a request mismatch below must not hide an output difference.
+    expect(withBatch.text).toBe(without.text);
     if (capped) {
       const mayGo = new Set(LOOP_GRAPH.nodes.map((n) => loopExpand(n.id, capped.direction)));
-      expect(without.singles).toEqual(expect.arrayContaining(capped.read.map((n) => loopExpand(gid(n), capped.direction))));
-      for (const body of without.singles) expect(mayGo).toContain(body);
+      const mustGo = capped.read.map((n) => loopExpand(gid(n), capped.direction));
+      for (const run of [without, withBatch]) {
+        expect(run.singles).toEqual(expect.arrayContaining(mustGo));
+        for (const body of run.singles) expect(mayGo).toContain(body);
+        // `singles` is sorted, so a body sent twice sits next to itself.
+        expect(new Set(run.singles).size).toBe(run.singles.length);
+      }
     } else {
       expect(without.singles).toMatchSnapshot("single expands");
+      expect(withBatch.singles).toEqual(without.singles);
     }
-    expect(withBatch.text).toBe(without.text);
+    // These walks expand every predicate at once, which stays on single expand.
+    expect(without.counts["/v1/expand/batch"] ?? 0).toBe(0);
+    expect(withBatch.counts["/v1/expand/batch"] ?? 0).toBe(0);
   });
 });
 
