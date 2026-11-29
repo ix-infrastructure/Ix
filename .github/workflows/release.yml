@@ -57,10 +57,49 @@ permissions:
   contents: read
 
 jobs:
+  # ── Validate the release commit before building any release assets ────────
+  # Pull requests have no release tag; their packaging dry-run remains ungated.
+  validate-release:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - name: Checkout release tag
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+      - name: Check main ancestry and CI
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::Tagged commit $SHA is not an ancestor of origin/main."
+            exit 1
+          fi
+
+          SUCCESSFUL_CHECKS=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs" \
+            --jq '.check_runs[] | select(.name == "CI Passed" and .status == "completed" and .conclusion == "success") | .id')
+          if [ -z "$SUCCESSFUL_CHECKS" ]; then
+            echo "::error::Commit $SHA has no successful completed 'CI Passed' check run."
+            exit 1
+          fi
+
   # ── 1. Build System Compass once (platform-independent) ───────────────────
   # Skipped on PR dry-runs (compass needs a private-repo token; the package step
   # treats a missing compass bundle as best-effort anyway).
   compass:
+    needs: validate-release
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     outputs:
@@ -157,9 +196,9 @@ jobs:
   # ── 2. Build + package one tarball per platform on a native runner ────────
   build:
     name: Package (${{ matrix.target }})
-    needs: compass
+    needs: [compass, validate-release]
     # Run on tag releases (compass succeeded) and on PR dry-runs (compass skipped).
-    if: ${{ always() && needs.compass.result != 'failure' && needs.compass.result != 'cancelled' }}
+    if: ${{ always() && needs.validate-release.result == 'success' && needs.compass.result != 'failure' && needs.compass.result != 'cancelled' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -484,6 +523,7 @@ jobs:
     needs: build
     if: ${{ !inputs.dry_run && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
+    environment: release
     outputs:
       version: ${{ steps.version.outputs.version }}
     permissions:

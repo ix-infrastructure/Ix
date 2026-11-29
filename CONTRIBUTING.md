@@ -52,6 +52,34 @@ file becomes graph patches, and the rules that hold it together — read
 4. Open a PR using the pull request template
 5. Ensure CI passes before merge
 
+## Releasing
+
+Releases are created by pushing a version tag from a commit on `main`, for
+example:
+
+```bash
+git switch main
+git pull --ff-only
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+The release workflow verifies that the tagged commit is on `main` and has a
+successful `CI Passed` check before it builds release assets. The publishing
+job waits for approval in the protected `release` environment. Do not cut a
+tag until CI has completed successfully for its commit. Pull requests that
+change the packaging surface still run the workflow's build-only dry-run.
+
+Repository administrators must configure these protections in GitHub:
+
+- Add an active tag ruleset targeting `v*`. Restrict creation, updates and
+  deletion, and allow the release-maintainer team to bypass those restrictions.
+- Create the `release` environment and require at least one reviewer. Keep
+  deployment branch/tag restrictions consistent with releases from `v*` tags.
+
+These are repository settings and are not created by this workflow or by a
+repository change.
+
 ## Before you open a PR
 
 The one required check on `main` is `CI Passed`, and it waits for every job in
