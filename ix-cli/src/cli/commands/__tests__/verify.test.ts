@@ -118,7 +118,24 @@ describe("ix verify output", () => {
     expect(exitCode).toBe(0);
   });
 
+  it("says the same with and without the by-file read", async () => {
+    await mapped({ dropFunction: true });
+    const withRoute = await verify("--format", "llm");
+    expect(withRoute.stdout).toMatch(/^verify graph=diverged/m);
+    expect(backend.nodesByFileReads).toBe(1);
+    backend.serveNodesByFile = false;
+    const without = await verify("--format", "llm");
+    expect(backend.nodesByFileReads).toBe(2);
+    // The time of the run is the only thing that may differ.
+    const timeless = (s: string) => s.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "TIME");
+    expect(timeless(without.stdout)).toBe(timeless(withRoute.stdout));
+    expect(without.stderr).toBe(withRoute.stderr);
+    expect(without.exitCode).toBe(withRoute.exitCode);
+  });
+
   it("a 404 or 500 on /v1/list makes the file unverified, not a crash", async () => {
+    // The per-kind lists are what a backend without the by-file read gets.
+    backend.serveNodesByFile = false;
     await mapped();
     for (const status of [404, 500]) {
       backend.failList = status;

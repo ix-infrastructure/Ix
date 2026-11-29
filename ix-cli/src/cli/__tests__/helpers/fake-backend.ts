@@ -313,6 +313,13 @@ export class FakeBackend {
   nodesReads = 0;
   /** Serve `POST /v1/nodes` (Ix-memory 1.0.33+); false answers 404, as an older backend does. */
   serveNodes = true;
+  /** `POST /v1/nodes/by-file` requests received, whatever their answer. */
+  nodesByFileReads = 0;
+  /**
+   * Serve `POST /v1/nodes/by-file` from the stored graph (needs `semantics`);
+   * false answers 404, as a backend without the route does.
+   */
+  serveNodesByFile = true;
   /**
    * Answer `GET /v1/patches/{id}` for a patch committed in bulk as the real
    * bulk route stores it -- an id manifest (`entityIds`, `nodeIds`,
@@ -981,6 +988,28 @@ export class FakeBackend {
           provenance: { sourceUri: n.uri ?? "", sourceHash: n.hash, extractor: n.extractor },
         }));
       return send(200, q.limit !== undefined ? rows.slice(0, q.limit) : rows);
+    }
+    if (this.semantics !== undefined && path === "/v1/nodes/by-file") {
+      this.nodesByFileReads++;
+      if (!this.serveNodesByFile) return send(404, { error: `404: no such endpoint ${path}` });
+      let q: { uris?: string[]; workspaceId?: string; excludeKinds?: string[] } = {};
+      try { q = JSON.parse(body || "{}"); } catch { /* none */ }
+      const uris = [...new Set(q.uris ?? [])];
+      if (uris.length > 50) return send(413, { error: "payload_too_large" });
+      if (!q.workspaceId?.trim() || q.workspaceId === "*") return send(400, { error: "bad_request" });
+      // An exact path, unlike /v1/list's substring scope.
+      const files = uris.map((uri) => ({
+        uri,
+        truncated: false,
+        nodes: [...this.nodes]
+          .filter(([, n]) => n.live && n.uri === uri && n.workspaceId === q.workspaceId)
+          .filter(([, n]) => !(q.excludeKinds ?? []).includes(String(n.kind)))
+          .map(([id, n]) => ({
+            id, kind: n.kind, name: n.name, attrs: n.attrs ?? {},
+            provenance: { sourceUri: n.uri ?? "", sourceHash: n.hash, extractor: n.extractor },
+          })),
+      }));
+      return send(200, { files });
     }
     if (this.semantics !== undefined && path === "/v1/stats") {
       const ws = new URL(url, "http://x").searchParams.get("workspace_id");
