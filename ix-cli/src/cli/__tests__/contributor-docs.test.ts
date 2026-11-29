@@ -244,6 +244,18 @@ describe("the release runbook (#1177)", () => {
     jobs: Record<string, { environment?: string | { name?: string } }>;
   }
   const workflow = () => parse(read(".github/workflows/release.yml")) as ReleaseWorkflow;
+  const releaseEnv = () => {
+    const env = workflow().jobs.release?.environment;
+    return typeof env === "string" ? env : env?.name;
+  };
+  /** The body of the runbook's `## <title>` section. */
+  const section = (title: string) => {
+    const part = read(RUNBOOK)
+      .split(/^## /m)
+      .find((s) => s.startsWith(`${title}\n`));
+    expect(part, `${RUNBOOK} has a "## ${title}" section`).toBeDefined();
+    return part ?? "";
+  };
 
   it("exists and is linked from the docs index and the architecture document", () => {
     expect(existsSync(join(ROOT, RUNBOOK)), `${RUNBOOK} exists`).toBe(true);
@@ -263,14 +275,52 @@ describe("the release runbook (#1177)", () => {
     expect(Object.keys(jobs)).toContain("release");
     const doc = read(RUNBOOK);
     expect(doc).toContain("`release` job");
-    const env = jobs.release.environment;
-    const envName = typeof env === "string" ? env : env?.name;
+    const envName = releaseEnv();
+    // This flips when #1176 gives the `release` job its environment. The change
+    // that does so must also rewrite docs/releasing.md: drop the "not yet"
+    // sentence and the "until #1176" wording in the release sections.
     if (envName === undefined) {
       expect(doc, "the runbook says the gate is not in the workflow yet").toContain(NOT_YET);
     } else {
       expect(envName).toBe("release");
-      expect(doc, "the runbook no longer says the gate is missing").not.toContain(NOT_YET);
+      expect(
+        doc,
+        "release.yml now names the environment: update docs/releasing.md in the same change",
+      ).not.toContain(NOT_YET);
     }
+  });
+
+  it("does not describe the approval as in force before the workflow names the environment", () => {
+    // The approval steps only exist once the job names the environment, so
+    // while it doesn't, the sections that describe them say so (#1176).
+    if (releaseEnv() === undefined) {
+      for (const title of ["Cutting a release", "Re-running a release"]) {
+        expect(section(title), `"${title}" ties the approval to #1176`).toContain("#1176");
+      }
+    }
+    expect(read(RUNBOOK)).not.toMatch(/can never publish|decide who can publish/);
+    expect(read("docs/README.md")).not.toContain("decide who can publish");
+  });
+
+  it("says what the ruleset and the environment do not stop", () => {
+    const gaps = section("What these settings don't cover");
+    // Write access reaches a release around both settings.
+    expect(gaps).toMatch(/releases API/);
+    expect(gaps).toContain("`permissions: contents: write`");
+    expect(gaps).toContain("overwrite=true");
+    // Tags cut before the gate carry a release.yml without it, and a dispatch
+    // runs the workflow as it was at the tag.
+    expect(section("Re-running a release")).toMatch(/older tag runs its old `release\.yml`/);
+  });
+
+  it("checks the environment's tag rule with the endpoint that returns it", () => {
+    // The environment endpoint returns only deployment_branch_policy booleans;
+    // the `v*` pattern itself comes from deployment-branch-policies.
+    const checks = section("Checking the settings");
+    expect(checks).toContain("gh api repos/ix-infrastructure/Ix/environments/release\n");
+    expect(checks).toContain(
+      "gh api repos/ix-infrastructure/Ix/environments/release/deployment-branch-policies",
+    );
   });
 
   it("dispatches re-runs from the tag, with inputs the workflow accepts", () => {
