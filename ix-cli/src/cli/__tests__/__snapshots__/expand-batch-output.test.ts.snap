@@ -354,6 +354,55 @@ exports[`ix 'context of a method' > --format text > prints the same with and wit
 ]
 `;
 
+exports[`ix 'trace --downstream --cap 3', over return edges > --format json: the same with and without the batch route > output 1`] = `
+"$ ix trace start --downstream --cap 3 --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"start","kind":"function","path":"src/loop.ts"},"direction":"downstream","kind":"mixed","depth":3,"tree":[{"name":"alpha","kind":"function","path":"src/loop.ts","children":[{"name":"beta","kind":"function","path":"src/loop.ts"}]},{"name":"omega","kind":"function","path":"src/loop.ts"}],"summary":{"nodes_visited":3,"max_depth":2,"truncated":true},"diagnostics":[{"code":"truncated","message":"Node cap of 3 reached; nodes were dropped. Raise --cap, or start from a narrower target."}]}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --downstream --cap 3', over return edges > --format json: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000310","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --downstream --cap 3', over return edges > --format text: the same with and without the batch route > output 1`] = `
+"$ ix trace start --downstream --cap 3 --format text
+exit: 0
+--- stdout
+Resolved: function start
+
+Trace
+  Direction:        Downstream
+  Kind:             Mixed
+
+Path
+  start
+  ├─ function   alpha
+  │  └─ function   beta
+  └─ function   omega
+
+Summary
+  Nodes visited:    3
+  Max depth:        2
+  Truncated:        true (node cap reached)
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --downstream --cap 3', over return edges > --format text: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000310","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
 exports[`ix 'trace --downstream' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
 "$ ix trace main --downstream --format json
 exit: 0
@@ -421,6 +470,180 @@ exports[`ix 'trace --downstream' > --format text > prints the same with and with
 ]
 `;
 
+exports[`ix 'trace --downstream', over return edges > --format json: the same with and without the batch route > output 1`] = `
+"$ ix trace start --downstream --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"start","kind":"function","path":"src/loop.ts"},"direction":"downstream","kind":"mixed","depth":3,"tree":[{"name":"alpha","kind":"function","path":"src/loop.ts","children":[{"name":"beta","kind":"function","path":"src/loop.ts","children":[{"name":"alpha","kind":"function","path":"src/loop.ts","cycle":true},{"name":"sink","kind":"function","path":"src/loop.ts"}]},{"name":"gamma","kind":"function","path":"src/loop.ts"}]},{"name":"omega","kind":"function","path":"src/loop.ts"}],"summary":{"nodes_visited":6,"max_depth":3,"depth_limited":true},"diagnostics":[{"code":"depth_limited","message":"Stopped descending at depth 3; there may be more below. Raise --depth to look further."}]}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --downstream', over return edges > --format json: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000310","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000313","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000315","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --downstream', over return edges > --format text: the same with and without the batch route > output 1`] = `
+"$ ix trace start --downstream --format text
+exit: 0
+--- stdout
+Resolved: function start
+
+Trace
+  Direction:        Downstream
+  Kind:             Mixed
+
+Path
+  start
+  ├─ function   alpha (src/loop.ts)
+  │  ├─ function   beta
+  │  │  ├─ function   alpha ↺
+  │  │  └─ function   sink
+  │  └─ function   gamma
+  └─ function   omega
+
+Summary
+  Nodes visited:    6
+  Max depth:        3
+  Depth-limited:    true (stopped descending at depth 3)
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --downstream', over return edges > --format text: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000310","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000313","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000315","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --kind contains --downstream' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace Engine --kind contains --downstream --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"Engine","kind":"class","path":"src/engine.ts"},"direction":"downstream","kind":"contains","depth":3,"tree":[{"name":"start","kind":"method","path":"src/engine.ts"},{"name":"stop","kind":"method","path":"src/engine.ts"},{"name":"tick","kind":"method","path":"src/engine.ts"},{"name":"reset","kind":"method","path":"src/engine.ts"}],"summary":{"nodes_visited":4,"max_depth":2}}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --kind contains --downstream' > --format json > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000012","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000014","direction":"out","predicates":["CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --kind contains --downstream' > --format text > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace Engine --kind contains --downstream --format text
+exit: 0
+--- stdout
+Resolved: class Engine
+
+Trace
+  Direction:        Downstream
+  Kind:             Contains
+
+Path
+  Engine
+  ├─ method     start
+  ├─ method     stop
+  ├─ method     tick
+  └─ method     reset
+
+Summary
+  Nodes visited:    4
+  Max depth:        2
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --kind contains --downstream' > --format text > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000010","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000011","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000012","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000013","direction":"out","predicates":["CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000014","direction":"out","predicates":["CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --kind imports, both directions' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace util.ts --kind imports --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"util.ts","kind":"file","path":"src/util.ts"},"direction":"both","kind":"imports","depth":3,"upstream":{"tree":[{"name":"engine.ts","kind":"file","path":"src/engine.ts","children":[{"name":"app.ts","kind":"file","path":"src/app.ts","children":[{"name":"app.test.ts","kind":"file","path":"src/app.test.ts"}]}]},{"name":"config.ts","kind":"file","path":"src/config.ts","children":[{"name":"engine.ts","kind":"file","path":"src/engine.ts","cycle":true}]}],"summary":{"nodes_visited":5,"max_depth":3,"depth_limited":true}},"downstream":{"tree":[],"summary":{"nodes_visited":0,"max_depth":1}},"diagnostics":[{"code":"depth_limited","message":"Stopped descending at depth 3; there may be more below. Raise --depth to look further."}]}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --kind imports, both directions' > --format json > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000002","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000002","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"in","predicates":["IMPORTS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --kind imports, both directions' > --format text > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
+"$ ix trace util.ts --kind imports --format text
+exit: 0
+--- stdout
+Resolved: file util.ts
+
+Trace
+  Direction:        Both
+  Kind:             Imports
+
+Upstream
+  util.ts
+  ├─ file       engine.ts (src/engine.ts)
+  │  └─ file       app.ts
+  │     └─ file       app.test.ts
+  └─ file       config.ts
+     └─ file       engine.ts ↺
+
+Downstream
+  util.ts
+  (none)
+
+Summary
+  Nodes visited:    5
+  Max depth:        3
+  Depth-limited:    true (stopped descending at depth 3)
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --kind imports, both directions' > --format text > prints the same with and without the batch route, in fewer requests with it > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000001","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000002","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000002","direction":"out","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000003","direction":"in","predicates":["IMPORTS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000004","direction":"in","predicates":["IMPORTS"],"hops":1}",
+]
+`;
+
 exports[`ix 'trace --to' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
 "$ ix trace main --to format --format json
 exit: 0
@@ -453,6 +676,121 @@ Summary
 
 --- stderr
 "
+`;
+
+exports[`ix 'trace --upstream --cap 4', over return edges > --format json: the same with and without the batch route > output 1`] = `
+"$ ix trace sink --upstream --cap 4 --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"sink","kind":"function","path":"src/loop.ts"},"direction":"upstream","kind":"mixed","depth":3,"tree":[{"name":"beta","kind":"function","path":"src/loop.ts","children":[{"name":"alpha","kind":"function","path":"src/loop.ts"}]},{"name":"eps","kind":"function","path":"src/loop.ts"},{"name":"loop.ts","kind":"file","path":"src/loop.ts"}],"summary":{"nodes_visited":4,"max_depth":2,"truncated":true},"diagnostics":[{"code":"truncated","message":"Node cap of 4 reached; nodes were dropped. Raise --cap, or start from a narrower target."}]}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --upstream --cap 4', over return edges > --format json: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000316","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --upstream --cap 4', over return edges > --format text: the same with and without the batch route > output 1`] = `
+"$ ix trace sink --upstream --cap 4 --format text
+exit: 0
+--- stdout
+Resolved: function sink
+
+Trace
+  Direction:        Upstream
+  Kind:             Mixed
+
+Path
+  sink
+  ├─ function   beta
+  │  └─ function   alpha
+  ├─ function   eps
+  └─ file       loop.ts
+
+Summary
+  Nodes visited:    4
+  Max depth:        2
+  Truncated:        true (node cap reached)
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --upstream --cap 4', over return edges > --format text: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000316","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --upstream', over return edges > --format json: the same with and without the batch route > output 1`] = `
+"$ ix trace sink --upstream --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"sink","kind":"function","path":"src/loop.ts"},"direction":"upstream","kind":"mixed","depth":3,"tree":[{"name":"beta","kind":"function","path":"src/loop.ts","children":[{"name":"alpha","kind":"function","path":"src/loop.ts","children":[{"name":"start","kind":"function","path":"src/loop.ts"},{"name":"beta","kind":"function","path":"src/loop.ts","cycle":true},{"name":"loop.ts","kind":"file","path":"src/loop.ts"}]},{"name":"delta","kind":"function","path":"src/loop.ts","children":[{"name":"loop.ts","kind":"file","path":"src/loop.ts","cycle":true}]},{"name":"loop.ts","kind":"file","path":"src/loop.ts","cycle":true}]},{"name":"eps","kind":"function","path":"src/loop.ts","children":[{"name":"loop.ts","kind":"file","path":"src/loop.ts","cycle":true}]},{"name":"loop.ts","kind":"file","path":"src/loop.ts","cycle":true}],"summary":{"nodes_visited":11,"max_depth":3,"depth_limited":true},"diagnostics":[{"code":"depth_limited","message":"Stopped descending at depth 3; there may be more below. Raise --depth to look further."}]}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --upstream', over return edges > --format json: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000301","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000314","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000316","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000317","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace --upstream', over return edges > --format text: the same with and without the batch route > output 1`] = `
+"$ ix trace sink --upstream --format text
+exit: 0
+--- stdout
+Resolved: function sink
+
+Trace
+  Direction:        Upstream
+  Kind:             Mixed
+
+Path
+  sink
+  ├─ function   beta (src/loop.ts)
+  │  ├─ function   alpha
+  │  │  ├─ function   start
+  │  │  ├─ function   beta ↺
+  │  │  └─ file       loop.ts (src/loop.ts)
+  │  ├─ function   delta
+  │  │  └─ file       loop.ts ↺
+  │  └─ file       loop.ts ↺
+  ├─ function   eps
+  │  └─ file       loop.ts ↺
+  └─ file       loop.ts ↺
+
+Summary
+  Nodes visited:    11
+  Max depth:        3
+  Depth-limited:    true (stopped descending at depth 3)
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace --upstream', over return edges > --format text: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000301","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000314","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000316","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000317","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
 `;
 
 exports[`ix 'trace, both directions' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
@@ -538,5 +876,80 @@ exports[`ix 'trace, both directions' > --format text > prints the same with and 
   "{"nodeId":"00000000-0000-4000-8000-000000000032","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
   "{"nodeId":"00000000-0000-4000-8000-000000000041","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
   "{"nodeId":"00000000-0000-4000-8000-000000000042","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace, both directions', over return edges > --format json: the same with and without the batch route > output 1`] = `
+"$ ix trace beta --format json
+exit: 0
+--- stdout
+{"mode":"directional","target":{"name":"beta","kind":"function","path":"src/loop.ts"},"direction":"both","kind":"mixed","depth":3,"upstream":{"tree":[{"name":"alpha","kind":"function","path":"src/loop.ts","children":[{"name":"start","kind":"function","path":"src/loop.ts","children":[{"name":"loop.ts","kind":"file","path":"src/loop.ts"}]},{"name":"beta","kind":"function","path":"src/loop.ts","cycle":true},{"name":"loop.ts","kind":"file","path":"src/loop.ts","cycle":true}]},{"name":"delta","kind":"function","path":"src/loop.ts","children":[{"name":"loop.ts","kind":"file","path":"src/loop.ts","cycle":true}]},{"name":"loop.ts","kind":"file","path":"src/loop.ts","cycle":true}],"summary":{"nodes_visited":8,"max_depth":3,"depth_limited":true}},"downstream":{"tree":[{"name":"alpha","kind":"function","path":"src/loop.ts","children":[{"name":"beta","kind":"function","path":"src/loop.ts","cycle":true},{"name":"gamma","kind":"function","path":"src/loop.ts"}]},{"name":"sink","kind":"function","path":"src/loop.ts"}],"summary":{"nodes_visited":4,"max_depth":3}},"diagnostics":[{"code":"depth_limited","message":"Stopped descending at depth 3; there may be more below. Raise --depth to look further."}]}
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace, both directions', over return edges > --format json: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000301","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000310","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000313","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000314","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000316","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+]
+`;
+
+exports[`ix 'trace, both directions', over return edges > --format text: the same with and without the batch route > output 1`] = `
+"$ ix trace beta --format text
+exit: 0
+--- stdout
+Resolved: function beta
+
+Trace
+  Direction:        Both
+  Kind:             Mixed
+
+Upstream
+  beta
+  ├─ function   alpha
+  │  ├─ function   start
+  │  │  └─ file       loop.ts (src/loop.ts)
+  │  ├─ function   beta ↺
+  │  └─ file       loop.ts ↺
+  ├─ function   delta
+  │  └─ file       loop.ts ↺
+  └─ file       loop.ts ↺
+
+Downstream
+  beta
+  ├─ function   alpha
+  │  ├─ function   beta ↺
+  │  └─ function   gamma
+  └─ function   sink
+
+Summary
+  Nodes visited:    12
+  Max depth:        3
+  Depth-limited:    true (stopped descending at depth 3)
+
+--- stderr
+"
+`;
+
+exports[`ix 'trace, both directions', over return edges > --format text: the same with and without the batch route > single expands 1`] = `
+[
+  "{"nodeId":"00000000-0000-4000-8000-000000000301","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000310","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000313","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000314","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
+  "{"nodeId":"00000000-0000-4000-8000-000000000316","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
 ]
 `;

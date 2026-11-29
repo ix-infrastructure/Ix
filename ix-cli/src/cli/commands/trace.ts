@@ -191,10 +191,14 @@ async function buildTraceTree(
     // One call per node for all predicates, split by edge predicate (as in
     // depends.ts — order and dedup are stable)
     predicates,
-    // Read for nodes, and edges that touch `nodeId` only (`splitByPredicate`),
-    // so the walk's expands may share batch requests.
+    // One predicate's neighbours: read for nodes only, so these may share
+    // batch requests.
     expand: (nodeId, p) => expandSoon(client, nodeId, { direction, predicates: [p], hops: 1 }),
-    expandAll: (nodeId, ps) => expandSoon(client, nodeId, { direction, predicates: ps, hops: 1 }),
+    // Stays a single /v1/expand. `splitByPredicate` takes an edge in either
+    // direction between the node and a neighbour, so it reads the induced
+    // edges the batch route leaves out (a neighbour's edge back to the node),
+    // and the answer's edge cap and `truncated` (`expandCapped`) count them too.
+    expandAll: (nodeId, ps) => client.expand(nodeId, { direction, predicates: ps, hops: 1 }),
     makeNode: (n, _p, { name, resolved, cycle }) => ({
       id: n.id,
       name: resolved ? name : n.id.slice(0, 8),
@@ -204,15 +208,19 @@ async function buildTraceTree(
       children: [],
       ...(cycle ? { cycle: true } : {}),
     }),
-    limiter: limiter ?? traceLimiter(client),
+    limiter: limiter ?? traceLimiter(client, predicates),
   });
 }
 
 /**
- * The walk's in-flight bound: `EXPAND_CONCURRENCY` as always, wider once the
- * batch route answers, when open expands share requests (`expandWidth`).
+ * The in-flight bound of a walk over `predicates`: `EXPAND_CONCURRENCY` as
+ * always, wider once the batch route answers, when open expands share
+ * requests (`expandWidth`). A tree walk over several predicates sends single
+ * expands (`expandAll`, see `buildTraceTree`), so it keeps the old bound.
+ * Without `predicates`, every expand behind the limiter is batchable.
  */
-function traceLimiter(client: IxClient): Limiter {
+function traceLimiter(client: IxClient, predicates?: string[]): Limiter {
+  if (predicates && predicates.length > 1) return createLimiter(EXPAND_CONCURRENCY);
   return createLimiter(() => expandWidth(client, EXPAND_CONCURRENCY));
 }
 
@@ -731,7 +739,7 @@ export function registerTraceCommand(program: Command): void {
         // ── Both: run up + down in parallel ────────────────────────
         if (doBoth) {
           // One limiter for both walks, so the in-flight bound is per command.
-          const limiter = traceLimiter(client);
+          const limiter = traceLimiter(client, predicates);
           const [upResult, downResult] = await Promise.all([
             buildTraceTree(client, target.id, { direction: "in", predicates, maxDepth, maxNodes, limiter }),
             buildTraceTree(client, target.id, { direction: "out", predicates, maxDepth, maxNodes, limiter }),

@@ -437,10 +437,11 @@ export class IxClient {
    * A lone request goes out as `POST /v1/expand` too: a batch of one saves
    * nothing.
    *
-   * The batch route never returns induced edges (the edges between the
-   * neighbours that a single expand adds), so an answer from it holds only
-   * the edges walked from its seed. Use it where nothing reads edges that do
-   * not touch the seed. Its nodes come back in full, never projected.
+   * The batch route never returns induced edges (the edges among the seed and
+   * its neighbours that a single expand adds, a neighbour's edge back to the
+   * seed included), so an answer from it holds only the edges walked from its
+   * seed. Use it where nothing reads other edges, nor an edge cap that counts
+   * them. Its nodes come back in full, never projected.
    *
    * Under `shareReads`, an expand asked for twice is sent once.
    */

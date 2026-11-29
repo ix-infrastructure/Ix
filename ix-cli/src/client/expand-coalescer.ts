@@ -11,8 +11,10 @@
  * `IxClient.expandEach`, which sends it as `POST /v1/expand/batch` requests
  * and falls back to single expands where the batch route cannot answer.
  *
- * Only for a caller that reads nothing but the nodes and the edges that touch
- * the seed: a batch answer has no induced edges (see `expandEach`).
+ * Only for a caller that reads nothing but the nodes and the edges walked from
+ * the seed, in the requested direction: a batch answer has no induced edges
+ * (see `expandEach`). An edge from a neighbour back to the seed touches the
+ * seed but is induced, not walked, on an `in` or `out` expand.
  *
  * A burst of one is sent as the single expand it always was, and so is every
  * expand once the backend is known not to serve the batch route. A client

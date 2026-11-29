@@ -179,10 +179,10 @@ function render(argv: string[], run: RunCommandResult): string {
   ].join("\n");
 }
 
-async function observe(backend: FakeBackend, argv: string[]): Promise<Observed> {
+async function observe(backend: FakeBackend, argv: string[], graph: ReadGraph = GRAPH): Promise<Observed> {
   backend.reads.length = 0;
   // A fresh backend per run: which routes it serves is remembered per endpoint.
-  const run = await runCommand(argv, { backend, files: GRAPH.files });
+  const run = await runCommand(argv, { backend, files: graph.files });
   const counts: Record<string, number> = {};
   const singles: string[] = [];
   for (const r of backend.reads) {
@@ -197,17 +197,22 @@ const total = (o: Observed) => Object.values(o.counts).reduce((a, b) => a + b, 0
 
 /**
  * `maxWithBatch` is a concrete bound on the expand-family requests with the
- * batch route; without it these runs send about twice as many or more.
+ * batch route, and below what the run sends without it.
+ * `singleWalk`: a trace tree walk over several predicates, whose expands stay
+ * single (`buildTraceTree`'s `expandAll`); with the route it sends exactly the
+ * single expands it sends without, and no batch request.
  * `speculative`: the walk asks ahead for neighbours it may never read and stops
  * asking once it finds its route, so which of them go out depends on how fast
  * answers come back -- for today's code as much as for this one.
  */
-const CASES: Array<{ name: string; argv: string[]; maxWithBatch: number; speculative?: boolean }> = [
+const CASES: Array<{ name: string; argv: string[]; maxWithBatch?: number; singleWalk?: boolean; speculative?: boolean }> = [
   { name: "context of a class", argv: ["context", "Engine"], maxWithBatch: 18 },
   { name: "context of a method", argv: ["context", "tick"], maxWithBatch: 12 },
   { name: "context --from-issue", argv: ["context", "--from-issue", "issue.md"], maxWithBatch: 26 },
-  { name: "trace, both directions", argv: ["trace", "tick"], maxWithBatch: 6 },
-  { name: "trace --downstream", argv: ["trace", "main", "--downstream"], maxWithBatch: 4 },
+  { name: "trace, both directions", argv: ["trace", "tick"], singleWalk: true },
+  { name: "trace --downstream", argv: ["trace", "main", "--downstream"], singleWalk: true },
+  { name: "trace --kind contains --downstream", argv: ["trace", "Engine", "--kind", "contains", "--downstream"], maxWithBatch: 2 },
+  { name: "trace --kind imports, both directions", argv: ["trace", "util.ts", "--kind", "imports"], maxWithBatch: 3 },
   { name: "trace --to", argv: ["trace", "main", "--to", "format"], maxWithBatch: 5, speculative: true },
 ];
 
@@ -216,7 +221,7 @@ const TRACE_PATH_EXPANDS = new Set(NODES.flatMap((n) => ["out", "in"].map((direc
   nodeId: n.id, direction, predicates: ["CALLS", "IMPORTS", "REFERENCES", "EXTENDS", "CONTAINS"], hops: 1,
 }))));
 
-describe.each(CASES)("ix $name", ({ argv, maxWithBatch, speculative }) => {
+describe.each(CASES)("ix $name", ({ argv, maxWithBatch, singleWalk, speculative }) => {
   describe.each(["text", "json"])("--format %s", (format) => {
     it("prints the same with and without the batch route, in fewer requests with it", async () => {
       const args = [...argv, "--format", format];
@@ -236,10 +241,84 @@ describe.each(CASES)("ix $name", ({ argv, maxWithBatch, speculative }) => {
       }
       expect(without.counts["/v1/expand/batch"] ?? 0).toBeLessThanOrEqual(1);
 
+      if (singleWalk) {
+        // With it: the same single expands, and nothing else.
+        expect(withBatch.singles).toEqual(without.singles);
+        expect(withBatch.counts["/v1/expand/batch"] ?? 0).toBe(0);
+        return;
+      }
       // With it: far fewer expand-family requests.
-      expect(total(withBatch)).toBeLessThanOrEqual(maxWithBatch);
+      expect(total(withBatch)).toBeLessThanOrEqual(maxWithBatch!);
       expect(total(withBatch)).toBeLessThan(total(without) - (without.counts["/v1/expand/batch"] ?? 0));
     });
+  });
+});
+
+/**
+ * Return edges of another predicate. `alpha` REFERENCES `beta`, which CALLS
+ * `alpha` back; `alpha` also IMPORTS `gamma`, and `delta` IMPORTS `beta`. A
+ * single expand of `alpha` (out) or `beta` (in) for every predicate holds the
+ * return edge as well (Ix-memory induces over the seed and its neighbours, by
+ * the requested predicates), and the tree walk lists `beta` (or `alpha`) under
+ * CALLS, ahead of the IMPORTS neighbour. The batch route leaves that edge out,
+ * so a walk that sent those expands through it would print another order, and
+ * under `--cap` keep other siblings. `alpha` and `beta` sit one level below
+ * the root, next to a sibling (`omega`, `eps`), so their expands go out
+ * together: a lone expand is always sent single.
+ */
+const LOOP_TS = file([
+  "export function start() { alpha(); omega(); }",       // 1
+  "export function alpha() { return beta; }",            // 2
+  "export function beta() { alpha(); sink(); }",          // 3
+  "export function gamma() {}",                           // 4
+  "export function delta() {}",                           // 5
+  "export function omega() {}",                           // 6
+  "export function sink() {}",                            // 7
+  "export function eps() { sink(); }",                    // 8
+]);
+const LOOP_GRAPH: ReadGraph = {
+  nodes: [
+    { id: gid(301), kind: "file", name: "loop.ts", ...at("src/loop.ts", 1, 8) },
+    { id: gid(310), kind: "function", name: "start", ...at("src/loop.ts", 1) },
+    { id: gid(311), kind: "function", name: "alpha", ...at("src/loop.ts", 2) },
+    { id: gid(312), kind: "function", name: "beta", ...at("src/loop.ts", 3) },
+    { id: gid(313), kind: "function", name: "gamma", ...at("src/loop.ts", 4) },
+    { id: gid(314), kind: "function", name: "delta", ...at("src/loop.ts", 5) },
+    { id: gid(315), kind: "function", name: "omega", ...at("src/loop.ts", 6) },
+    { id: gid(316), kind: "function", name: "sink", ...at("src/loop.ts", 7) },
+    { id: gid(317), kind: "function", name: "eps", ...at("src/loop.ts", 8) },
+  ],
+  edges: [
+    ...[310, 311, 312, 313, 314, 315, 316, 317].map((n) => edge(301, n, "CONTAINS")),
+    edge(310, 311, "CALLS"), edge(310, 315, "CALLS"),
+    edge(311, 312, "REFERENCES"), edge(312, 311, "CALLS"),
+    edge(311, 313, "IMPORTS"), edge(314, 312, "IMPORTS"),
+    edge(312, 316, "CALLS"), edge(317, 316, "CALLS"),
+  ],
+  files: { "src/loop.ts": LOOP_TS },
+};
+
+const LOOP_CASES: Array<{ name: string; argv: string[] }> = [
+  { name: "trace --downstream", argv: ["trace", "start", "--downstream"] },
+  { name: "trace --upstream", argv: ["trace", "sink", "--upstream"] },
+  { name: "trace, both directions", argv: ["trace", "beta"] },
+  { name: "trace --downstream --cap 3", argv: ["trace", "start", "--downstream", "--cap", "3"] },
+  { name: "trace --upstream --cap 4", argv: ["trace", "sink", "--upstream", "--cap", "4"] },
+];
+
+describe.each(LOOP_CASES)("ix $name, over return edges", ({ argv }) => {
+  it.each(["text", "json"])("--format %s: the same with and without the batch route", async (format) => {
+    const loopBackend = (batch: boolean) => {
+      const b = backendWith(batch);
+      b.readGraph = LOOP_GRAPH;
+      return b;
+    };
+    const args = [...argv, "--format", format];
+    const without = await observe(loopBackend(false), args, LOOP_GRAPH);
+    const withBatch = await observe(loopBackend(true), args, LOOP_GRAPH);
+    expect(without.text).toMatchSnapshot("output");
+    expect(without.singles).toMatchSnapshot("single expands");
+    expect(withBatch.text).toBe(without.text);
   });
 });
 

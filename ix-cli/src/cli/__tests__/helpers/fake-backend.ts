@@ -677,10 +677,13 @@ export class FakeBackend {
         frontier = next;
       }
       if (induced) {
-        // As single /v1/expand does by default (`induced: true`): every edge
-        // between two of the returned neighbours as well, of any predicate.
-        const among = new Set(nodes.map((n) => n.id));
+        // As single /v1/expand does by default (`induced: true`, Ix-memory
+        // ArangoGraphQueryApi.expandWith): every edge of a requested predicate
+        // (any, when none are given) between two of the walked nodes, the
+        // seeds included, whatever its direction.
+        const among = new Set([...starts, ...nodes.map((n) => n.id)]);
         for (const e of graph.edges) {
+          if (predicates && !predicates.includes(e.predicate)) continue;
           if (among.has(e.src) && among.has(e.dst) && !edges.includes(e)) edges.push(e);
         }
       }
