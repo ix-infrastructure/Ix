@@ -52,6 +52,16 @@ file becomes graph patches, and the rules that hold it together — read
 4. Open a PR using the pull request template
 5. Ensure CI passes before merge
 
+## Releasing
+
+The release workflow builds System Compass from the full commit SHA in the
+root-level `compass.ref` file in the release tag. To update the bundled
+Compass, change that pin in a reviewed PR. The workflow rejects a missing,
+empty, or invalid SHA and checks out the pinned commit, so rebuilding the same
+Ix tag uses the same Compass revision. The pin must be confirmed before merge;
+releases will fail while it is not a valid SHA. Pull-request packaging dry-runs
+still run while the pin is pending, but the revision-validation check will fail.
+
 ## Before you open a PR
 
 The one required check on `main` is `CI Passed`, and it waits for every job in

@@ -282,8 +282,9 @@ function installedCompass(): CompassStamp & { present: boolean } {
  * series, and until now it recorded no way to tell them apart (#376):
  *
  * - the **release** workflow stamps the bundle it ships with the **Ix** version
- *   (`0.9.2`), because the bundle is built from system-compass `main` at release
- *   time and has no dist release number of its own;
+ *   (`0.9.2`), because it comes from System Compass rather than ix-compass-dist
+ *   and has no dist release number of its own. Releases now pin its exact commit
+ *   in the tagged tree's `compass.ref`;
  * - **install.sh** and the compass-upgrade path below stamp the
  *   **ix-compass-dist** release they downloaded (`0.3.0`).
  *
@@ -298,7 +299,8 @@ function installedCompass(): CompassStamp & { present: boolean } {
  * it means something. The provenance rides in **semver build metadata**, on one
  * line, because this file has readers we cannot upgrade:
  *
- *     0.9.3+release.7f98724     a bundle built from system-compass main
+ *     0.9.3+release.7f98724     a bundle built from the pinned System Compass
+ *                               commit
  *     0.3.0                     an ix-compass-dist download
  *
  * That shape is load-bearing. Every already-shipped CLI reads this file with
@@ -357,10 +359,10 @@ function readCompassStamp(): CompassStamp {
  * ix-compass-dist release?
  *
  * Only when the two numbers are in the same series. A release-bundled compass
- * is never replaced: it was built from system-compass `main` when the CLI was
- * cut, so it is at least as new as any dist release published before it, and a
- * dist release published *after* it arrives with the next Ix release, which
- * bundles `main` again. The dist download stays the **repair** path for a
+ * is never replaced: its System Compass revision was pinned in the tagged
+ * tree's `compass.ref` and is part of that Ix release. A dist release published
+ * *after* it can be adopted by a later Ix release through a reviewed pin update.
+ * The dist download stays the **repair** path for a
  * missing or gutted bundle, and `present` — `index.html` on disk — is what
  * decides that, deliberately ahead of the source check so a gutted *release*
  * bundle is still repaired.
