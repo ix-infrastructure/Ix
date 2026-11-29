@@ -298,15 +298,40 @@ const LOOP_GRAPH: ReadGraph = {
   files: { "src/loop.ts": LOOP_TS },
 };
 
-const LOOP_CASES: Array<{ name: string; argv: string[] }> = [
+/**
+ * `capped`: the walk asks for a queued neighbour's expand before it reads it,
+ * and once the cap cuts the walk it skips the requests still waiting, so which
+ * unread expands reach the backend depends on timing -- for today's code as
+ * much as for this one. For these cases the test checks only what holds either
+ * way: the expands the printed tree had to read went out, and every other one
+ * is a one-hop expand, in the walk's direction, of a node in the graph.
+ */
+interface LoopCase {
+  name: string;
+  argv: string[];
+  capped?: { direction: "out" | "in"; read: number[] };
+}
+const LOOP_CASES: LoopCase[] = [
   { name: "trace --downstream", argv: ["trace", "start", "--downstream"] },
   { name: "trace --upstream", argv: ["trace", "sink", "--upstream"] },
   { name: "trace, both directions", argv: ["trace", "beta"] },
-  { name: "trace --downstream --cap 3", argv: ["trace", "start", "--downstream", "--cap", "3"] },
-  { name: "trace --upstream --cap 4", argv: ["trace", "sink", "--upstream", "--cap", "4"] },
+  {
+    name: "trace --downstream --cap 3",
+    argv: ["trace", "start", "--downstream", "--cap", "3"],
+    capped: { direction: "out", read: [310, 311] },
+  },
+  {
+    name: "trace --upstream --cap 4",
+    argv: ["trace", "sink", "--upstream", "--cap", "4"],
+    capped: { direction: "in", read: [316, 312] },
+  },
 ];
 
-describe.each(LOOP_CASES)("ix $name, over return edges", ({ argv }) => {
+const ALL_PREDICATES = ["CALLS", "IMPORTS", "REFERENCES", "EXTENDS", "CONTAINS"];
+const loopExpand = (id: string, direction: string) =>
+  JSON.stringify({ nodeId: id, direction, predicates: ALL_PREDICATES, hops: 1 });
+
+describe.each(LOOP_CASES)("ix $name, over return edges", ({ argv, capped }) => {
   it.each(["text", "json"])("--format %s: the same with and without the batch route", async (format) => {
     const loopBackend = (batch: boolean) => {
       const b = backendWith(batch);
@@ -317,7 +342,13 @@ describe.each(LOOP_CASES)("ix $name, over return edges", ({ argv }) => {
     const without = await observe(loopBackend(false), args, LOOP_GRAPH);
     const withBatch = await observe(loopBackend(true), args, LOOP_GRAPH);
     expect(without.text).toMatchSnapshot("output");
-    expect(without.singles).toMatchSnapshot("single expands");
+    if (capped) {
+      const mayGo = new Set(LOOP_GRAPH.nodes.map((n) => loopExpand(n.id, capped.direction)));
+      expect(without.singles).toEqual(expect.arrayContaining(capped.read.map((n) => loopExpand(gid(n), capped.direction))));
+      for (const body of without.singles) expect(mayGo).toContain(body);
+    } else {
+      expect(without.singles).toMatchSnapshot("single expands");
+    }
     expect(withBatch.text).toBe(without.text);
   });
 });

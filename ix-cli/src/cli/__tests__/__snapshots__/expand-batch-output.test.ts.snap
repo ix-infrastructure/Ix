@@ -364,13 +364,6 @@ exit: 0
 "
 `;
 
-exports[`ix 'trace --downstream --cap 3', over return edges > --format json: the same with and without the batch route > single expands 1`] = `
-[
-  "{"nodeId":"00000000-0000-4000-8000-000000000310","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
-  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
-]
-`;
-
 exports[`ix 'trace --downstream --cap 3', over return edges > --format text: the same with and without the batch route > output 1`] = `
 "$ ix trace start --downstream --cap 3 --format text
 exit: 0
@@ -394,13 +387,6 @@ Summary
 
 --- stderr
 "
-`;
-
-exports[`ix 'trace --downstream --cap 3', over return edges > --format text: the same with and without the batch route > single expands 1`] = `
-[
-  "{"nodeId":"00000000-0000-4000-8000-000000000310","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
-  "{"nodeId":"00000000-0000-4000-8000-000000000311","direction":"out","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
-]
 `;
 
 exports[`ix 'trace --downstream' > --format json > prints the same with and without the batch route, in fewer requests with it > output 1`] = `
@@ -688,13 +674,6 @@ exit: 0
 "
 `;
 
-exports[`ix 'trace --upstream --cap 4', over return edges > --format json: the same with and without the batch route > single expands 1`] = `
-[
-  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
-  "{"nodeId":"00000000-0000-4000-8000-000000000316","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
-]
-`;
-
 exports[`ix 'trace --upstream --cap 4', over return edges > --format text: the same with and without the batch route > output 1`] = `
 "$ ix trace sink --upstream --cap 4 --format text
 exit: 0
@@ -719,13 +698,6 @@ Summary
 
 --- stderr
 "
-`;
-
-exports[`ix 'trace --upstream --cap 4', over return edges > --format text: the same with and without the batch route > single expands 1`] = `
-[
-  "{"nodeId":"00000000-0000-4000-8000-000000000312","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
-  "{"nodeId":"00000000-0000-4000-8000-000000000316","direction":"in","predicates":["CALLS","IMPORTS","REFERENCES","EXTENDS","CONTAINS"],"hops":1}",
-]
 `;
 
 exports[`ix 'trace --upstream', over return edges > --format json: the same with and without the batch route > output 1`] = `

@@ -489,12 +489,14 @@ Many one-node expands in one request (backend v1.0.33 and later). Body
 at most 256 requests; the client splits longer lists. Each item is answered
 as `/v1/expand` would answer it, with two differences: the answer leaves out
 induced edges (only the edges walked from the item's seed come back, not the
-edges between its neighbours), and nodes are never projected. The items of
+edges between its neighbours, nor, on an `in` or `out` expand, a neighbour's
+edge back to the seed), and nodes are never projected. The items of
 one call share an edge budget of 20,000, so an item can come back `truncated`
 where a single expand would not; the client asks such an item again through
 `/v1/expand`. `ix context` and `ix trace` send their expands this way where
 they read only nodes and the edges walked from the seed, and keep the rest on
-`/v1/expand` (the `ix trace` tree walk over several predicates among them). On a backend without the route (404/405/501, remembered for 10
+`/v1/expand` (the `ix trace` tree walk over several predicates among them).
+On a backend without the route (404/405/501, remembered for 10
 minutes) they send single expands as before.
 
 **Response** — `{ rev: number, results: [{ nodeId, nodes: GraphNode[],
