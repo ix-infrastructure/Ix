@@ -83,6 +83,7 @@ function documentedCommands(section: string): Set<string> {
 const NOT_FOR_CONTRIBUTORS: Record<string, string> = {
   "ix-cli\0npm ci --silent": "install step; the setup commands cover it",
   "ix-cli\0npm run test:coverage": "the test:unit suite with coverage, on one matrix leg",
+  ".\0ix --version": "smokes the CLI installed by the setup-ix action",
   ".\0docker compose -f docker-compose.standalone.yml up -d --wait --wait-timeout 180":
     "the smoke backend; Local Setup starts the same stack with ./scripts/backend.sh up",
   'ix-cli\0node scripts/perf-gate.mjs "$GITHUB_WORKSPACE/perf-fixture" --out "$RUNNER_TEMP/perf-results.json"':
