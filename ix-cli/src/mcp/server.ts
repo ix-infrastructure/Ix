@@ -317,6 +317,15 @@ type ToolInput = Record<string, unknown>;
  */
 interface IxArgv {
   command: string;
+  /**
+   * Subcommand names (`decide list`). They go straight after the command, ahead
+   * of the options: a flag the parent does not declare (`--topic`), placed
+   * before the subcommand name, is an unknown option to the parent and stops
+   * the dispatch. A flag the parent does declare (`--format`) is consumed by
+   * the parent wherever it appears, which is why Pro's `list` reads it back
+   * through optsWithGlobals.
+   */
+  subcommands?: string[];
   positionals: string[];
   options: string[];
 }
@@ -783,12 +792,44 @@ export function createIxMcpServer(options: CreateServerOptions = {}): McpServer 
     registerTool(
       ctx,
       "ix_decisions",
-      "List Ix Pro architecture decisions, optionally scoped to a path",
-      { path: z.string().min(1).optional() },
+      "List Ix Pro architecture decisions, optionally filtered by topic keyword",
+      {
+        topic: z.string().min(1).optional().describe("keyword the decision's topic must match"),
+        limit: z.number().int().min(1).max(500).optional(),
+        // Kept only to refuse it. Dropped from the schema, zod would strip it
+        // and a caller asking for one symbol's decisions would silently get
+        // every decision instead.
+        path: z.string().optional().describe("not supported: decisions cannot be filtered by path; use topic"),
+      },
       async (input) => {
+        // Neither `ix decisions` nor `ix decide list`, which replaced it in
+        // newer Pro builds, takes the --path this tool used to pass, so every
+        // scoped call failed on an unknown option. Both take --topic and --limit.
+        if (input.path !== undefined) {
+          return textResult(
+            JSON.stringify({ error: "ix_decisions cannot filter by path; pass topic instead", tool: "ix_decisions" }),
+            true,
+          );
+        }
         const options: string[] = [];
-        pushOption(options, "--path", input.path);
-        return runJson(runIx, "ix_decisions", ix("decisions", [], options));
+        pushOption(options, "--topic", input.topic);
+        if (typeof input.limit === "number") options.push(`--limit=${numberArg(input, "limit")}`);
+        // Read-only form first. Older Pro releases still have `decisions`;
+        // trying `decide list` on them first would rely on their
+        // `decide <title>` rejecting `list` as a title while parsing, and
+        // `decide` is the command that records. A Pro without `decisions` says
+        // so with commander's "unknown command", and nothing runs. Only then is
+        // `decide list` tried; every other failure is returned as it is.
+        //
+        // Decided per call, not remembered, so a Pro swapped mid-session is
+        // never pinned to the wrong form. The extra run on a newer Pro is the
+        // price; drop the `decisions` attempt once no supported Pro has it.
+        const decisions = ix("decisions", [], options);
+        const first = await runIx(toArgv(decisions, "json"), DEFAULT_TIMEOUT_MS);
+        if (isUnknownCommand(first, "decisions")) {
+          return runJson(runIx, "ix_decisions", { ...ix("decide", [], options), subcommands: ["list"] });
+        }
+        return runJson(async () => first, "ix_decisions", decisions);
       },
     );
     registerTool(
@@ -938,13 +979,14 @@ function registerTool(
 }
 
 /**
- * Flatten to argv: options first, then every positional behind `--`.
+ * Flatten to argv: subcommand names, then options, then every positional
+ * behind `--`.
  *
  * Option values use the `--flag=value` form for the same reason, so a value of
  * `--rationale` cannot be mistaken for the next flag.
  */
 function toArgv(argv: IxArgv, format: string): string[] {
-  const args = [argv.command, ...argv.options, `--format=${format}`];
+  const args = [argv.command, ...(argv.subcommands ?? []), ...argv.options, `--format=${format}`];
   if (argv.positionals.length > 0) args.push("--", ...argv.positionals);
   return args;
 }
@@ -1183,6 +1225,22 @@ async function withIssueFile<T>(text: string, work: (file: string) => Promise<T>
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Whether a run failed because the CLI has no command called `name`.
+ *
+ * Commander's whole message, on a line of its own, and nothing on stdout. A
+ * line rather than the whole of stderr: commander can add a "Did you mean"
+ * line, and the in-process runner appends the message a second time. An
+ * unknown top-level command is always reported as prose on stderr, so anything
+ * on stdout (a JSON error record, say) is a different failure that the caller
+ * must see. Read from the run itself, not the tool result, which is
+ * JSON-encoded and shortened.
+ */
+function isUnknownCommand(result: { ok: boolean; stdout: string; stderr: string }, name: string): boolean {
+  if (result.ok || result.stdout.trim() !== "") return false;
+  return result.stderr.split(/\r?\n/).includes(`error: unknown command '${name}'`);
 }
 
 function textResult(text: string, isError = false): CallToolResult {
