@@ -62,6 +62,8 @@ jobs:
   validate-release:
     name: Validate release tag
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.validate.outputs.sha }}
     permissions:
       contents: read
       checks: read
@@ -75,12 +77,15 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Check main ancestry and CI
+        id: validate
         if: ${{ github.event_name != 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           SHA=$(git rev-parse HEAD)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           if ! git merge-base --is-ancestor "$SHA" origin/main; then
             echo "::error::Tagged commit $SHA is not an ancestor of origin/main."
@@ -88,10 +93,10 @@ jobs:
           fi
 
           SUCCESSFUL_CHECKS=$(gh api --paginate \
-            "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs" \
-            --jq '.check_runs[] | select(.name == "CI Passed" and .status == "completed" and .conclusion == "success") | .id')
+            "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs?check_name=CI%20Passed" \
+            --jq '.check_runs[] | select(.name == "CI Passed" and .app.slug == "github-actions" and .status == "completed" and .conclusion == "success") | .id')
           if [ -z "$SUCCESSFUL_CHECKS" ]; then
-            echo "::error::Commit $SHA has no successful completed 'CI Passed' check run."
+            echo "::error::Commit $SHA has no successful completed 'CI Passed' check run from GitHub Actions."
             exit 1
           fi
 
@@ -230,10 +235,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The tag being released, not whatever the dispatch ran from: a
-          # dispatch with tag vX used to build the default branch's HEAD and
-          # publish it as vX.
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          # Pull-request packaging runs use their tested commit; releases use
+          # the exact commit validated above, even if the tag moves later.
+          ref: ${{ github.event_name == 'pull_request' && github.sha || needs.validate-release.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -520,7 +524,7 @@ jobs:
   # Skipped entirely on a dry run: the build matrix above still validates every
   # platform's native compile + packaging, but nothing is published.
   release:
-    needs: build
+    needs: [build, validate-release]
     if: ${{ !inputs.dry_run && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     environment: release
@@ -540,7 +544,7 @@ jobs:
         # branch and opens a PR with this token (see .github/zizmor.yml).
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.validate-release.outputs.sha }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 

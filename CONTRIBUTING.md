@@ -65,20 +65,41 @@ git push origin vX.Y.Z
 ```
 
 The release workflow verifies that the tagged commit is on `main` and has a
-successful `CI Passed` check before it builds release assets. The publishing
-job waits for approval in the protected `release` environment. Do not cut a
-tag until CI has completed successfully for its commit. Pull requests that
-change the packaging surface still run the workflow's build-only dry-run.
+successful `CI Passed` check from GitHub Actions before it builds release
+assets. It builds and publishes the exact commit it checked. This gate also
+applies to manual dry runs and rebuilds of old tags. If `CI Passed` failed only
+because a runner was unavailable, rerun CI on that commit first, then rerun
+the release.
 
-Repository administrators must configure these protections in GitHub:
+The publishing job waits for approval in the `release` environment. Manual
+runs must be started from the release tag; for example:
+
+```bash
+gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z
+```
+
+Allow only `v*` tags in the `release` environment, not `main`. A manual run
+started from `main` will therefore stop at the publishing job. A manual run
+started from a tag uses that tag's copy of `release.yml`; likewise, a tag push
+runs the workflow version in the tagged commit. A commit with an older or
+edited workflow can omit these checks and the environment requirement. These
+workflow checks catch mistakes; the `v*` tag ruleset controls who can release
+and must not be treated as optional. Tags cut before this change use their
+existing workflow copy, without these checks or the approval gate. Pull
+requests that change the packaging surface still run the build-only dry-run.
+
+Repository administrators must configure the following protections in GitHub
+before a change adding or relying on this workflow gate is merged:
 
 - Add an active tag ruleset targeting `v*`. Restrict creation, updates and
   deletion, and allow the release-maintainer team to bypass those restrictions.
-- Create the `release` environment and require at least one reviewer. Keep
-  deployment branch/tag restrictions consistent with releases from `v*` tags.
+- Create the `release` environment and require at least one reviewer. Restrict
+  deployments to `v*` tags only; do not allow `main`.
 
-These are repository settings and are not created by this workflow or by a
-repository change.
+These are repository settings: an environment that does not already exist is
+created on first use without required reviewers, so the environment must be
+created and configured before the workflow change is merged. Neither setting
+is created by a repository change.
 
 ## Before you open a PR
 
