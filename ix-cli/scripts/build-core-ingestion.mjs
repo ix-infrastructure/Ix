@@ -13,10 +13,13 @@ const nodeModules = resolve(coreIngestionDir, 'node_modules');
 // skips the native tree-sitter recompile, which is the slowest and most
 // failure-prone step. Set IX_FORCE_INSTALL=1 to force a clean `npm ci`.
 if (process.env.IX_FORCE_INSTALL === '1' || !existsSync(nodeModules)) {
-  execSync(`${npmCmd} ci --silent`, {
+  // Errors only, not --silent: --silent also hides why an install failed. npm
+  // reports errors on stderr, with a failed package's build output (node-gyp's,
+  // say); stdout only has its summary, so dropping it keeps a success quiet.
+  execSync(`${npmCmd} ci --loglevel=error`, {
     cwd: coreIngestionDir,
     shell: true,
-    stdio: 'inherit',
+    stdio: ['inherit', 'ignore', 'inherit'],
   });
 }
 
