@@ -215,6 +215,7 @@ const OLD_NUMBERS: Record<string, Old> = {
   IX_COMMIT_BASE_REV_RETRIES: trimmedPositiveInt(8),
   IX_COMMIT_CONFLICT_RETRIES: trimmedNonNegativeInt(6),
   IX_COMMIT_TRANSIENT_RETRY_MS: trimmedNonNegativeInt(5000),
+  IX_PARSE_ONCE_MAX_FILES: trimmedNonNegativeInt(5000),
   IX_PARSE_WORKERS: (raw) => {
     const n = Number(raw);
     return raw !== undefined && Number.isInteger(n) && n > 0 ? n : 8;
@@ -349,6 +350,37 @@ describe("no behaviour change for values that work today (#948)", () => {
       expect(flagValue(name as FlagName, raw), `${name}=${JSON.stringify(raw)}`).toBe(old(raw));
     }
     expect(flagValue(name as FlagName, undefined)).toBe(old(undefined));
+  });
+
+  it("IX_PARSE_ONCE_MAX_FILES reads plain whole numbers as before", () => {
+    const old = OLD_NUMBERS.IX_PARSE_ONCE_MAX_FILES;
+    for (const raw of [
+      undefined, "", " ", "0", " 0 ", "00", "007", "1", " 20 ", "500", "4999", "5000", "5001", "200000",
+      "9007199254740990", "9007199254740991",
+    ]) {
+      expect(numberValue("IX_PARSE_ONCE_MAX_FILES", raw), JSON.stringify(raw)).toBe(old(raw));
+    }
+    expect(numberValue("IX_PARSE_ONCE_MAX_FILES", "0")).toBe(0);
+    // Not numbers to either reader.
+    for (const raw of ["-1", "1.5", "0.5", "0x10", "0b11", "0o17", "15m", "2k", "1,000", "abc", "Infinity"]) {
+      expect(old(raw), raw).toBe(5000);
+      expect(numberValue("IX_PARSE_ONCE_MAX_FILES", raw), raw).toBe(5000);
+    }
+  });
+
+  // Changed on purpose: the old reader ignored each of these and used 5000.
+  it.each([
+    ["1e3", 1000], ["1E3", 1000], ["1.5e1", 15], ["0.4e1", 4],
+    ["+5", 5], ["5.0", 5], ["5.", 5], ["4.9999999999999999999", 5],
+    ["1.0000000000000000001", 1], ["0.99999999999999999999", 1],
+    // 0 turns parsing once off.
+    ["+0", 0], ["-0", 0], ["0.0", 0], [".0", 0], ["0e5", 0], ["1e-400", 0], ["-1e-400", 0],
+    // No limit in practice.
+    ["9007199254740992", Number.MAX_SAFE_INTEGER], ["9".repeat(20), Number.MAX_SAFE_INTEGER],
+    ["1e20", Number.MAX_SAFE_INTEGER], ["1e400", Number.MAX_SAFE_INTEGER], ["9".repeat(310), Number.MAX_SAFE_INTEGER],
+  ])("IX_PARSE_ONCE_MAX_FILES=%s is now used", (raw, value) => {
+    expect(OLD_NUMBERS.IX_PARSE_ONCE_MAX_FILES(raw)).toBe(5000);
+    expect(numberValue("IX_PARSE_ONCE_MAX_FILES", raw)).toBe(value);
   });
 
   it("IX_DEBUG=true now turns debugging on, and IX_NO_UPDATE_CHECK=no no longer turns the check off", () => {

@@ -4773,7 +4773,7 @@ export async function ingestFiles(
       // memory stays at a chunk's worth of parse results.
       // IX_PARSE_ONCE_MAX_FILES=0 turns it off. Either way the batches, and so
       // the patches and the order they are sent in, are the same.
-      const PARSE_ONCE_MAX_FILES = parseNonNegativeIntEnv('IX_PARSE_ONCE_MAX_FILES', 5000);
+      const PARSE_ONCE_MAX_FILES = envNumber('IX_PARSE_ONCE_MAX_FILES');
       const parseOnce = filePaths.length > PARSE_STREAM_CHUNK && filePaths.length <= PARSE_ONCE_MAX_FILES;
       // Overlap: batch N+1's edges are resolved and its patches built while
       // batch N's commit is in flight, and its commit is chained behind N's.

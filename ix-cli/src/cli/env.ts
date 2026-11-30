@@ -211,6 +211,10 @@ export const ENV_VARS = {
     type: "int", default: 500, zero: false, visibility: "public",
     description: "Files parsed per batch before the batch is committed. For tests: a small value makes a small run behave like a large one",
   },
+  IX_PARSE_ONCE_MAX_FILES: {
+    type: "int", default: 5000, zero: true, visibility: "public",
+    description: "The most files a full ingest (a first map, or `--force`) of more than one batch parses only once, keeping the results in memory. Above it, files are parsed twice, which uses less memory. `0` turns parsing once off. The graph is the same either way",
+  },
 
   // ── ix map / ix ingest: commits ───────────────────────────────────────────
   IX_COMMIT_CONCURRENCY: {
