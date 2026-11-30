@@ -3,6 +3,7 @@
 import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { checkGrammars, ciIsSet, failureMessage } from './grammar-check.mjs';
 
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const coreIngestionDir = resolve(process.cwd(), '../core-ingestion');
@@ -28,3 +29,14 @@ execSync(`${npmCmd} run build`, {
   shell: true,
   stdio: 'inherit',
 });
+
+// In CI and release builds, every grammar must load. This also runs when the
+// install above was skipped: a cached node_modules can be missing one.
+if (ciIsSet(process.env)) {
+  const result = await checkGrammars(coreIngestionDir);
+  if (result.problems.length > 0) {
+    console.error(failureMessage(result));
+    process.exit(1);
+  }
+  console.log(`core-ingestion grammar check: ${result.loaded} of ${result.total} grammars loaded`);
+}
