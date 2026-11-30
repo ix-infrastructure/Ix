@@ -30,9 +30,30 @@ if ($env:RUNNER_OS -ne "Windows" -or $env:RUNNER_ARCH -ne "X64") {
 
 $versionInput = if ($env:IX_VERSION) { $env:IX_VERSION.Trim() } else { "latest" }
 if ($versionInput -eq "latest") {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ix-infrastructure/Ix/releases/latest" `
-        -Headers @{ Accept = "application/vnd.github+json" }
-    $version = [string]$release.tag_name -replace "^v", ""
+    $version = ""
+    try {
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ix-infrastructure/Ix/releases/latest" `
+            -Headers @{ Accept = "application/vnd.github+json" } -ErrorAction Stop
+        $version = [string]$release.tag_name -replace "^v", ""
+    }
+    catch {}
+    if (-not $version) {
+        try {
+            $headers = & curl.exe -fsSI "https://github.com/ix-infrastructure/Ix/releases/latest" 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                foreach ($line in $headers) {
+                    if ($line -match '^[Ll]ocation:\s*\S*/releases/tag/v([^/?\s]+)') {
+                        $version = $Matches[1]
+                        break
+                    }
+                }
+            }
+        }
+        catch {}
+    }
+    if (-not $version) {
+        throw "Could not resolve the latest Ix release. Set IX_VERSION=<version> to install a specific release."
+    }
 }
 else {
     $version = $versionInput -replace "^v", ""

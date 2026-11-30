@@ -25,10 +25,23 @@ esac
 
 version_input="${IX_VERSION:-latest}"
 if [[ "$version_input" == "latest" ]]; then
-  release_json="$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
-    https://api.github.com/repos/ix-infrastructure/Ix/releases/latest)"
-  version="$(node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8")); process.stdout.write(r.tag_name || "")' <<< "$release_json")"
-  version="${version#v}"
+  latest_tag=""
+  if release_json="$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+    https://api.github.com/repos/ix-infrastructure/Ix/releases/latest 2>/dev/null)"; then
+    latest_tag="$(node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8")); process.stdout.write(r.tag_name || "")' \
+      <<< "$release_json" 2>/dev/null || true)"
+  fi
+  if [[ -z "$latest_tag" ]]; then
+    location="$(curl -fsSI https://github.com/ix-infrastructure/Ix/releases/latest 2>/dev/null \
+      | tr -d '\r' \
+      | sed -n 's/^[Ll]ocation:[[:space:]]*//p' \
+      | tail -1 || true)"
+    latest_tag="$(sed -n 's#.*/releases/tag/v\([^/?]*\).*#\1#p' <<< "$location")"
+  fi
+  if [[ -z "$latest_tag" ]]; then
+    fail "Could not resolve the latest Ix release. Set IX_VERSION=<version> to install a specific release."
+  fi
+  version="${latest_tag#v}"
 else
   version="$version_input"
   version="${version#v}"

@@ -116,12 +116,6 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: ix-cli/package-lock.json
-      - name: Set up Ix CLI action (smoke test)
-        uses: ./.github/actions/setup-ix
-        with:
-          version: latest
-      - name: Verify Ix CLI is on PATH
-        run: ix --version
       - name: Install (ix-cli only — no native build needed)
         working-directory: ix-cli
         run: npm ci --silent
@@ -138,6 +132,37 @@ jobs:
       # CI format gate is intentionally deferred: the legacy tree isn't formatted,
       # so enforcing on touched files would force full-file reformats and conflict
       # with in-flight branches. Adopt via a dedicated one-shot reformat later.
+
+  setup-ix-smoke:
+    name: Set up Ix smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-2022]
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        if: runner.os == 'Linux'
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Set up Ix CLI action
+        id: setup-ix
+        uses: ./.github/actions/setup-ix
+        with:
+          version: latest
+      - name: Verify Ix CLI is on PATH
+        run: ix --version
+      - name: Verify CLI version matches action output
+        env:
+          EXPECTED_VERSION: ${{ steps.setup-ix.outputs.version }}
+        run: |
+          node -e 'const {execSync}=require("node:child_process"); const actual=execSync("ix --version",{encoding:"utf8"}).trim(); const expected=process.env.EXPECTED_VERSION; if(actual!==expected) throw new Error("expected ix "+expected+", got "+actual); console.log("Installed ix "+actual);'
 
   # ── Cross-platform test matrix ───────────────────────────────────────────
   # Every OS the CLI ships to, on the release Node (22) plus the next major (24).
@@ -714,7 +739,7 @@ jobs:
   ci-success:
     name: CI Passed
     if: always()
-    needs: [static, test, e2e, api-parity, doc-parity, links, docs-site, harness-install-smoke, harness-install-smoke-windows]
+    needs: [static, setup-ix-smoke, test, e2e, api-parity, doc-parity, links, docs-site, harness-install-smoke, harness-install-smoke-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -723,6 +748,7 @@ jobs:
       - name: Verify all required jobs succeeded
         run: |
           echo "static=${{ needs.static.result }}"
+          echo "setup-ix-smoke=${{ needs.setup-ix-smoke.result }}"
           echo "test=${{ needs.test.result }}"
           echo "e2e=${{ needs.e2e.result }}"
           echo "api-parity=${{ needs.api-parity.result }}"
@@ -732,6 +758,7 @@ jobs:
           echo "harness-install-smoke=${{ needs.harness-install-smoke.result }}"
           echo "harness-install-smoke-windows=${{ needs.harness-install-smoke-windows.result }}"
           [ "${{ needs.static.result }}" = "success" ] \
+            && [ "${{ needs.setup-ix-smoke.result }}" = "success" ] \
             && [ "${{ needs.test.result }}" = "success" ] \
             && [ "${{ needs.e2e.result }}" = "success" ] \
             && [ "${{ needs.api-parity.result }}" = "success" ] \
