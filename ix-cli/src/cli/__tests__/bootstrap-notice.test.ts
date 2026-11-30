@@ -221,12 +221,20 @@ describe("runtime deliverability (the inputs must ship)", () => {
 
     const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
     expect(formula).toContain('Dir["runtime/*"]');
-    expect(formula).not.toContain('"scripts/render-logo.mjs"');
-    expect(formula).not.toContain('"scripts/skill-harnesses.mjs"');
+    expect(formula).toContain('runtime_files = Dir["runtime/*"]');
+    expect(formula).toContain('(libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"');
 
     const banner = readFileSync(join(PKG_ROOT, "src", "cli", "banner.ts"), "utf8");
     expect(banner).toContain('join(pkgDir, "runtime", "render-logo.mjs")');
     expect(banner).not.toContain('join(pkgDir, "scripts", "render-logo.mjs")');
+  });
+
+  it("preserves the legacy Homebrew banner while the formula still builds v0.14.0", () => {
+    const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
+    expect(formula).toContain("if runtime_files.empty?");
+    expect(formula).toContain('(libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"');
+    expect(formula).toContain('if (libexec/"runtime/install-skill.mjs").exist?');
+    expect(formula).toContain('assert_path_exists libexec/"scripts/render-logo.mjs"');
   });
 
   it("does not require PR-only runtime files from the older published release in Unix installer E2E", () => {
