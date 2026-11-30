@@ -4,11 +4,11 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-type RenderLogo = typeof import("../../scripts/render-logo.mjs")["renderLogo"];
+type RenderLogo = typeof import("../../runtime/render-logo.mjs")["renderLogo"];
 
 /**
  * The Ix logo as a terminal banner, rendered at print time from the packaged
- * assets/logo.png by the zero-dependency renderer in scripts/render-logo.mjs —
+ * assets/logo.png by the zero-dependency renderer in runtime/render-logo.mjs —
  * imported in-process (no subprocess, no spawn cost). The PNG is the only
  * maintained art; the terminal render is derived from it.
  *
@@ -20,12 +20,12 @@ type RenderLogo = typeof import("../../scripts/render-logo.mjs")["renderLogo"];
  *   back to the plain text heading. The banner is decoration, never
  *   load-bearing. This is why the import is dynamic behind a probe: a static
  *   import of the renderer would crash this module at load time in any layout
- *   that copied dist/ without scripts/ + assets/ (e.g. the watch child
+ *   that copied dist/ without runtime/ + assets/ (e.g. the watch child
  *   runtime cache), turning a missing decoration into a broken CLI.
  * - honors NO_COLOR / TERM=dumb (the renderer itself resolves the mode): the
  *   no-color path renders the ASCII fallback, also fine to show.
  *
- * Where the inputs live: scripts/ + assets/ inside the package, beside the
+ * Where the inputs live: runtime/ + assets/ inside the package, beside the
  * compiled dist/cli/banner.js. The ESM specifier resolves relative to this
  * file identically in every layout that ships them — repo checkout, npm
  * tarball, and the release staging tree (which copies them explicitly, gated
@@ -38,10 +38,10 @@ let renderLogoFn: RenderLogo | null = null;
 try {
   const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
   if (
-    existsSync(join(pkgDir, "scripts", "render-logo.mjs")) &&
+    existsSync(join(pkgDir, "runtime", "render-logo.mjs")) &&
     existsSync(join(pkgDir, "assets", "logo.png"))
   ) {
-    renderLogoFn = (await import("../../scripts/render-logo.mjs")).renderLogo;
+    renderLogoFn = (await import("../../runtime/render-logo.mjs")).renderLogo;
   }
 } catch {
   renderLogoFn = null;

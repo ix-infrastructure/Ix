@@ -32,7 +32,14 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/release.yml"
+      - ".github/workflows/unix-install.yml"
       - "scripts/install/**"
+      - "scripts/install-skill.sh"
+      - "ix-cli/runtime/**"
+      - "ix-cli/src/cli/install-menu.ts"
+      - "ix-cli/src/cli/commands/install.ts"
+      - "skills/ix/**"
+      - "Formula/ix.rb"
       - "ix-cli/package.json"
       - "ix-cli/package-lock.json"
       - "core-ingestion/package.json"
@@ -328,15 +335,11 @@ jobs:
           COMPASS_STAGED=0
           ARCHIVE_LIST="$(mktemp)"
           trap 'rm -f "$ARCHIVE_LIST"' EXIT
-          mkdir -p "$STAGING/cli" "$STAGING/cli/scripts" "$STAGING/cli/assets" "$STAGING/core-ingestion" "$STAGING/compass"
-          # The banner renderer + asset ship INSIDE the cli tree: renderBanner()
-          # imports ../../scripts/render-logo.mjs relative to dist/cli, so every
-          # delivery layout needs them beside it. The npm tarball is pinned by a
-          # test in bootstrap-notice.test.ts; this staging copy is the release
-          # counterpart, and the gate below refuses to publish a tarball that
-          # would silently print the plain-text heading instead of the banner —
-          # the exact failure mode that shipped once because both files lived at
-          # the repo root, outside every packaged layout.
+          mkdir -p "$STAGING/cli" "$STAGING/cli/assets" "$STAGING/cli/runtime" "$STAGING/cli/skills" "$STAGING/core-ingestion" "$STAGING/compass"
+          # Runtime modules imported by dist/cli live together in runtime/.
+          # This includes the banner renderer and the `ix install` engine; the
+          # logo asset is beside that runtime tree. No source-only scripts path
+          # is required by an installed release.
           # THE CLI ITSELF. Restored after v0.10.7 shipped without it: the banner
           # change rewrote this block and dropped the line, so every tarball for
           # every platform contained a `cli/` holding only `scripts/` and
@@ -355,10 +358,26 @@ jobs:
             || { echo "::error::cli/package.json or cli/node_modules missing from staging — the CLI would not start"; exit 1; }
           test -f "$STAGING/cli/dist/docker-compose.standalone.yml" \
             || { echo "::error::cli/dist/docker-compose.standalone.yml missing from staging — ix docker start would have no backend compose file"; exit 1; }
-          cp -rL ix-cli/scripts/render-logo.mjs ix-cli/scripts/render-logo.d.mts "$STAGING/cli/scripts/"
           cp -rL ix-cli/assets/logo.png "$STAGING/cli/assets/"
-          test -f "$STAGING/cli/scripts/render-logo.mjs" && test -f "$STAGING/cli/assets/logo.png" \
-            || { echo "::error::banner inputs missing from staging (cli/scripts/render-logo.mjs, cli/assets/logo.png) — the setup notice would silently lose the logo"; exit 1; }
+          cp -rL ix-cli/runtime/. "$STAGING/cli/runtime/"
+          test -f "$STAGING/cli/runtime/render-logo.mjs" && test -f "$STAGING/cli/assets/logo.png" \
+            || { echo "::error::runtime inputs missing from staging (cli/runtime/render-logo.mjs, cli/assets/logo.png) — the setup notice would silently lose the logo"; exit 1; }
+          # `ix install` is a runtime feature, not a source-checkout helper. The
+          # CLI's menu launches this Node module; it resolves the skill and the
+          # shared harness registry relative to the packaged CLI root. Keeping
+          # all three beside `dist/` makes the same command work from release
+          # archives without Bash or a repository clone (#985).
+          cp -rL skills/ix "$STAGING/cli/skills/"
+          test -f "$STAGING/cli/runtime/install-skill.mjs" \
+            && test -f "$STAGING/cli/runtime/skill-harnesses.mjs" \
+            && test -f "$STAGING/cli/skills/ix/SKILL.md" \
+            || { echo "::error::ix install runtime, harness registry or skill missing from release staging (#985)"; exit 1; }
+          node --input-type=module -e 'const {pathToFileURL}=await import("node:url");const {renderBanner}=await import(pathToFileURL(process.argv[1]).href);if(!renderBanner())throw Error("packaged banner renderer did not load")' "$STAGING/cli/dist/cli/banner.js"
+          INSTALL_HOME="$(mktemp -d)"
+          HOME="$INSTALL_HOME" HARNESS_HOME="$INSTALL_HOME" \
+            node "$STAGING/cli/dist/cli/main.js" install --dry-run --json > "$STAGING/ix-install-report.json"
+          node -e 'const r=require("node:fs").readFileSync(process.argv[1],"utf8");const x=JSON.parse(r);if(x.dryRun!==true||!Array.isArray(x.hosts))throw Error("packaged ix install returned an invalid report")' "$STAGING/ix-install-report.json"
+          rm -rf "$INSTALL_HOME" "$STAGING/ix-install-report.json"
           cp -rL core-ingestion/dist core-ingestion/node_modules core-ingestion/package.json "$STAGING/core-ingestion/"
           if [ -f compass-dist/index.html ]; then
             cp -r compass-dist/* "$STAGING/compass/"
@@ -698,5 +717,12 @@ jobs:
     needs: release
     if: ${{ !inputs.dry_run && github.event_name != 'pull_request' }}
     uses: ./.github/workflows/windows-install.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+
+  verify-unix-install:
+    needs: release
+    if: ${{ !inputs.dry_run && github.event_name != 'pull_request' }}
+    uses: ./.github/workflows/unix-install.yml
     with:
       version: ${{ needs.release.outputs.version }}

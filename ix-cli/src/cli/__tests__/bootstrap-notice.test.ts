@@ -6,7 +6,7 @@ import { renameSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { emitSetupNotice } from "../bootstrap.js";
 import { renderBanner, resetBannerCacheForTests } from "../banner.js";
-import { renderLogo, resolveColorMode, LogoError } from "../../../scripts/render-logo.mjs";
+import { renderLogo, resolveColorMode, LogoError } from "../../../runtime/render-logo.mjs";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 // install layout — npm tarball or release staging — ever carried them). These
 // bases serve both the behavioral pins below and the deliverability pin.
 const PKG_ROOT = join(fileURLToPath(import.meta.url), "..", "..", "..", ".."); // ix-cli/
-const RENDERER = join(PKG_ROOT, "scripts", "render-logo.mjs");
+const RENDERER = join(PKG_ROOT, "runtime", "render-logo.mjs");
 const LOGO_ASSET = join(PKG_ROOT, "assets", "logo.png");
 
 // Every renderer subprocess this file needs, keyed by its invocation. Each one
@@ -189,13 +189,9 @@ describe("renderBanner", () => {
   });
 });
 
-describe("banner deliverability (the inputs must ship)", () => {
-  // History: the first banner PR kept scripts/render-logo.mjs + assets/logo.png
-  // at the repo ROOT — a layout no delivery path packs (npm publishes from
-  // ix-cli/; release staging copies exactly three trees) — so every installed
-  // run silently fell back to the plain heading while all tests (run from a
-  // checkout, where the files exist) passed. These pins turn that failure loud
-  // at PR time: if the inputs leave the package or the staging tree, CI fails.
+describe("runtime deliverability (the inputs must ship)", () => {
+  // The renderer and skill installer share one relocatable runtime directory.
+  // Release and Homebrew packages must not depend on source-only scripts paths.
 
   it("npm pack carries the renderer and the asset inside the tarball", () => {
     const res = spawnSync("npm", ["pack", "--dry-run", "--json"], {
@@ -205,15 +201,32 @@ describe("banner deliverability (the inputs must ship)", () => {
     });
     expect(res.status).toBe(0);
     const packed = (JSON.parse(res.stdout)[0].files as { path: string }[]).map((f) => f.path);
-    expect(packed).toContain("scripts/render-logo.mjs");
+    expect(packed).toContain("runtime/render-logo.mjs");
+    expect(packed).toContain("runtime/skill-harnesses.mjs");
     expect(packed).toContain("assets/logo.png");
-  }, 30_000); // budget, not a weaker assertion: npm pack is slow under full-suite load
+  }, 180_000); // npm 12 took 112s on the WSL validation filesystem under suite load; keep content assertions strict
 
-  it("release staging carries them beside dist/cli, with a gate that refuses to publish without them", () => {
+  it("release and Homebrew staging carry the runtime tree beside dist/cli", () => {
     const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "release.yml"), "utf8");
-    expect(wf).toContain("ix-cli/scripts/render-logo.mjs");
+    const runtimeCopy = wf.indexOf('cp -rL ix-cli/runtime/. "$STAGING/cli/runtime/"');
+    const runtimeGuard = wf.indexOf('test -f "$STAGING/cli/runtime/render-logo.mjs"');
+    expect(runtimeCopy).toBeGreaterThanOrEqual(0);
+    expect(runtimeGuard).toBeGreaterThan(runtimeCopy);
+    expect(wf).toContain("cli/runtime/render-logo.mjs");
+    expect(wf).toContain("cli/runtime/skill-harnesses.mjs");
     expect(wf).toContain("ix-cli/assets/logo.png");
-    expect(wf).toContain("banner inputs missing");
+    expect(wf).toContain("runtime inputs missing");
+    expect(wf).not.toContain("ix-cli/scripts/render-logo.mjs");
+    expect(wf).not.toContain("ix-cli/scripts/skill-harnesses.mjs");
+
+    const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
+    expect(formula).toContain('Dir["runtime/*"]');
+    expect(formula).not.toContain('"scripts/render-logo.mjs"');
+    expect(formula).not.toContain('"scripts/skill-harnesses.mjs"');
+
+    const banner = readFileSync(join(PKG_ROOT, "src", "cli", "banner.ts"), "utf8");
+    expect(banner).toContain('join(pkgDir, "runtime", "render-logo.mjs")');
+    expect(banner).not.toContain('join(pkgDir, "scripts", "render-logo.mjs")');
   });
 });
 

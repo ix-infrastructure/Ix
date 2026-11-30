@@ -86,10 +86,10 @@ jobs:
       # reusable-workflow permission restriction; that is an org setting no
       # linter reaches.
       #
-      # shellcheck and pyflakes are off deliberately: actionlint shells out to
-      # them for `run:` blocks when they are on PATH, which they are on
-      # ubuntu-latest, so leaving them on makes a required check's verdict
-      # depend on the runner image's shellcheck version rather than on the repo.
+      # actionlint's implicit shellcheck/pyflakes hooks stay off: actionlint
+      # shells out to whatever version happens to be on PATH. The installer
+      # scripts below get an explicit, checksum-pinned ShellCheck version so
+      # the required static verdict does not depend on the runner image.
       #
       # Pinned by version and checksum, like every action here is pinned by SHA,
       # because this runs a downloaded binary. Dependabot's github-actions
@@ -111,6 +111,24 @@ jobs:
           echo "${ACTIONLINT_SHA256}  ${TARBALL}" | sha256sum --check --strict -
           tar -xzf "$TARBALL" actionlint
           ./actionlint -shellcheck= -pyflakes=
+      - name: Installer scripts are ShellCheck clean
+        env:
+          SHELLCHECK_VERSION: 0.11.0
+          SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+        run: |
+          set -euo pipefail
+          TARBALL="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$TARBALL" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${TARBALL}"
+          echo "${SHELLCHECK_SHA256}  ${TARBALL}" | sha256sum --check --strict -
+          tar -xJf "$TARBALL"
+          "./shellcheck-v${SHELLCHECK_VERSION}/shellcheck" -x \
+            scripts/install/install.sh \
+            scripts/install/uninstall.sh \
+            scripts/install/checksum-failure.test.sh \
+            scripts/install/uninstall-posix.test.sh \
+            scripts/install/port-conflict.test.sh \
+            scripts/install-skill.sh
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
@@ -441,7 +459,7 @@ jobs:
           chmod +x "$HOME/.local/bin/claude"
           export TOOLSCAN_PATH="$FIXTURE/toolscan.mjs"
 
-          rows=$(node ix-cli/scripts/skill-harnesses.mjs --probe)
+          rows=$(node ix-cli/runtime/skill-harnesses.mjs --probe)
           printf '%s\n' "$rows"
           grep -Fq 'claude|Claude Code|claude|~/.claude|~/.claude/skills|1|toolscan' <<<"$rows"
           grep -Fq 'codex|Codex CLI|codex|~/.codex|~/.codex/skills|0|none' <<<"$rows"
@@ -548,7 +566,7 @@ jobs:
           cp "$FIXTURE/claude.cmd" "$HOME/.local/bin/claude.cmd"
           export TOOLSCAN_PATH="$FIXTURE/toolscan.mjs"
 
-          rows=$(node ix-cli/scripts/skill-harnesses.mjs --probe)
+          rows=$(node ix-cli/runtime/skill-harnesses.mjs --probe)
           printf '%s\n' "$rows"
           grep -Fq 'claude|Claude Code|claude|~/.claude|~/.claude/skills|1|toolscan' <<<"$rows"
           grep -Fq 'codex|Codex CLI|codex|~/.codex|~/.codex/skills|0|none' <<<"$rows"
