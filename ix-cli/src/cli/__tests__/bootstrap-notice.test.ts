@@ -236,6 +236,12 @@ describe("runtime deliverability (the inputs must ship)", () => {
     expect(wf).not.toContain("cli/dist/cli/main.js");
     expect(wf).not.toContain("cli/runtime/skill-harnesses.mjs; do");
   });
+
+  it("normalizes Windows path separators in the Windows harness smoke assertion", () => {
+    const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "ci.yml"), "utf8");
+    expect(wf).toContain('const normalizedDest = claude?.dest?.replaceAll("\\\\", "/");');
+    expect(wf).toContain('if (!normalizedDest?.endsWith("/.claude/skills/ix"))');
+  });
 });
 
 describe("render-logo CLI contract", () => {
