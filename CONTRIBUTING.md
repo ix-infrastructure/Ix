@@ -101,8 +101,8 @@ npm run e2e:down                # remove the containers and the volume
 Some CI steps need the CI machine and have no local command. You can read them
 in `ci.yml`:
 
-- The `setup-ix` action smoke test installs the latest CLI and runs
-  `ix --version` to verify that the action adds it to `PATH`.
+- `setup-ix-smoke` installs the latest CLI on Linux, macOS and Windows with
+  Node 22, then checks that `ix --version` matches the action's reported version.
 - `Lint & Typecheck` also rejects raw NUL bytes in tracked JS/TS sources and
   runs `actionlint` over `.github/workflows/`.
 - `E2E (real backend)` also smokes the write→read path against
