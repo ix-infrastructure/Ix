@@ -57,10 +57,54 @@ permissions:
   contents: read
 
 jobs:
+  # ── Validate the release commit before building any release assets ────────
+  # Pull requests have no release tag; their packaging dry-run remains ungated.
+  validate-release:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.validate.outputs.sha }}
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - name: Checkout release tag
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check main ancestry and CI
+        id: validate
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::Tagged commit $SHA is not an ancestor of origin/main."
+            exit 1
+          fi
+
+          SUCCESSFUL_CHECKS=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs?check_name=CI%20Passed" \
+            --jq '.check_runs[] | select(.name == "CI Passed" and .app.slug == "github-actions" and .status == "completed" and .conclusion == "success") | .id')
+          if [ -z "$SUCCESSFUL_CHECKS" ]; then
+            echo "::error::Commit $SHA has no successful completed 'CI Passed' check run from GitHub Actions."
+            exit 1
+          fi
+
   # ── 1. Build System Compass once (platform-independent) ───────────────────
   # Skipped on PR dry-runs (compass needs a private-repo token; the package step
   # treats a missing compass bundle as best-effort anyway).
   compass:
+    needs: validate-release
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     outputs:
@@ -157,9 +201,9 @@ jobs:
   # ── 2. Build + package one tarball per platform on a native runner ────────
   build:
     name: Package (${{ matrix.target }})
-    needs: compass
+    needs: [compass, validate-release]
     # Run on tag releases (compass succeeded) and on PR dry-runs (compass skipped).
-    if: ${{ always() && needs.compass.result != 'failure' && needs.compass.result != 'cancelled' }}
+    if: ${{ always() && needs.validate-release.result == 'success' && needs.compass.result != 'failure' && needs.compass.result != 'cancelled' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -191,10 +235,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The tag being released, not whatever the dispatch ran from: a
-          # dispatch with tag vX used to build the default branch's HEAD and
-          # publish it as vX.
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          # Pull-request packaging runs use their tested commit; releases use
+          # the exact commit validated above, even if the tag moves later.
+          ref: ${{ github.event_name == 'pull_request' && github.sha || needs.validate-release.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -614,9 +657,10 @@ jobs:
   # Skipped entirely on a dry run: the build matrix above still validates every
   # platform's native compile + packaging, but nothing is published.
   release:
-    needs: build
+    needs: [build, validate-release]
     if: ${{ !inputs.dry_run && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
+    environment: release
     outputs:
       version: ${{ steps.version.outputs.version }}
     permissions:
@@ -633,7 +677,7 @@ jobs:
         # branch and opens a PR with this token (see .github/zizmor.yml).
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ needs.validate-release.outputs.sha }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -691,6 +735,34 @@ jobs:
             fi
             echo "IX_BANNER_EOF"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Verify the release tag still points at the validated commit
+        id: verify-tag
+        env:
+          TAG: v${{ steps.version.outputs.version }}
+          SHA: ${{ needs.validate-release.outputs.sha }}
+        run: |
+          # Publishing goes by tag name, and the Homebrew formula downloads a
+          # source archive by tag. The build above uses the validated commit, but
+          # if the tag moved while this job waited for approval, the release
+          # action would publish this commit under a tag pointing at another one,
+          # and the formula archive would come from that other commit. If the tag
+          # were deleted, the release action could recreate it on the default
+          # branch. Re-read the tag from origin immediately before publishing.
+          if ! git fetch --no-tags --force origin "+refs/tags/${TAG}:refs/tags/${TAG}"; then
+            echo "::error::Tag $TAG no longer exists on origin. Refusing to publish."
+            exit 1
+          fi
+          # `^{commit}` peels an annotated tag to the commit it points to. For a
+          # lightweight tag it resolves to the tag's commit directly. Compare
+          # the commit, never the tag object: recreating an annotated tag around
+          # the same commit changes the tag object's SHA but not the commit.
+          TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+          if [ "$TAG_COMMIT" != "$SHA" ]; then
+            echo "::error::Tag $TAG points to $TAG_COMMIT, not the validated commit $SHA. Refusing to publish."
+            exit 1
+          fi
+          echo "sha=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
 
       - name: Download all platform tarballs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -785,11 +857,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
           REPO: ${{ github.repository }}
+          # The commit the release tag was verified to point at above. Download
+          # the source archive by commit, not by tag: the tag could move between
+          # that check and this download, which would put source for a different
+          # commit behind a formula that claims this release.
+          SHA: ${{ steps.verify-tag.outputs.sha }}
         run: |
-          TARBALL_URL="https://github.com/${REPO}/archive/refs/tags/v${VERSION}.tar.gz"
+          TARBALL_URL="https://github.com/${REPO}/archive/${SHA}.tar.gz"
           SHA256=$(curl -sL "$TARBALL_URL" | shasum -a 256 | cut -d' ' -f1)
 
           sed -i "s|url \".*\"|url \"${TARBALL_URL}\"|" Formula/ix.rb
+          # The archive URL names a commit, which Homebrew cannot turn into a
+          # version. Keep the formula's version explicit so `version.to_s` (used
+          # by the install step and its test) stays the release version.
+          sed -i "s|^  version .*|  version \"${VERSION}\"|" Formula/ix.rb
           sed -i "s|# sha256 .*|sha256 \"${SHA256}\"|; s|sha256 \".*\"|sha256 \"${SHA256}\"|" Formula/ix.rb
 
           git config user.name "github-actions[bot]"
