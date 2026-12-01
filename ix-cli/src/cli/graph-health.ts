@@ -230,6 +230,7 @@ const memo = new Map<string, CacheEntry>();
 /** Test hook: forget the in-process answers. */
 export function resetGraphHealthMemo(): void {
   memo.clear();
+  backoff.clear();
 }
 
 /**
@@ -239,9 +240,10 @@ export function resetGraphHealthMemo(): void {
  */
 export function clearGraphHealthCache(): void {
   memo.clear();
+  backoff.clear();
   try {
     for (const name of readdirSync(ixHome())) {
-      if (name.startsWith("graph_health_") && name.endsWith(".json")) rmSync(join(ixHome(), name), { force: true });
+      if (name.startsWith("graph_health_") && (name.endsWith(".json") || name.endsWith(".backoff"))) rmSync(join(ixHome(), name), { force: true });
     }
   } catch { /* nothing cached, or nowhere to cache it */ }
 }
@@ -280,6 +282,41 @@ function writeCached(key: string, revision: string, health: GraphHealth): void {
   } catch { /* a cache that cannot be written is not an error */ }
 }
 
+/**
+ * After a probe that could not decide -- `/v1/stats` timed out or failed, as
+ * it does on a very large graph -- the verdict stays `unknown` for this long
+ * without asking again. Without it every query on such a graph paid the full
+ * stats timeout: an unknown verdict was never cached, and the head revision
+ * any write moves made each next call probe again.
+ */
+export function graphHealthBackoffMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.IX_GRAPH_HEALTH_BACKOFF_MS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 10 * 60 * 1000;
+}
+
+const backoff = new Map<string, number>();
+
+function backoffPath(key: string): string {
+  return graphHealthCachePath(key).replace(/\.json$/, ".backoff");
+}
+
+function inBackoff(key: string, now: number): boolean {
+  let until = backoff.get(key);
+  if (until === undefined) {
+    try { until = Number(readFileSync(backoffPath(key), "utf-8")); } catch { until = 0; }
+    backoff.set(key, Number.isFinite(until) ? until : 0);
+  }
+  return (until ?? 0) > now;
+}
+
+function startBackoff(key: string, until: number): void {
+  backoff.set(key, until);
+  try {
+    mkdirSync(ixHome(), { recursive: true });
+    writeFileSync(backoffPath(key), String(until), "utf8");
+  } catch { /* a cache that cannot be written is not an error */ }
+}
+
 /** How long the stats probe may take before the answer goes out without it. */
 export function graphHealthTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = Number(env.IX_GRAPH_HEALTH_TIMEOUT_MS);
@@ -299,6 +336,9 @@ export function graphHealthTimeoutMs(env: NodeJS.ProcessEnv = process.env): numb
  * {@link graphHealthTimeoutMs}. Callers start this alongside their own
  * requests and await it last, so on a warm cache it costs nothing visible.
  *
+ * A probe that cannot decide starts a back-off ({@link graphHealthBackoffMs},
+ * IX_GRAPH_HEALTH_BACKOFF_MS) during which the answer is `unknown` at once.
+ *
  * `IX_GRAPH_HEALTH=0` turns the check off.
  */
 export async function checkGraphHealth(
@@ -309,16 +349,24 @@ export async function checkGraphHealth(
   if (env.IX_GRAPH_HEALTH === "0") return UNKNOWN;
   const key = cacheKey(client.endpoint, scope);
   if (!key) return UNKNOWN;
+  if (inBackoff(key, Date.now())) return UNKNOWN;
+  let revision: string | undefined;
   try {
-    const revision = revisionToken(await client.currentRevision());
+    revision = revisionToken(await client.currentRevision());
     if (revision === undefined) return UNKNOWN;
     const cached = readCached(key, revision);
     if (cached) return cached;
+  } catch {
+    return UNKNOWN;
+  }
+  try {
     const stats = await client.stats({ ...scope, timeoutMs: graphHealthTimeoutMs(env) });
     const health = assessGraphStats(stats);
     if (health.status !== "unknown") writeCached(key, revision, health);
+    else startBackoff(key, Date.now() + graphHealthBackoffMs(env));
     return health;
   } catch {
+    startBackoff(key, Date.now() + graphHealthBackoffMs(env));
     return UNKNOWN;
   }
 }

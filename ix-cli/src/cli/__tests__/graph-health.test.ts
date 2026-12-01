@@ -199,13 +199,41 @@ describe("checkGraphHealth", () => {
     expect(c.stats).toHaveBeenCalledTimes(2);
   });
 
-  it("never throws: a failing backend is `unknown`, and nothing is cached", async () => {
+  it("never throws: a failing backend is `unknown`, and it backs off instead of probing every call", async () => {
     const c = { endpoint: "x", currentRevision: vi.fn(async () => 1), stats: vi.fn(async () => { throw new Error("aborted"); }) };
     expect((await checkGraphHealth(c, { workspaceId: "w" }, {})).status).toBe("unknown");
     expect((await checkGraphHealth(c, { workspaceId: "w" }, {})).status).toBe("unknown");
-    expect(c.stats).toHaveBeenCalledTimes(2);
+    // A stats probe that timed out on a huge graph used to be paid again by
+    // every query; now the next ones answer at once, without a request.
+    expect(c.stats).toHaveBeenCalledTimes(1);
+    expect(c.currentRevision).toHaveBeenCalledTimes(1);
     // A stub without the methods (every mocked client in this suite) is the same.
     expect((await checkGraphHealth({} as never, { workspaceId: "w" }, {})).status).toBe("unknown");
+  });
+
+  it("keeps the back-off across processes, per scope, and probes again once it ends", async () => {
+    const failing = () => ({ endpoint: "x", currentRevision: vi.fn(async () => 1), stats: vi.fn(async () => { throw new Error("timeout"); }) });
+    await checkGraphHealth(failing(), { workspaceId: "w" }, {});
+    resetGraphHealthMemo(); // a new CLI process
+    const next = failing();
+    await checkGraphHealth(next, { workspaceId: "w" }, {});
+    expect(next.stats).not.toHaveBeenCalled();
+    const other = failing();
+    await checkGraphHealth(other, { workspaceId: "other" }, {});
+    expect(other.stats).toHaveBeenCalledTimes(1);
+    const expired = client([1], HEALTHY);
+    expect((await checkGraphHealth(expired, { workspaceId: "z" }, { IX_GRAPH_HEALTH_BACKOFF_MS: "0" })).status).toBe("ok");
+  });
+
+  it("backs off after a body it cannot judge as well", async () => {
+    const c = client([1, 2], { nodes: {} });
+    await checkGraphHealth(c, { workspaceId: "w" }, {});
+    await checkGraphHealth(c, { workspaceId: "w" }, {});
+    expect(c.stats).toHaveBeenCalledTimes(1);
+    const again = client([1, 2], { nodes: {} });
+    await checkGraphHealth(again, { workspaceId: "w2" }, { IX_GRAPH_HEALTH_BACKOFF_MS: "0" });
+    await checkGraphHealth(again, { workspaceId: "w2" }, { IX_GRAPH_HEALTH_BACKOFF_MS: "0" });
+    expect(again.stats).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing without a scope, or when turned off", async () => {
