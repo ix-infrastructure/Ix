@@ -559,6 +559,14 @@ Guarded, debounced automatic map for any agent host (Claude Code, Cursor, Gemini
 | `--host` | `claude\|cursor\|gemini\|codex` | `claude` | Whose hook payload is on stdin, for its field names |
 | `--root` | `<dir>` | — | Project directory to map from, over the payload's |
 
+#### `ix hook runtime`
+
+The token runtime for Claude Code: after Bash, Read and Grep it hands the model a shorter, equally sufficient result in place of the tool's own (`hookSpecificOutput.updatedToolOutput`), and never adds text to a result it did not shrink. Lines already shown earlier in the session collapse to one stub line, whichever tool printed them; an exact re-read of an unchanged file range becomes a one-line stub; search output is grouped by file with counts, and matches in generated or vendored files are folded; test, build and long logs keep every failure with its stack, the head and the summary. Each replaced result names `ix show <id>`, which prints the original; asking for the same thing again right after a stub gets it in full. On `PreCompact`, `PostCompact` and a compacted or cleared `SessionStart` it forgets what the model was sent. Switches: `IX_RT=0` turns it off; `IX_RT_DEDUP=0`, `IX_RT_REREADS=0` and `IX_RT_COMPACT=0` turn off one intervention; `IX_RT_HOLDOUT=<0..1>` (default `0.1`) is the share of sessions left untouched for measurement, their savings computed but not applied; `IX_RT_MIN_RUN` (default 8) is the shortest run of known lines worth a stub. State per session in `IX_HOOK_STATE_DIR` (default `<IX_HOME>/hook-state`); originals in `<IX_HOME>/runtime/out` for 7 days. `IX_HOOK_LOG=<file>` appends one JSON line per call (arm, kinds, bytes in and out). Prints nothing or one JSON object; always exits 0. `ix hook runtime --help` shows the `.claude/settings.json` lines.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--host` | `<name>` | `claude` | Whose hook payload is on stdin: claude |
+
 ### `ix impact <target>`
 
 System risk analysis — what behavior is at risk if this changes.
@@ -872,6 +880,12 @@ Subcommands: `reset`.
 #### `ix savings reset`
 
 Reset lifetime savings totals.
+
+No flags.
+
+### `ix show <id>`
+
+Print a tool output exactly as it was, before the token runtime (`ix hook runtime`) shortened it. Every replaced result ends with `ix show <id>`; originals are kept in `<IX_HOME>/runtime/out` for 7 days. Needs no backend; an unknown or expired id exits 1.
 
 No flags.
 

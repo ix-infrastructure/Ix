@@ -318,7 +318,7 @@ describe("the fast and full paths answer identically", () => {
       schema: "ix-capabilities/1",
       version: VERSION,
       pro: { available: false, state: "absent" },
-      hooks: ["claude-post-edit", "auto-map"],
+      hooks: ["claude-post-edit", "auto-map", "runtime"],
     });
   }, 60_000);
 

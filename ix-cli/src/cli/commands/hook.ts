@@ -5,6 +5,7 @@ import { parseBudgetOption } from "../options.js";
 import { DEFAULT_TOKEN_BUDGET } from "../around.js";
 import { runAutoMapProcess } from "../hook/auto-map.js";
 import { runHookProcess } from "../hook/entry.js";
+import { runRuntimeHookProcess } from "../runtime/hook.js";
 
 /**
  * `ix hook <agent-event>`: entry points an agent harness runs on its own
@@ -16,7 +17,7 @@ import { runHookProcess } from "../hook/entry.js";
 export function registerHookCommand(program: Command): void {
   const hook = program
     .command("hook")
-    .description("Entry points for agent hooks (Claude Code PostToolUse: claude-post-edit; any host: auto-map)");
+    .description("Entry points for agent hooks (Claude Code PostToolUse: claude-post-edit, runtime; any host: auto-map)");
 
   hook
     .command("claude-post-edit")
@@ -79,5 +80,45 @@ Codex, .codex/hooks.json:
     // Normally never reached: main.ts dispatches this before the CLI loads.
     .action(async (opts: { host?: string; root?: string }) => {
       await runAutoMapProcess(opts);
+    });
+
+  hook
+    .command("runtime")
+    .description("Token runtime: replace tool results with shorter, equally sufficient ones (dedup, compaction)")
+    .option("--host <name>", "Whose hook payload is on stdin: claude", "claude")
+    .addHelpText("after", `
+Reads Claude Code's hook JSON on stdin. After Bash, Read and Grep it may hand
+the model a shorter result in place of the tool's own, through
+hookSpecificOutput.updatedToolOutput:
+
+  - lines already shown earlier in the session collapse to one stub line;
+  - an exact re-read of an unchanged file range becomes a one-line stub;
+  - search output is grouped by file with counts, generated and vendored
+    matches folded;
+  - test, build and long logs keep every failure with its stack, the head
+    and the summary.
+
+Each replaced result names \`ix show <id>\`, which prints the original; asking
+for the same thing again right after a stub gets it in full. A result is
+never made longer. On PreCompact, PostCompact and a compacted or cleared
+SessionStart it forgets what the model was sent.
+
+Switches: IX_RT=0 turns it off; IX_RT_DEDUP=0, IX_RT_REREADS=0 and
+IX_RT_COMPACT=0 turn off one intervention; IX_RT_HOLDOUT=<0..1> (default 0.1)
+is the share of sessions left untouched for measurement (their savings are
+computed, not applied); IX_RT_MIN_RUN (default 8) is the shortest run of
+known lines worth a stub. State per session in IX_HOOK_STATE_DIR (default
+<IX_HOME>/hook-state); originals in <IX_HOME>/runtime/out for 7 days.
+IX_HOOK_LOG=<file> appends one JSON line per call (arm, kinds, bytes in/out).
+Prints nothing or one JSON object; always exits 0.
+
+.claude/settings.json:
+  {"hooks":{
+    "PostToolUse":[{"matcher":"Bash|Read|Grep","hooks":[{"type":"command","command":"ix hook runtime --host claude"}]}],
+    "PreCompact":[{"hooks":[{"type":"command","command":"ix hook runtime --host claude"}]}],
+    "SessionStart":[{"matcher":"compact|clear","hooks":[{"type":"command","command":"ix hook runtime --host claude"}]}]}}`)
+    // Normally never reached: main.ts dispatches this before the CLI loads.
+    .action(async (opts: { host: string }) => {
+      await runRuntimeHookProcess(opts);
     });
 }

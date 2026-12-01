@@ -115,6 +115,7 @@ System:
   view                  Open visualizer
   reset                 Reset map
   savings               Show token savings
+  show <id>             Original of a shortened tool output
   upgrade               Update ix
 `;
 
