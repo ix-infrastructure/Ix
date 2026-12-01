@@ -27,7 +27,8 @@ Safety guarantees (each has a test):
     the inserted lines;
   * a file without the Ix header but with an existing copyright notice is
     reported rather than auto-fixed; notices alongside the Ix header survive;
-  * header-looking text inside multiline strings is not treated as a comment;
+  * header-looking text inside multiline strings, C++ raw strings and shell
+    here-document bodies is not treated as a comment;
   * a scan that finds no candidate file is an error, not a pass: a wrong
     working directory must not turn the gate green.
 """
@@ -43,6 +44,8 @@ SLASH = {".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx", ".scala",
          ".java", ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".swift", ".kt"}
 HASH = {".sh", ".bash", ".zsh", ".ps1", ".psm1", ".py", ".rb", ".pl"}
 CMD = {".cmd", ".bat"}
+SHELL_HEREDOC_EXTS = {".sh", ".bash", ".zsh"}
+CPP_RAW_STRING_EXTS = {".h", ".hpp", ".cc", ".cpp"}
 
 EXCLUDE_RE = re.compile(
     r"(^|/)(node_modules|dist|build|out|target|vendor|third_party|\.yarn|coverage)(/|$)"
@@ -157,18 +160,42 @@ def write_text(rel, text, had_bom):
 
 
 def line_contexts(lines, ext):
-    """Yield source lines with incoming string and block-comment state."""
+    """Yield source lines with incoming string, heredoc and block-comment state.
+
+    This is deliberately a small lexical pass, not a language parser. It handles
+    multiline constructs that can make a comment-looking line literal: triple
+    strings, JavaScript templates, C++ raw strings and shell here-documents.
+    """
     quote = None
     block_comment = False
+    heredocs = []
+    raw_string_end = None
     triple_single = chr(39) * 3
     triple_double = chr(34) * 3
     template_delimiter = chr(96)
 
     for candidate in lines:
-        yield candidate, quote is not None, block_comment
+        if heredocs:
+            delimiter, strip_tabs = heredocs[0]
+            yield candidate, True, False
+            terminator = candidate.lstrip("\t") if strip_tabs else candidate
+            if terminator == delimiter:
+                heredocs.pop(0)
+            continue
+
+        yield candidate, quote is not None or raw_string_end is not None, block_comment
 
         index = 0
         while index < len(candidate):
+            if raw_string_end is not None:
+                close_index = candidate.find(raw_string_end, index)
+                if close_index < 0:
+                    index = len(candidate)
+                else:
+                    index = close_index + len(raw_string_end)
+                    raw_string_end = None
+                continue
+
             if quote is not None:
                 if quote in (triple_single, triple_double):
                     if candidate.startswith(quote, index):
@@ -204,6 +231,19 @@ def line_contexts(lines, ext):
                     index += 1
                 continue
 
+            if ext in CPP_RAW_STRING_EXTS:
+                raw = re.match(r'(?:u8|u|U|L)?R"([^ ()\\\t)]{0,16})\(', candidate[index:])
+                if raw:
+                    raw_string_end = ")" + raw.group(1) + '"'
+                    index += raw.end()
+                    close_index = candidate.find(raw_string_end, index)
+                    if close_index < 0:
+                        index = len(candidate)
+                    else:
+                        index = close_index + len(raw_string_end)
+                        raw_string_end = None
+                    continue
+
             if ext in SLASH:
                 if candidate.startswith("//", index):
                     break
@@ -211,8 +251,29 @@ def line_contexts(lines, ext):
                     block_comment = True
                     index += 2
                     continue
-            if ext in HASH and candidate[index] == "#":
-                break
+
+            if ext in HASH:
+                if candidate[index] == "#":
+                    break
+                if ext in SHELL_HEREDOC_EXTS and candidate.startswith("<<", index) and not candidate.startswith("<<<", index):
+                    heredoc = re.match(
+                        r"""<<(-)?[ \t]*(?:'([^']*)'|"([^"]*)"|((?:\\.|[^ \t;&|<>])+))""",
+                        candidate[index:],
+                    )
+                    if heredoc:
+                        delimiter = next(
+                            value for value in heredoc.groups()[1:] if value is not None
+                        )
+                        if heredoc.group(4) is not None:
+                            # Shell quote removal strips backslashes from an
+                            # unquoted here-document delimiter (for example,
+                            # `<<\\EOF` terminates on `EOF`, not `\\EOF`).
+                            delimiter = re.sub(r"\\(.)", r"\1", delimiter)
+                        if delimiter:
+                            heredocs.append((delimiter, bool(heredoc.group(1))))
+                        index += heredoc.end()
+                        continue
+
             if ext in CMD and index == len(candidate) - len(candidate.lstrip()):
                 if re.match(r"@?REM\b", candidate[index:], re.I):
                     break
