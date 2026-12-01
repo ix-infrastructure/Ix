@@ -149,9 +149,12 @@ const EXEC_MARK = " x --session ";
  * running with approvals off (`permission_mode: bypassPermissions`, as in
  * `codex exec` and sandboxed automation): there the allow changes nothing. In
  * any other mode the command runs as it was, and the user's approvals stay
- * exactly as they were. IX_RT_CODEX_REWRITE=always rewrites regardless.
+ * exactly as they were. IX_RT_CODEX_REWRITE=always rewrites regardless. Not on
+ * Windows, where Codex runs PowerShell.
  */
-export function handleCodexRuntimeEvent(raw: string, opts: RuntimeHookOptions & { ixCommand?: string[] }): string | undefined {
+export function handleCodexRuntimeEvent(
+  raw: string, opts: RuntimeHookOptions & { ixCommand?: string[]; platform?: NodeJS.Platform },
+): string | undefined {
   const env = opts.env ?? process.env;
   const cfg = runtimeConfig(env);
   if (!cfg.enabled) return undefined;
@@ -170,6 +173,8 @@ export function handleCodexRuntimeEvent(raw: string, opts: RuntimeHookOptions & 
   const command = record(p.tool_input)?.command;
   if (typeof command !== "string" || command.trim() === "" || command.includes(EXEC_MARK)) return undefined;
   if (p.permission_mode !== "bypassPermissions" && env.IX_RT_CODEX_REWRITE !== "always") return undefined;
+  // `ix x` runs a POSIX shell's `-c`; Codex on Windows runs PowerShell.
+  if ((opts.platform ?? process.platform) === "win32") return undefined;
 
   const ix = opts.ixCommand ?? [process.execPath, process.argv[1]];
   const rewritten = [...ix.map(shellQuote), "x", "--session", shellQuote(sessionId ?? ""), "--", shellQuote(command)].join(" ");

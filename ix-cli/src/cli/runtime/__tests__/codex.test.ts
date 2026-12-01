@@ -20,7 +20,9 @@ const pre = (command: string, mode = "bypassPermissions", session = "sess-1") =>
   tool_name: "Bash", tool_input: { command }, tool_use_id: "exec-1",
 });
 
-describe("ix hook runtime --host codex", () => {
+const posix = process.platform !== "win32";
+
+describe.skipIf(!posix)("ix hook runtime --host codex", () => {
   it("rewrites a Bash command to run through ix x, and the rewrite runs the same command", () => {
     const original = `rg -n 'it\\'s "quoted"' src && echo done`;
     const out = JSON.parse(handleCodexRuntimeEvent(pre(original), { host: "codex", env: env(), ixCommand: IX })!);
@@ -40,6 +42,10 @@ describe("ix hook runtime --host codex", () => {
     expect(handleCodexRuntimeEvent(pre("ls", "default"), { host: "codex", env: forced, ixCommand: IX })).toBeDefined();
   });
 
+  it("does not rewrite on Windows, where Codex runs PowerShell", () => {
+    expect(handleCodexRuntimeEvent(pre("dir"), { host: "codex", env: env(), ixCommand: IX, platform: "win32" })).toBeUndefined();
+  });
+
   it("never wraps a command twice, and does nothing when IX_RT=0", () => {
     const once = JSON.parse(handleCodexRuntimeEvent(pre("ls"), { host: "codex", env: env(), ixCommand: IX })!).hookSpecificOutput.updatedInput.command;
     expect(handleCodexRuntimeEvent(pre(once), { host: "codex", env: env(), ixCommand: IX })).toBeUndefined();
@@ -54,7 +60,7 @@ describe("ix hook runtime --host codex", () => {
   });
 });
 
-describe("ix x", () => {
+describe.skipIf(!posix)("ix x", () => {
   it("parses --session and the command after --", () => {
     expect(parseExecArgs(["--session", "s", "--", "echo hi"])).toEqual({ session: "s", command: "echo hi" });
     expect(parseExecArgs(["--session=", "--", "ls", "-la"])).toEqual({ session: undefined, command: "ls -la" });

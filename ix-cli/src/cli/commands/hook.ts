@@ -127,7 +127,8 @@ permissionDecision "allow", which also approves the call, so the command is
 rewritten only when Codex runs with approvals off (permission_mode
 bypassPermissions, as in codex exec); otherwise it runs as it was.
 IX_RT_CODEX_REWRITE=always rewrites regardless. A command already running
-through ix x is never wrapped again.
+through ix x is never wrapped again. Not on Windows, where Codex runs
+PowerShell.
 
 $CODEX_HOME/config.toml:
   [[hooks.PreToolUse]]

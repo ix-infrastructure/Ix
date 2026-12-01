@@ -567,7 +567,7 @@ The token runtime for Claude Code: after Bash, Read and Grep it hands the model 
 |---|---|---|---|
 | `--host` | `<name>` | `claude` | Whose hook payload is on stdin: claude or codex |
 
-With `--host codex` it serves Codex, which cannot replace a tool's output from a hook: on `PreToolUse` for Bash it rewrites the command to run through `ix x` (same shell, cwd, environment and exit status; output after the runtime). Codex applies a rewrite only with `permissionDecision: "allow"`, which also approves the call, so a command is rewritten only when Codex runs with approvals off (`permission_mode` `bypassPermissions`, as in `codex exec`); in any other mode it runs as it was. `IX_RT_CODEX_REWRITE=always` rewrites regardless. A command already running through `ix x` is never wrapped again.
+With `--host codex` it serves Codex, which cannot replace a tool's output from a hook: on `PreToolUse` for Bash it rewrites the command to run through `ix x` (same shell, cwd, environment and exit status; output after the runtime). Codex applies a rewrite only with `permissionDecision: "allow"`, which also approves the call, so a command is rewritten only when Codex runs with approvals off (`permission_mode` `bypassPermissions`, as in `codex exec`); in any other mode it runs as it was. `IX_RT_CODEX_REWRITE=always` rewrites regardless. A command already running through `ix x` is never wrapped again. Not on Windows, where Codex runs PowerShell.
 
 ### `ix impact <target>`
 
