@@ -603,6 +603,34 @@ jobs:
             echo "IX_BANNER_EOF"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Verify the release tag still points at the validated commit
+        id: verify-tag
+        env:
+          TAG: v${{ steps.version.outputs.version }}
+          SHA: ${{ needs.validate-release.outputs.sha }}
+        run: |
+          # Publishing goes by tag name, and the Homebrew formula downloads a
+          # source archive by tag. The build above uses the validated commit, but
+          # if the tag moved while this job waited for approval, the release
+          # action would publish this commit under a tag pointing at another one,
+          # and the formula archive would come from that other commit. If the tag
+          # were deleted, the release action could recreate it on the default
+          # branch. Re-read the tag from origin immediately before publishing.
+          if ! git fetch --no-tags --force origin "+refs/tags/${TAG}:refs/tags/${TAG}"; then
+            echo "::error::Tag $TAG no longer exists on origin. Refusing to publish."
+            exit 1
+          fi
+          # `^{commit}` peels an annotated tag to the commit it points to. For a
+          # lightweight tag it resolves to the tag's commit directly. Compare
+          # the commit, never the tag object: recreating an annotated tag around
+          # the same commit changes the tag object's SHA but not the commit.
+          TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+          if [ "$TAG_COMMIT" != "$SHA" ]; then
+            echo "::error::Tag $TAG points to $TAG_COMMIT, not the validated commit $SHA. Refusing to publish."
+            exit 1
+          fi
+          echo "sha=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
+
       - name: Download all platform tarballs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -696,11 +724,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
           REPO: ${{ github.repository }}
+          # The commit the release tag was verified to point at above. Download
+          # the source archive by commit, not by tag: the tag could move between
+          # that check and this download, which would put source for a different
+          # commit behind a formula that claims this release.
+          SHA: ${{ steps.verify-tag.outputs.sha }}
         run: |
-          TARBALL_URL="https://github.com/${REPO}/archive/refs/tags/v${VERSION}.tar.gz"
+          TARBALL_URL="https://github.com/${REPO}/archive/${SHA}.tar.gz"
           SHA256=$(curl -sL "$TARBALL_URL" | shasum -a 256 | cut -d' ' -f1)
 
           sed -i "s|url \".*\"|url \"${TARBALL_URL}\"|" Formula/ix.rb
+          # The archive URL names a commit, which Homebrew cannot turn into a
+          # version. Keep the formula's version explicit so `version.to_s` (used
+          # by the install step and its test) stays the release version.
+          sed -i "s|^  version .*|  version \"${VERSION}\"|" Formula/ix.rb
           sed -i "s|# sha256 .*|sha256 \"${SHA256}\"|; s|sha256 \".*\"|sha256 \"${SHA256}\"|" Formula/ix.rb
 
           git config user.name "github-actions[bot]"

@@ -4,6 +4,9 @@ class Ix < Formula
   desc "Persistent memory for LLM systems — CLI for the Ix knowledge graph"
   homepage "https://github.com/ix-infrastructure/Ix"
   url "https://github.com/ix-infrastructure/Ix/archive/refs/tags/v0.14.0.tar.gz"
+  # The release workflow replaces this with the tag's commit SHA for the
+  # archive URL, which Homebrew cannot turn into a version by itself.
+  version "0.14.0"
   sha256 "d15c309995215746f6714253a9506accea27bc5e853d67ac41d44211a89ede09"
   license "Apache-2.0"
   head "https://github.com/ix-infrastructure/Ix.git", branch: "main"

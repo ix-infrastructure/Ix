@@ -60,16 +60,20 @@ example:
 ```bash
 git switch main
 git pull --ff-only
+# The gate needs a successful `CI Passed` check on this exact commit. Wait for
+# it before tagging; if the run list is empty, wait for the push run to start.
+SHA=$(git rev-parse HEAD)
+RUN_ID=$(gh run list --workflow ci.yml --commit "$SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run watch "$RUN_ID" --exit-status
 git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-The release workflow verifies that the tagged commit is on `main` and has a
-successful `CI Passed` check from GitHub Actions before it builds release
-assets. It builds and publishes the exact commit it checked. This gate also
-applies to manual dry runs and rebuilds of old tags. If `CI Passed` failed only
-because a runner was unavailable, rerun CI on that commit first, then rerun
-the release.
+The release workflow verifies that the tagged commit is on `main`, has a
+successful `CI Passed` check from GitHub Actions, and still points at the tag
+on `origin` before it publishes. It builds and publishes the exact commit it
+checked. If `CI Passed` failed only because a runner was unavailable, rerun CI
+on that commit first, then rerun the release.
 
 The publishing job waits for approval in the `release` environment. Manual
 runs must be started from the release tag; for example:
@@ -79,14 +83,16 @@ gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z
 ```
 
 Allow only `v*` tags in the `release` environment, not `main`. A manual run
-started from `main` will therefore stop at the publishing job. A manual run
-started from a tag uses that tag's copy of `release.yml`; likewise, a tag push
-runs the workflow version in the tagged commit. A commit with an older or
-edited workflow can omit these checks and the environment requirement. These
-workflow checks catch mistakes; the `v*` tag ruleset controls who can release
-and must not be treated as optional. Tags cut before this change use their
-existing workflow copy, without these checks or the approval gate. Pull
-requests that change the packaging surface still run the build-only dry-run.
+started from `main` will therefore stop at the publishing job. The checks and
+the approval requirement belong to the copy of `release.yml` the run uses: a
+tag push or a manual run started from a tag uses that tag's copy, so a tag cut
+before this change runs without them; a manual run started from `main` uses
+`main`'s copy, so it runs the checks, but the `v*`-only environment stops it
+before publishing. A commit with an older or edited workflow can likewise omit
+these checks and the environment requirement. These workflow checks catch
+mistakes; the `v*` tag ruleset controls who can release and must not be treated
+as optional. Pull requests that change the packaging surface still run the
+build-only dry-run.
 
 Repository administrators must configure the following protections in GitHub
 before a change adding or relying on this workflow gate is merged:
