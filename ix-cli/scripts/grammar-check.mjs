@@ -8,7 +8,8 @@
 // that users need. This turns that into a build failure. Local builds skip the
 // check: optional grammars may be missing there, and `ix doctor` reports them.
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -61,27 +62,132 @@ export function grammarProblems(status, packages) {
   return problems;
 }
 
-const KOTLIN = 'class GrammarCheck {\n  fun run(): Int = 1\n}\n';
+/** Loading a grammar is not parsing with it, so two optional grammars each parse a file too. */
+const SAMPLES = [
+  { language: 'Kotlin', file: 'GrammarCheck.kt', source: 'class GrammarCheck {\n  fun run(): Int = 1\n}\n' },
+  { language: 'Swift', file: 'GrammarCheck.swift', source: 'struct GrammarCheck {\n  func run() -> Int { return 1 }\n}\n' },
+];
 
-/** Loading a grammar is not parsing with it, so one always-compiled grammar parses a file too. */
-function kotlinProblems(parseFile) {
-  let names;
-  try {
-    names = (parseFile('GrammarCheck.kt', KOTLIN)?.entities ?? []).map((entity) => entity.name);
-  } catch (err) {
-    return [`parsing a Kotlin file failed: ${err instanceof Error ? err.message : String(err)}`];
+/** What went wrong parsing each sample: both must give `GrammarCheck` and `run`. */
+export function parseProblems(parseFile) {
+  return SAMPLES.flatMap(({ language, file, source }) => {
+    let names;
+    try {
+      names = (parseFile(file, source)?.entities ?? []).map((entity) => entity.name);
+    } catch (err) {
+      return [`parsing a ${language} file failed: ${err instanceof Error ? err.message : String(err)}`];
+    }
+    return ['GrammarCheck', 'run']
+      .filter((name) => !names.includes(name))
+      .map((name) => `parsing a ${language} file did not find \`${name}\``);
+  });
+}
+
+/**
+ * Where npm writes its debug logs. This does not ask npm: every npm command
+ * writes a log and deletes the oldest, which could be the one needed here.
+ * `npm run` passes its non-default settings on as `npm_config_*`.
+ */
+export function npmLogsDir(env, platform = process.platform, home = homedir()) {
+  const setting = (name) =>
+    Object.entries(env).find(([key, value]) => value && key.toLowerCase() === `npm_config_${name}`)?.[1];
+  const defaultCache = platform === 'win32' ? join(env.LOCALAPPDATA || home, 'npm-cache') : join(home, '.npm');
+  return setting('logs_dir') ?? join(setting('cache') ?? defaultCache, '_logs');
+}
+
+const LOG_NAME = /^(\d{4}-\d\d-\d\d)T(\d\d)_(\d\d)_(\d\d)_(\d{3})Z-debug-0\.log$/;
+
+/**
+ * The lines of the npm log of the install that made `dir`/node_modules, or
+ * undefined unless exactly one log matches. The folder can hold other installs'
+ * logs (from a restored cache, say), so a recent log is not enough. npm writes
+ * node_modules/.package-lock.json during the install, after the install
+ * scripts, so that file's time must fall inside the log's.
+ */
+export function findInstallLog(dir, logsDir) {
+  const installed = statSync(join(dir, 'node_modules', '.package-lock.json')).mtimeMs;
+  const matches = [];
+  for (const file of readdirSync(logsDir)) {
+    const name = LOG_NAME.exec(file);
+    if (!name) continue;
+    const [, day, hour, minute, second, ms] = name;
+    const started = Date.parse(`${day}T${hour}:${minute}:${second}.${ms}Z`);
+    const path = join(logsDir, file);
+    if (!(started <= installed && installed <= statSync(path).mtimeMs)) continue;
+    const lines = readFileSync(path, 'utf8').split(/\r?\n/);
+    const isInstall = lines.some((line) => /^\d+ verbose title npm (ci|install)$/.test(line));
+    // ix-cli's install does not have tree-sitter.
+    const isCoreIngestion = lines.some((line) => /^\d+ info run tree-sitter@\S+ install /.test(line));
+    if (isInstall && isCoreIngestion) matches.push(lines);
   }
-  return ['GrammarCheck', 'run']
-    .filter((name) => !names.includes(name))
-    .map((name) => `parsing a Kotlin file did not find \`${name}\``);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+const EXIT_CODE = /^(-?\d{1,10}|null|undefined|'[A-Z][A-Z0-9_]{1,31}')$/;
+const SIGNAL = /^(null|undefined|'SIG[A-Z0-9]{1,12}')$/;
+
+/**
+ * What an npm install log says about the tree-sitter packages. Every value is
+ * checked before it is used, and no log line is copied, so nothing else in the
+ * log (a path, a URL, a script's output, a secret) can be printed.
+ */
+export function describeInstallLog(lines, packages) {
+  const known = new Set([...packages, 'tree-sitter', 'tree-sitter-cli']);
+  const passed = new Set();
+  const failed = new Set();
+  const dropped = new Set();
+  for (const line of lines) {
+    const run = /^\d+ info run (\S+)@[^\s@]+ install \{ code: (.+), signal: (.+) \}$/.exec(line);
+    if (run && known.has(run[1])) {
+      const [, name, code, signal] = run;
+      if (code === '0') {
+        passed.add(name);
+      } else {
+        const shownCode = EXIT_CODE.test(code) ? code : 'unreadable';
+        const shownSignal = SIGNAL.test(signal) ? signal : 'unreadable';
+        failed.add(`${name}: install script failed (code ${shownCode}, signal ${shownSignal})`);
+      }
+    }
+    const drop = /^\d+ verbose reify failed optional dependency (.+)$/.exec(line);
+    if (drop) {
+      const name = drop[1].replaceAll('\\', '/').split('node_modules/').pop();
+      if (known.has(name)) dropped.add(name);
+    }
+  }
+  const list = (names) => [...names].sort().join(', ');
+  const report = [...failed].sort();
+  // npm logs every package it drops, not only the one that failed, so their
+  // order says nothing about the cause. A script's exit code does.
+  if (dropped.size > 0) report.push(`npm dropped: ${list(dropped)}`);
+  if (failed.size === 0) report.push('no install script is logged as failing, so the log does not show why a grammar is missing');
+  if (passed.size > 0) report.push(`install scripts that exited 0: ${list(passed)}`);
+  return report;
+}
+
+const NO_LOG = 'no npm log clearly matches this install';
+
+/** Extra detail for a failed check. It never throws, so it cannot change the check's result. */
+export function installDetails(dir, packages, env = process.env) {
+  try {
+    const lines = findInstallLog(dir, npmLogsDir(env));
+    return lines ? describeInstallLog(lines, packages) : [NO_LOG];
+  } catch {
+    return [NO_LOG];
+  }
 }
 
 /**
  * Checks the built core-ingestion in `dir`. Returns how many of its grammars
- * loaded, how many package.json lists, and what is wrong (empty when all is well).
+ * loaded, how many package.json lists, and what is wrong (empty when all is
+ * well). When something is wrong, `install` says what npm logged.
  */
 export async function checkGrammars(dir) {
   const packages = grammarPackages(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')));
+  const result = await runChecks(dir, packages);
+  return result.problems.length > 0 ? { ...result, install: installDetails(dir, packages) } : result;
+}
+
+async function runChecks(dir, packages) {
   let core;
   try {
     core = await import(pathToFileURL(join(dir, 'dist', 'index.js')).href);
@@ -94,15 +200,18 @@ export async function checkGrammars(dir) {
   return {
     loaded: status.filter((entry) => entry.loaded).length,
     total: packages.length,
-    problems: [...grammarProblems(status, packages), ...kotlinProblems(core.parseFile)],
+    problems: [...grammarProblems(status, packages), ...parseProblems(core.parseFile)],
   };
 }
 
 /** The message for a failed check. */
-export function failureMessage({ loaded, total, problems }) {
+export function failureMessage({ loaded, total, problems, install = [NO_LOG] }) {
   return [
     `core-ingestion grammar check failed (${loaded} of ${total} grammars loaded):`,
     ...problems.map((problem) => `  - ${problem}`),
+    '',
+    'From npm\'s log of the install:',
+    ...install.map((detail) => `  - ${detail}`),
     '',
     'npm removes an optional grammar whose install script fails and still exits 0.',
     'If this job restored core-ingestion/node_modules from a cache, the cached copy may be missing',
