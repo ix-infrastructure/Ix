@@ -10,18 +10,35 @@ Each test builds a throwaway git repository, so the suite exercises the real
 `git ls-files` / `git check-attr` paths the CI job uses rather than mocks.
 """
 
+import contextlib
+import importlib.util
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().with_name("copyright-headers.py")
 HEADER = "Copyright 2026 Ix Infrastructure Inc."
 TS_HEADER = "// " + HEADER
 SH_HEADER = "# " + HEADER
 BOM = b"\xef\xbb\xbf"
+
+SPEC = importlib.util.spec_from_file_location("copyright_headers", SCRIPT)
+CHECKER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CHECKER)
+
+
+def clean_git_env():
+    """Keep inherited repository/index overrides out of test subprocesses."""
+    env = os.environ.copy()
+    for key in tuple(env):
+        if key.startswith("GIT_"):
+            env.pop(key)
+    return env
 
 
 class RepoTest(unittest.TestCase):
@@ -38,7 +55,8 @@ class RepoTest(unittest.TestCase):
         return subprocess.run(
             ["git", "-c", "core.autocrlf=false", "-c", "user.email=test@example.com",
              "-c", "user.name=Test", *args],
-            cwd=self.root, capture_output=True, text=True, check=True)
+            cwd=self.root, capture_output=True, text=True, check=True,
+            env=clean_git_env())
 
     def write(self, rel, content):
         path = self.root / rel
@@ -56,7 +74,8 @@ class RepoTest(unittest.TestCase):
         # The child prints tracked paths, which may be non-ASCII. Pin its stdio
         # to UTF-8 so the assertion sees the path rather than the console
         # encoding (Windows defaults to a legacy code page).
-        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        env = clean_git_env()
+        env["PYTHONIOENCODING"] = "utf-8"
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
             cwd=cwd or self.root, capture_output=True, text=True, encoding="utf-8",
@@ -156,8 +175,17 @@ class RepoTest(unittest.TestCase):
         self.write("src/über file.ts", "export const x = 1;\n")
         self.stage()
         proc = self.assert_fails()
-        self.assertIn("über file.ts", proc.stdout)
+        self.assertIn(r"src/\xfcber file.ts", proc.stdout)
+        self.assertNotIn("über file.ts", proc.stdout)
         self.assert_passes("--fix")
+
+    @unittest.skipIf(os.name == "nt", "Windows rejects newline characters in file names")
+    def test_newline_path_is_escaped_in_diagnostics(self):
+        self.write("src/line\nbreak.ts", "export const x = 1;\n")
+        self.stage()
+        proc = self.assert_fails()
+        self.assertIn(r"src/line\nbreak.ts", proc.stdout)
+        self.assertNotIn("src/line\nbreak.ts".replace(r"\n", "\n"), proc.stdout)
 
     def test_subdirectory_invocation_scans_and_fixes_the_entire_repository(self):
         missing = self.write("src/missing.ts", "export const missing = true;\n")
@@ -190,6 +218,14 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(
             path.read_text(encoding="utf-8"),
             "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n" + SH_HEADER + "\n\nprint(1)\n")
+
+    def test_python_first_line_coding_declaration_uses_hash_rule(self):
+        path = self.write("tool.py", "# -*- coding: utf-8 -*-\nprint(1)\n")
+        self.stage()
+        self.assert_passes("--fix")
+        self.assertEqual(
+            path.read_text(encoding="utf-8"),
+            "# -*- coding: utf-8 -*-\n" + SH_HEADER + "\n\nprint(1)\n")
 
     def test_batch_echo_off_stays_first(self):
         path = self.write("run.cmd", "@echo off\nrem body\n")
@@ -227,6 +263,16 @@ class RepoTest(unittest.TestCase):
         before = path.read_bytes()
         proc = self.assert_fails("--fix")
         self.assertIn("not valid UTF-8", proc.stdout)
+        self.assertIn("Convert each file to UTF-8", proc.stdout)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_first_five_lines_keep_the_legacy_copyright_guard(self):
+        text = "// CopyrightNotice: historical marker\n\nexport const x = 1;\n"
+        path = self.write("src/legacy-first-five.ts", text)
+        self.stage()
+        before = path.read_bytes()
+        proc = self.assert_fails("--fix")
+        self.assertIn("src/legacy-first-five.ts", proc.stdout)
         self.assertEqual(path.read_bytes(), before)
 
     # -- existing notices are never duplicated ----------------------------
@@ -259,22 +305,168 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(path.read_text(encoding="utf-8").count("Copyright"), 1)
 
+    def test_other_notice_styles_below_line_five_are_not_fixed(self):
+        notices = {
+            "src/block.ts": "/* Copyright 2020 Third Party */",
+            "src/block-star.ts": "/* third-party notice\n * Copyright 2020 Third Party\n */",
+            "src/paren.ts": "// (c) Copyright 2020 Third Party",
+            "src/spdx.ts": "// SPDX-FileCopyrightText: 2020 Third Party",
+            "src/legacy.cmd": "REM Copyright 2020 Third Party",
+        }
+        before = {}
+        for rel, notice in notices.items():
+            path = self.write(rel, "// note\n" * 6 + notice + "\n")
+            before[rel] = path.read_bytes()
+        self.stage()
+
+        proc = self.assert_fails("--fix")
+
+        for rel in notices:
+            self.assertIn(rel, proc.stdout)
+            self.assertEqual((self.root / rel).read_bytes(), before[rel])
+            self.assertNotIn(HEADER, (self.root / rel).read_text(encoding="utf-8"))
+
+    def test_duplicate_git_ls_files_entries_are_fixed_once(self):
+        path = self.write("src/repeated.ts", "export const x = 1;\n")
+        self.stage()
+        real_run = subprocess.run
+
+        def duplicate_ls_files(args, *run_args, **run_kwargs):
+            result = real_run(args, *run_args, **run_kwargs)
+            if args[:3] == ["git", "ls-files", "-z"]:
+                return subprocess.CompletedProcess(
+                    result.args, result.returncode,
+                    stdout=result.stdout * 3, stderr=result.stderr)
+            return result
+
+        previous_cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with mock.patch.object(subprocess, "run", side_effect=duplicate_ls_files):
+                result = CHECKER.main(["--fix"])
+        finally:
+            os.chdir(previous_cwd)
+
+        self.assertEqual(result, 0)
+        self.assertEqual(path.read_text(encoding="utf-8").count(HEADER), 1)
+
+    def test_inherited_git_environment_is_cleared_for_git_and_script_children(self):
+        path = self.write("src/isolated.ts", "export const x = 1;\n")
+        self.stage()
+
+        with tempfile.TemporaryDirectory(prefix="copyright-foreign-") as foreign_dir:
+            foreign = Path(foreign_dir)
+            subprocess.run(["git", "init", "-q"], cwd=foreign,
+                           env=clean_git_env(), check=True, capture_output=True)
+            foreign_file = foreign / "keep.txt"
+            foreign_file.write_text("keep\n", encoding="utf-8")
+            subprocess.run(["git", "add", "keep.txt"], cwd=foreign,
+                           env=clean_git_env(), check=True, capture_output=True)
+            foreign_index = foreign / ".git" / "index"
+            index_before = foreign_index.read_bytes()
+
+            with mock.patch.dict(os.environ, {
+                "GIT_DIR": str(foreign / ".git"),
+                "GIT_INDEX_FILE": str(foreign_index),
+            }):
+                root = self.git("rev-parse", "--show-toplevel").stdout.strip()
+                self.assertEqual(Path(root).resolve(), self.root.resolve())
+                self.stage()
+                proc = self.run_check("--fix")
+
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertTrue(path.read_text(encoding="utf-8").startswith(TS_HEADER))
+            self.assertEqual(foreign_index.read_bytes(), index_before)
+
+    def test_check_attr_failure_stops_fix_without_modifying_files(self):
+        path = self.write("src/generated.ts", "export const x = 1;\n")
+        self.stage()
+        before = path.read_bytes()
+        real_run = subprocess.run
+
+        def fail_check_attr(args, *run_args, **run_kwargs):
+            if args[:3] == ["git", "check-attr", "-z"]:
+                return subprocess.CompletedProcess(
+                    args, 128, stdout=b"", stderr=b"fatal: attribute lookup failed")
+            return real_run(args, *run_args, **run_kwargs)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        previous_cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with mock.patch.object(subprocess, "run", side_effect=fail_check_attr):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    result = CHECKER.main(["--fix"])
+        finally:
+            os.chdir(previous_cwd)
+
+        self.assertEqual(result, 1)
+        self.assertIn("git check-attr", stderr.getvalue())
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_single_line_string_is_not_misplaced(self):
+        path = self.write("src/string.ts", "// note\n" * 6 +
+                          'const banner = "// ' + HEADER + '";\n')
+        self.stage()
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+        self.assert_passes("--fix")
+        self.assertTrue(path.read_text(encoding="utf-8").startswith(TS_HEADER))
+
+    def test_header_text_inside_first_five_line_string_is_not_accepted(self):
+        tick = chr(96)
+        text = "const banner = " + tick + "\n" + TS_HEADER + "\n" + tick + ";\nexport const x = 1;\n"
+        self.write("src/early-template.ts", text)
+        self.stage()
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+    def test_header_text_inside_multiline_string_is_not_misplaced(self):
+        path = self.write("src/template.ts", "// note\n" * 6 +
+                          "const banner = `\n" + TS_HEADER + "\n`;\n")
+        self.stage()
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+        self.assert_passes("--fix")
+        self.assertTrue(path.read_text(encoding="utf-8").startswith(TS_HEADER))
+
     def test_prose_mention_of_copyright_is_not_a_notice(self):
         self.write("src/prose.ts", TS_HEADER + "\n\n"
                    "// This copyright policy is documented elsewhere.\n")
         self.stage()
         self.assert_passes()
 
-    def test_extra_notice_below_a_correct_header_is_reported(self):
+    def test_extra_third_party_notice_below_a_correct_header_is_preserved(self):
         text = (TS_HEADER + "\n\n" + "// note\n" * 6
                 + "// Copyright 2025 Ix Infrastructure LLC\n\nexport const x = 1;\n")
         path = self.write("src/correct-then-wrong.ts", text)
         self.stage()
         before = path.read_bytes()
-        proc = self.assert_fails("--fix")
-        self.assertIn("more than one copyright notice", proc.stdout)
+        proc = self.assert_passes("--fix")
+        self.assertNotIn("more than one copyright notice", proc.stdout)
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(path.read_text(encoding="utf-8").count("Copyright"), 2)
+
+    def test_multiple_third_party_notices_after_ix_header_are_preserved(self):
+        text = (TS_HEADER + "\n\n// Copyright 2020 First Party\n"
+                "// SPDX-FileCopyrightText: 2021 Second Party\n"
+                "/* Copyright 2022 Third Party */\nexport const x = 1;\n")
+        path = self.write("src/multiple-notices.ts", text)
+        self.stage()
+        before = path.read_bytes()
+        self.assert_passes("--fix")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_ordinary_copyright_comment_after_ix_header_is_allowed(self):
+        text = TS_HEADER + "\n\n// Copyright policy is explained in CONTRIBUTING.\n"
+        path = self.write("src/ordinary-copyright-comment.ts", text)
+        self.stage()
+        before = path.read_bytes()
+        self.assert_passes()
+        self.assertEqual(path.read_bytes(), before)
 
     # -- exclusions ------------------------------------------------------
     def test_license_and_notice_files_are_ignored(self):
