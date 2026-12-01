@@ -20,11 +20,16 @@ export interface CompactResult {
 export interface CompactOptions {
   /** Below this many bytes an output is left alone. */
   minBytes: number;
-  /** Above this many bytes an output nothing recognises gets head + failures + tail. */
-  longBytes: number;
+  /**
+   * Above this many bytes an output nothing recognises gets head + failures +
+   * tail; undefined: never. Off by default: an output nothing recognises is
+   * often a file the agent asked for in full (`cat`), and cutting its middle
+   * costs a second read -- a whole turn -- to save bytes.
+   */
+  longBytes?: number;
 }
 
-export const DEFAULT_COMPACT_OPTIONS: CompactOptions = { minBytes: 2000, longBytes: 24000 };
+export const DEFAULT_COMPACT_OPTIONS: CompactOptions = { minBytes: 2000 };
 
 // --- search output --------------------------------------------------------
 
@@ -193,7 +198,9 @@ export function compactLong(lines: string[]): CompactResult | undefined {
 export function compactOutput(lines: string[], opts: CompactOptions = DEFAULT_COMPACT_OPTIONS): CompactResult | undefined {
   const bytes = byteLength(lines.join("\n"));
   if (bytes < opts.minBytes) return undefined;
-  const candidates = [compactSearch(lines), compactTestLog(lines), bytes >= opts.longBytes ? compactLong(lines) : undefined];
+  const candidates = [
+    compactSearch(lines), compactTestLog(lines), opts.longBytes !== undefined && bytes >= opts.longBytes ? compactLong(lines) : undefined,
+  ];
   for (const c of candidates) {
     if (c && byteLength(c.lines.join("\n")) <= bytes * 0.75) return c;
   }

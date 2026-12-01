@@ -19,6 +19,8 @@ export interface RuntimeConfig {
   holdout: number;
   /** Shortest run of known lines worth a stub. */
   minRunLines: number;
+  /** Head + failures + tail for unrecognised output above this many bytes; undefined (the default): never. */
+  longBytes?: number;
 }
 
 function on(v: string | undefined): boolean {
@@ -42,6 +44,7 @@ export function runtimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConf
     compact: on(env.IX_RT_COMPACT),
     holdout: fraction(env.IX_RT_HOLDOUT, DEFAULT_HOLDOUT),
     minRunLines: Number.isSafeInteger(minRun) && minRun >= 3 ? minRun : 8,
+    longBytes: on(env.IX_RT_LONG) && env.IX_RT_LONG !== undefined ? 24000 : undefined,
   };
 }
 

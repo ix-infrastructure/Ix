@@ -80,7 +80,7 @@ export function transformText(
   }
 
   if (cfg.compact) {
-    const c = compactOutput(current);
+    const c = compactOutput(current, { minBytes: 2000, longBytes: cfg.longBytes });
     if (c) {
       current = [...c.lines, `[ix: ${c.kind} output compacted, ${bytesIn} -> ${byteLength(c.lines.join("\n"))} bytes; full output: ix show ${ensureId()}]`];
       kinds.push(c.kind);

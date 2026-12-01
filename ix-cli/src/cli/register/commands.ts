@@ -282,6 +282,11 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
     load: async () => (await import("../commands/show.js")).registerShowCommand,
     help: [{ usage: "show <id>", summary: "Original of a shortened tool output" }],
   },
+  {
+    // Not in the root help: a Codex hook writes it, people do not type it.
+    names: ["x"],
+    load: async () => (await import("../commands/x.js")).registerXCommand,
+  },
 ];
 
 /**

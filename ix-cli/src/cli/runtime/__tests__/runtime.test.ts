@@ -183,6 +183,13 @@ describe("engine", () => {
     expect(transformRead("a.ts|1|80", `${content}\n// edited`, state, cfg, store, "r3").text).toBeUndefined();
   });
 
+  it("leaves a long file dump whole unless IX_RT_LONG=1", () => {
+    const state = emptyState();
+    const dump = source(800).join("\n");
+    expect(transformText(dump, state, cfg, memStore(), "cat").text).toBeUndefined();
+    expect(transformText(dump, emptyState(), runtimeConfig({ IX_RT_LONG: "1" }), memStore(), "cat").kind).toBe("long");
+  });
+
   it("turns everything off with IX_RT_* switches", () => {
     expect(runtimeConfig({ IX_RT: "0" }).enabled).toBe(false);
     expect(runtimeConfig({ IX_RT_DEDUP: "0" }).dedup).toBe(false);

@@ -131,7 +131,54 @@ export function handleClaudeRuntimeEvent(raw: string, opts: RuntimeHookOptions):
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: answer.output } });
 }
 
-/** `--host <name>`; only `claude` is served so far. */
+/** A shell word for `s`: single-quoted, with embedded quotes closed and escaped. */
+export function shellQuote(s: string): string {
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+/** The part of a rewritten command that marks it as already running through `ix x`. */
+const EXEC_MARK = " x --session ";
+
+/**
+ * Codex: it cannot replace a tool's output from a hook, but PreToolUse can
+ * rewrite the command, so the command is rewritten to run through `ix x`,
+ * which prints the runtime's answer and keeps the command's exit status.
+ *
+ * Codex applies a rewrite only together with `permissionDecision: "allow"`,
+ * which also approves the call. So a command is rewritten only when Codex is
+ * running with approvals off (`permission_mode: bypassPermissions`, as in
+ * `codex exec` and sandboxed automation): there the allow changes nothing. In
+ * any other mode the command runs as it was, and the user's approvals stay
+ * exactly as they were. IX_RT_CODEX_REWRITE=always rewrites regardless.
+ */
+export function handleCodexRuntimeEvent(raw: string, opts: RuntimeHookOptions & { ixCommand?: string[] }): string | undefined {
+  const env = opts.env ?? process.env;
+  const cfg = runtimeConfig(env);
+  if (!cfg.enabled) return undefined;
+  let p: Record<string, unknown>;
+  try { p = JSON.parse(raw) as Record<string, unknown>; } catch { return undefined; }
+  if (!p || typeof p !== "object") return undefined;
+  const name = typeof p.hook_event_name === "string" ? p.hook_event_name : undefined;
+  const sessionId = p.session_id == null ? undefined : String(p.session_id);
+
+  if (name === "PreCompact" || name === "PostCompact" || (name === "SessionStart" && RESET_SOURCES.has(String(p.source)))) {
+    const file = runtimeStatePath("codex", sessionId, env);
+    saveRuntimeState(file, forgetContext(loadRuntimeState(file)));
+    return undefined;
+  }
+  if (name !== "PreToolUse" || p.tool_name !== "Bash") return undefined;
+  const command = record(p.tool_input)?.command;
+  if (typeof command !== "string" || command.trim() === "" || command.includes(EXEC_MARK)) return undefined;
+  if (p.permission_mode !== "bypassPermissions" && env.IX_RT_CODEX_REWRITE !== "always") return undefined;
+
+  const ix = opts.ixCommand ?? [process.execPath, process.argv[1]];
+  const rewritten = [...ix.map(shellQuote), "x", "--session", shellQuote(sessionId ?? ""), "--", shellQuote(command)].join(" ");
+  return JSON.stringify({
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { command: rewritten } },
+  });
+}
+
+/** `--host <name>`: claude or codex. */
 export function parseRuntimeArgs(argv: string[]): RuntimeHookOptions {
   let host = "claude";
   for (let i = 0; i < argv.length; i++) {
@@ -143,7 +190,8 @@ export function parseRuntimeArgs(argv: string[]): RuntimeHookOptions {
 
 export async function runRuntimeHookProcess(opts: RuntimeHookOptions): Promise<void> {
   await runHookMain(async (raw, left) => {
-    if (opts.host !== "claude") return undefined;
-    return withDeadline(Promise.resolve().then(() => handleClaudeRuntimeEvent(raw, opts)), left);
+    const handle = opts.host === "claude" ? handleClaudeRuntimeEvent : opts.host === "codex" ? handleCodexRuntimeEvent : undefined;
+    if (!handle) return undefined;
+    return withDeadline(Promise.resolve().then(() => handle(raw, opts)), left);
   });
 }

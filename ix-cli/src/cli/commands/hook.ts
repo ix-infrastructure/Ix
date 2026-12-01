@@ -85,9 +85,9 @@ Codex, .codex/hooks.json:
   hook
     .command("runtime")
     .description("Token runtime: replace tool results with shorter, equally sufficient ones (dedup, compaction)")
-    .option("--host <name>", "Whose hook payload is on stdin: claude", "claude")
+    .option("--host <name>", "Whose hook payload is on stdin: claude or codex", "claude")
     .addHelpText("after", `
-Reads Claude Code's hook JSON on stdin. After Bash, Read and Grep it may hand
+Reads the host's hook JSON on stdin. Claude Code: after Bash, Read and Grep it may hand
 the model a shorter result in place of the tool's own, through
 hookSpecificOutput.updatedToolOutput:
 
@@ -95,8 +95,10 @@ hookSpecificOutput.updatedToolOutput:
   - an exact re-read of an unchanged file range becomes a one-line stub;
   - search output is grouped by file with counts, generated and vendored
     matches folded;
-  - test, build and long logs keep every failure with its stack, the head
-    and the summary.
+  - test and build logs keep every failure with its stack, the head and
+    the summary (IX_RT_LONG=1 also cuts other very long output to its head,
+    errors and tail; off by default, since such output is often a file the
+    agent asked for in full).
 
 Each replaced result names \`ix show <id>\`, which prints the original; asking
 for the same thing again right after a stub gets it in full. A result is
@@ -116,7 +118,23 @@ Prints nothing or one JSON object; always exits 0.
   {"hooks":{
     "PostToolUse":[{"matcher":"Bash|Read|Grep","hooks":[{"type":"command","command":"ix hook runtime --host claude"}]}],
     "PreCompact":[{"hooks":[{"type":"command","command":"ix hook runtime --host claude"}]}],
-    "SessionStart":[{"matcher":"compact|clear","hooks":[{"type":"command","command":"ix hook runtime --host claude"}]}]}}`)
+    "SessionStart":[{"matcher":"compact|clear","hooks":[{"type":"command","command":"ix hook runtime --host claude"}]}]}}
+
+Codex cannot replace a tool's output from a hook, so on PreToolUse for Bash
+it rewrites the command to run through \`ix x\` (same shell, cwd, environment
+and exit status; output after the runtime). Codex applies a rewrite only with
+permissionDecision "allow", which also approves the call, so the command is
+rewritten only when Codex runs with approvals off (permission_mode
+bypassPermissions, as in codex exec); otherwise it runs as it was.
+IX_RT_CODEX_REWRITE=always rewrites regardless. A command already running
+through ix x is never wrapped again.
+
+$CODEX_HOME/config.toml:
+  [[hooks.PreToolUse]]
+  matcher = "Bash"
+  [[hooks.PreToolUse.hooks]]
+  type = "command"
+  command = "ix hook runtime --host codex"`)
     // Normally never reached: main.ts dispatches this before the CLI loads.
     .action(async (opts: { host: string }) => {
       await runRuntimeHookProcess(opts);
