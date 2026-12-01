@@ -61,6 +61,9 @@ export function runCaptured(command: string, shell: string, env: NodeJS.ProcessE
     const chunks: Buffer[] = [];
     let size = 0;
     let dropped = 0;
+    // Running a caller-supplied command is what `ix x` is for: like `sh -c`,
+    // its argument is the command, run as the same user who ran `ix x`. The
+    // Codex hook writes that command from the agent's own tool call.
     const child = spawn(shell, ["-c", command], { stdio: ["inherit", "pipe", "pipe"], env });
     const take = (c: Buffer) => {
       if (size + c.length <= MAX_CAPTURE) { chunks.push(c); size += c.length; } else dropped += c.length;

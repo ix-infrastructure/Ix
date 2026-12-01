@@ -128,8 +128,8 @@ const RUNNER_SIGNS: RegExp[] = [
   /error TS\d+:/, /npm ERR!/, /^\s*\d+ (passing|failing)/, /^\[(info|error|warn)\]/, /BUILD (SUCCESS|FAILURE|FAILED)/,
 ];
 const FAILURE = /\b(FAIL(ED|URE)?|ERROR|Error|panic|Exception|Traceback|AssertionError|assert(ion)?|expected|✗|✘|×|not ok|failing)\b|error TS\d+|npm ERR!/;
-const PASSING = /^\s*(PASS\b|ok\s|✓|✔|---\s*PASS)|\bpassed\b.*\(\d+ ?m?s\)\s*$/;
-const FRAME = /^\s+at |File ".*", line \d+|\.(ts|tsx|js|mjs|py|go|rs|java|scala|kt|rb|php|cs|cpp|c|h):\d+/;
+const PASSING = /(?:^\s*(?:PASS\b|ok\s|✓|✔|---\s*PASS))|(?:\bpassed\b.*\(\d+ ?m?s\)\s*$)/;
+const FRAME = /(?:^\s+at )|(?:File ".*", line \d+)|(?:\.(?:ts|tsx|js|mjs|py|go|rs|java|scala|kt|rb|php|cs|cpp|c|h):\d+)/;
 
 const FAILURE_CONTEXT_BEFORE = 2;
 const FAILURE_CONTEXT_AFTER = 8;
