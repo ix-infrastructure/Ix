@@ -52,6 +52,25 @@ file becomes graph patches, and the rules that hold it together — read
 4. Open a PR using the pull request template
 5. Ensure CI passes before merge
 
+## Releasing
+
+Every release bundles System Compass from the full commit SHA in the root-level
+`compass.ref` file in the tagged tree. Before tagging, review `compass.ref` and
+update it in a reviewed PR if the bundled Compass should move. The workflow
+rejects a missing, empty, invalid, or off-default-branch commit and checks out
+the pinned commit, so rebuilding the same Ix tag uses the same Compass revision.
+A pin that is not advanced can ship an older Compass than an earlier release
+already gave users; because `ix upgrade` does not replace a bundled Compass, the
+release steps include this review, and the workflow warns when the pin is older
+than the latest release's.
+
+A tag cut before `compass.ref` existed cannot be rebuilt with this workflow: the
+validation job stops because the file is missing. That is deliberate — guessing
+the default branch's current head would make the rebuild depend on a different
+Compass revision. Pull-request packaging dry-runs still run while a pin is being
+prepared, but the revision-validation check will fail until it holds a valid
+commit on the default branch.
+
 ## Before you open a PR
 
 The one required check on `main` is `CI Passed`, and it waits for every job in
