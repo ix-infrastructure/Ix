@@ -261,7 +261,7 @@ nothing published. Versions in the repository are not bumped by hand.
 | Layer | Where | Run locally | CI job (`.github/workflows/ci.yml`) |
 |---|---|---|---|
 | Lint, types, dead code (both packages), copyright headers, workflow lint | `ix-cli/src`, `core-ingestion/src`, `.github/` | `npm run lint`, `npm run typecheck`, `npm run knip` (repo root) | `static` |
-| Reusable Ix CLI setup action (cross-platform smoke) | `.github/actions/setup-ix/` | — | `setup-ix-smoke` (Ubuntu, macOS and Windows) |
+| Reusable Ix CLI setup action (cross-platform smoke; advisory, not required by `CI Passed`) | `.github/actions/setup-ix/` | — | `setup-ix-smoke` (Ubuntu, macOS and Windows) |
 | CLI unit tests | `ix-cli/src/**/__tests__/` | `cd ix-cli && npm run test:unit` | `test` (Linux, macOS and Windows; coverage on one leg) |
 | Parser smoke test | `ix-cli/test/parser.smoke.mjs` | `npm run smoke` | `test` |
 | Parser tests | `core-ingestion/src/__tests__/` | `cd core-ingestion && npm test` | `test` |

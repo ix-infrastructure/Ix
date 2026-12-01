@@ -133,6 +133,10 @@ jobs:
       # so enforcing on touched files would force full-file reformats and conflict
       # with in-flight branches. Adopt via a dedicated one-shot reformat later.
 
+  # Advisory: installs the *latest published* release, so a broken release
+  # would otherwise block every PR here — including the one that fixes it.
+  # `ci-success` therefore does not depend on this job. It still runs on every
+  # PR to exercise the action on Linux, macOS and Windows.
   setup-ix-smoke:
     name: Set up Ix smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -739,7 +743,7 @@ jobs:
   ci-success:
     name: CI Passed
     if: always()
-    needs: [static, setup-ix-smoke, test, e2e, api-parity, doc-parity, links, docs-site, harness-install-smoke, harness-install-smoke-windows]
+    needs: [static, test, e2e, api-parity, doc-parity, links, docs-site, harness-install-smoke, harness-install-smoke-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -748,7 +752,6 @@ jobs:
       - name: Verify all required jobs succeeded
         run: |
           echo "static=${{ needs.static.result }}"
-          echo "setup-ix-smoke=${{ needs.setup-ix-smoke.result }}"
           echo "test=${{ needs.test.result }}"
           echo "e2e=${{ needs.e2e.result }}"
           echo "api-parity=${{ needs.api-parity.result }}"
@@ -758,7 +761,6 @@ jobs:
           echo "harness-install-smoke=${{ needs.harness-install-smoke.result }}"
           echo "harness-install-smoke-windows=${{ needs.harness-install-smoke-windows.result }}"
           [ "${{ needs.static.result }}" = "success" ] \
-            && [ "${{ needs.setup-ix-smoke.result }}" = "success" ] \
             && [ "${{ needs.test.result }}" = "success" ] \
             && [ "${{ needs.e2e.result }}" = "success" ] \
             && [ "${{ needs.api-parity.result }}" = "success" ] \

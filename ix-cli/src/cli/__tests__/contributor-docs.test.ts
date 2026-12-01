@@ -128,6 +128,23 @@ describe("CONTRIBUTING lists what CI gates on (#988)", () => {
     expect(existsSync(join(ROOT, "ix-cli/test/e2e/README.md"))).toBe(true);
   });
 
+  it("does not gate CI Passed on the latest-release smoke test", () => {
+    // setup-ix-smoke installs the latest published release. If it were
+    // required, a broken release would fail every PR here — including the one
+    // that fixes it (#1180).
+    const wf = parse(read(".github/workflows/ci.yml")) as {
+      jobs: Record<string, { needs?: string[]; steps?: CiStep[] }>;
+    };
+    const gate = wf.jobs["ci-success"];
+    expect(gate.needs ?? []).not.toContain("setup-ix-smoke");
+    const gateScript = (gate.steps ?? []).map((s) => s.run ?? "").join("\n");
+    expect(gateScript).not.toContain("needs.setup-ix-smoke.result");
+    expect(read("CONTRIBUTING.md")).toMatch(
+      /`setup-ix-smoke`[\s\S]{0,400}does not gate `CI Passed`/,
+    );
+    expect(read("docs/architecture.md")).toContain("advisory, not required by `CI Passed`");
+  });
+
   it("does not claim Trivy scans a Docker image no workflow scans", () => {
     const doc = read("CONTRIBUTING.md");
     const trivy = doc.split("\n").find((l) => l.includes("**Trivy"));

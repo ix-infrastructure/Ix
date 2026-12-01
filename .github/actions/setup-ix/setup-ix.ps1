@@ -52,7 +52,7 @@ if ($versionInput -eq "latest") {
         catch {}
     }
     if (-not $version) {
-        throw "Could not resolve the latest Ix release. Set IX_VERSION=<version> to install a specific release."
+        throw "Could not resolve the latest Ix release. Set the action's version input to an exact release, for example version: 0.14.0, to install that release instead."
     }
 }
 else {

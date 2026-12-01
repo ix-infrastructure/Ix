@@ -103,6 +103,9 @@ in `ci.yml`:
 
 - `setup-ix-smoke` installs the latest CLI on Linux, macOS and Windows with
   Node 22, then checks that `ix --version` matches the action's reported version.
+  It is advisory and does not gate `CI Passed`: it installs the latest published
+  release, and a broken release must not block unrelated PRs (or the release
+  that fixes it).
 - `Lint & Typecheck` also rejects raw NUL bytes in tracked JS/TS sources and
   runs `actionlint` over `.github/workflows/`.
 - `E2E (real backend)` also smokes the write→read path against
