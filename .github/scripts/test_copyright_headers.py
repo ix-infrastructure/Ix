@@ -475,6 +475,30 @@ class RepoTest(unittest.TestCase):
         self.assertIn("exact header below the first five lines", proc.stdout)
         self.assertIn("src/escaped-heredoc.sh", proc.stdout)
 
+    def test_shell_arithmetic_command_shift_is_not_a_heredoc(self):
+        text = "# note\n" * 6 + "(( mask << 2 ))\n" + SH_HEADER + "\n"
+        path = self.write("src/arithmetic-command.sh", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertNotIn("missing the copyright header", proc.stdout)
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+    def test_shell_arithmetic_expansion_shift_is_not_a_heredoc(self):
+        text = "# note\n" * 6 + "value=$(( mask << 2 ))\n" + SH_HEADER + "\n"
+        path = self.write("src/arithmetic-expansion.sh", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertNotIn("missing the copyright header", proc.stdout)
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+
     def test_header_text_inside_cpp_raw_string_is_not_a_comment(self):
         text = ("// note\n" * 6
                 + 'const char* banner = R"tag(\n'
