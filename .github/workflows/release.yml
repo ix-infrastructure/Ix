@@ -457,10 +457,11 @@ jobs:
           fi
 
       # npm drops an optional grammar whose install script fails and still
-      # exits 0, and `npm prune` can drop or restore one. So check the finished
-      # archive: unpack it and, with this platform's Node, load every grammar
-      # its package.json lists, then parse a Kotlin file. (The parse check
-      # above reads one TypeScript file, before packaging.)
+      # exits 0, and a later `npm prune` can retry the install and may restore
+      # one. So check the finished archive: unpack it and, with this platform's
+      # Node, load every grammar its package.json lists, then parse a Kotlin
+      # file. (The parse check above reads one TypeScript file, before
+      # packaging.)
       #
       # The archive goes under RUNNER_TEMP, outside the checkout. The step
       # stops if a parent folder has a node_modules, because Node would look
