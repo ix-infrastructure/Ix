@@ -45,6 +45,7 @@ import * as fs from "node:fs";
 import * as nodePath from "node:path";
 import { createHash } from "node:crypto";
 import type { IxClient } from "../client/api.js";
+import { featureOff, markFeatureOff, routeMissing } from "../client/features.js";
 import type { GraphNode } from "../client/types.js";
 import { mapLimit } from "../client/request-memo.js";
 import { canonicalWorkspacePath, findWorkspaceForCwd, verifyRecordPath } from "./config.js";
@@ -71,6 +72,10 @@ export const VERIFY_LIST_LIMIT = 5000;
 // kind that exists nowhere a compile error.
 export const VERIFY_DEFAULT_KINDS: readonly string[] = ["file", "function", "method", "class", "interface", "module", "constant", "variable", "trait", "enum", "type"] satisfies readonly GraphKind[];
 const VERIFY_CONCURRENCY = 4;
+/** Files per `/v1/nodes/by-file` read: few enough that a time budget still stops between reads. */
+const VERIFY_FILES_PER_READ = 10;
+/** How long a backend without `/v1/nodes/by-file` is not asked for it again. */
+const NODES_BY_FILE_OFF_TTL_MS = 5 * 60_000;
 /** Ingest skips files over this many bytes (`MAX_FILE_BYTES` in ingest.ts), so verify does too. */
 const VERIFY_MAX_FILE_BYTES = 1024 * 1024;
 /** Bound on the `/v1/stats` read that lists the workspace's kinds. */
@@ -479,7 +484,43 @@ export interface RunVerifyOptions {
   budgetMs?: number;
 }
 
-type VerifyClient = Pick<IxClient, "listByKind" | "getSourceHashes"> & Partial<Pick<IxClient, "stats">>;
+type VerifyClient = Pick<IxClient, "listByKind" | "getSourceHashes">
+  & Partial<Pick<IxClient, "stats" | "nodesByFile" | "endpoint">>;
+
+/**
+ * The stored rows of `rels` (one workspace) in one read, by path. A file is
+ * left out when this cannot give all its rows (the route is missing, the read
+ * failed or has an unexpected shape, the file is truncated): the caller lists
+ * it by kind. Rows are grouped by kind in the order the per-kind lists are
+ * read, so the report comes out the same either way.
+ */
+async function readFilesTogether(client: VerifyClient, ws: string, rels: string[]): Promise<Map<string, GraphNode[]>> {
+  const found = new Map<string, GraphNode[]>();
+  const endpoint = String(client.endpoint);
+  if (!client.nodesByFile || featureOff("nodesByFile", endpoint)) return found;
+  let answer: unknown;
+  try {
+    answer = await client.nodesByFile(rels, { workspaceId: ws, excludeKinds: ["chunk"] });
+  } catch (err) {
+    if (isBackendUnreachable(err)) throw err;
+    if (routeMissing("nodesByFile", err)) markFeatureOff("nodesByFile", endpoint, NODES_BY_FILE_OFF_TTL_MS);
+    return found;
+  }
+  const files = (answer as { files?: unknown } | null)?.files;
+  if (!Array.isArray(files)) return found;
+  for (const file of files as Array<{ uri?: unknown; nodes?: unknown; truncated?: unknown } | null>) {
+    if (typeof file?.uri !== "string" || !Array.isArray(file.nodes) || file.truncated !== false) continue;
+    const byKind = new Map<string, GraphNode[]>();
+    for (const node of file.nodes as GraphNode[]) {
+      const kind = String(node?.kind);
+      const rows = byKind.get(kind);
+      if (rows) rows.push(node);
+      else byKind.set(kind, [node]);
+    }
+    found.set(file.uri, [...byKind.keys()].sort().flatMap((kind) => byKind.get(kind)!));
+  }
+  return found;
+}
 
 const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 
@@ -621,11 +662,27 @@ export async function runVerify(client: VerifyClient, rootInput: string, opts: R
     }
   }
 
+  // Several files per read where the backend can. What that leaves out is
+  // listed one kind at a time below.
+  const groups: Array<{ ws: string; rels: string[] }> = [];
+  for (const ws of new Set(parsed.map((p) => p.ws))) {
+    const rels = parsed.filter((p) => p.ws === ws).map((p) => p.rel);
+    for (let i = 0; i < rels.length; i += VERIFY_FILES_PER_READ) {
+      groups.push({ ws, rels: rels.slice(i, i + VERIFY_FILES_PER_READ) });
+    }
+  }
+  const together = new Map<string, GraphNode[]>();
+  await mapLimit(groups, VERIFY_CONCURRENCY, async ({ ws, rels }) => {
+    if (overBudget()) return;
+    for (const [rel, rows] of await readFilesTogether(client, ws, rels)) together.set(rel, rows);
+  });
+  const listed = parsed.filter((p) => !together.has(p.rel));
+
   // Every kind each workspace holds, so a stored node of a kind the parse no
   // longer produces (and the default list lacks) is still read and seen as
   // extra. `/v1/list` needs a kind, and the backend accepts any kind string.
   const wsKinds = new Map<string, string[]>();
-  for (const ws of new Set(parsed.map((p) => p.ws))) {
+  for (const ws of new Set(listed.map((p) => p.ws))) {
     try {
       const stats = await client.stats?.({ workspaceId: ws, timeoutMs: VERIFY_STATS_TIMEOUT_MS });
       const byKind = stats?.nodes?.byKind;
@@ -637,7 +694,7 @@ export async function runVerify(client: VerifyClient, rootInput: string, opts: R
     }
   }
 
-  const reads = parsed.flatMap((p) => {
+  const reads = listed.flatMap((p) => {
     const kinds = new Set([...VERIFY_DEFAULT_KINDS, ...(wsKinds.get(p.ws) ?? [])]);
     for (const node of p.expected.values()) kinds.add(node.kind);
     kinds.delete("chunk");
@@ -660,6 +717,7 @@ export async function runVerify(client: VerifyClient, rootInput: string, opts: R
   // would read as missing.
   const skipped = new Set(results.filter((r) => r.skipped).map((r) => r.rel));
   const byFile = new Map<string, { rows: GraphNode[]; failed: boolean; truncated: boolean }>();
+  for (const [rel, rows] of together) byFile.set(rel, { rows, failed: false, truncated: false });
   for (const r of results) {
     const entry = byFile.get(r.rel) ?? { rows: [], failed: false, truncated: false };
     entry.rows.push(...r.rows);

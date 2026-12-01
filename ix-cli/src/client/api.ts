@@ -491,6 +491,19 @@ export class IxClient {
   }
 
   /**
+   * The live nodes of each file, of every kind but `excludeKinds`, by exact
+   * source path in one workspace (`nodesByFile` in features.ts). At most 50
+   * uris per call (the backend answers 413 above that). A file with more rows
+   * than the backend reads for it is `truncated`.
+   */
+  async nodesByFile(
+    uris: string[],
+    opts: { workspaceId: string; excludeKinds?: string[] },
+  ): Promise<{ files: Array<{ uri: string; nodes: GraphNode[]; truncated: boolean }> }> {
+    return this.post("/v1/nodes/by-file", { uris, workspaceId: opts.workspaceId, excludeKinds: opts.excludeKinds });
+  }
+
+  /**
    * The backend's head revision: every committed patch, in any workspace,
    * advances it. One indexed lookup on the backend, so it is cheap enough to
    * ask on every `ix map`.

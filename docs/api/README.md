@@ -450,6 +450,18 @@ callee that way.
 **Response** — `{ rev: number, nodes: GraphNode[], missing: string[] }`; only
 live nodes are returned, every other id is in `missing`.
 
+#### POST `/v1/nodes/by-file`
+
+The live nodes of several files in one read, of every kind, by exact source
+path in one workspace. Body
+`{ uris: string[], workspaceId: string, excludeKinds?: string[] }`, at most 50
+uris (413 above that). `ix verify` reads its sample with it. A file the
+answer leaves out or marks `truncated` is read one `/v1/list` per kind, and so
+is every file on a backend without the route (404/405/501, remembered for 5
+minutes).
+
+**Response** — `{ files: [{ uri: string, nodes: GraphNode[], truncated: boolean }] }`.
+
 #### GET `/v1/resolve-prefix/{prefix}`
 
 Resolve a shortened entity id prefix. Full UUIDs pass through untouched.
