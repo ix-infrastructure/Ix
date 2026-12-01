@@ -362,6 +362,13 @@ function readCompassStamp(): CompassStamp {
  * is never replaced: its System Compass revision was pinned in the tagged
  * tree's `compass.ref` and is part of that Ix release. A dist release published
  * *after* it can be adopted by a later Ix release through a reviewed pin update.
+ *
+ * That also means the pin is not a freshness guarantee. If nobody advances it,
+ * a new Ix release can ship an older Compass than a user already has, and
+ * because a release-bundled Compass is never replaced, `ix upgrade` will not
+ * offer the newer one. The release steps therefore include reviewing and
+ * updating `compass.ref` before tagging.
+ *
  * The dist download stays the **repair** path for a
  * missing or gutted bundle, and `present` — `index.html` on disk — is what
  * decides that, deliberately ahead of the source check so a gutted *release*

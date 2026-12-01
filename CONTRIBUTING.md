@@ -54,13 +54,22 @@ file becomes graph patches, and the rules that hold it together — read
 
 ## Releasing
 
-The release workflow builds System Compass from the full commit SHA in the
-root-level `compass.ref` file in the release tag. To update the bundled
-Compass, change that pin in a reviewed PR. The workflow rejects a missing,
-empty, or invalid SHA and checks out the pinned commit, so rebuilding the same
-Ix tag uses the same Compass revision. The pin must be confirmed before merge;
-releases will fail while it is not a valid SHA. Pull-request packaging dry-runs
-still run while the pin is pending, but the revision-validation check will fail.
+Every release bundles System Compass from the full commit SHA in the root-level
+`compass.ref` file in the tagged tree. Before tagging, review `compass.ref` and
+update it in a reviewed PR if the bundled Compass should move. The workflow
+rejects a missing, empty, invalid, or off-default-branch commit and checks out
+the pinned commit, so rebuilding the same Ix tag uses the same Compass revision.
+A pin that is not advanced can ship an older Compass than an earlier release
+already gave users; because `ix upgrade` does not replace a bundled Compass, the
+release steps include this review, and the workflow warns when the pin is older
+than the latest release's.
+
+A tag cut before `compass.ref` existed cannot be rebuilt with this workflow: the
+validation job stops because the file is missing. That is deliberate — guessing
+the default branch's current head would make the rebuild depend on a different
+Compass revision. Pull-request packaging dry-runs still run while a pin is being
+prepared, but the revision-validation check will fail until it holds a valid
+commit on the default branch.
 
 ## Before you open a PR
 

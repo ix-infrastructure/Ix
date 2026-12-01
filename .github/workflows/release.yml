@@ -32,6 +32,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/release.yml"
+      - "compass.ref"
       - "scripts/install/**"
       - "ix-cli/package.json"
       - "ix-cli/package-lock.json"
@@ -58,7 +59,9 @@ permissions:
 
 jobs:
   # Validate the selected Ix tree's Compass pin on PRs too. The packaging
-  # matrix still runs as a dry-run while a pin is being prepared.
+  # matrix still runs as a dry-run while a pin is being prepared. A tag cut
+  # before compass.ref existed cannot be rebuilt: this job stops on the missing
+  # file rather than falling back to System Compass's current default branch.
   validate_compass_ref:
     name: Validate System Compass revision
     runs-on: ubuntu-latest
@@ -82,16 +85,16 @@ jobs:
             echo "::error::compass.ref is missing from the release tree."
             exit 1
           fi
-          COMPASS_SHA=$(cat compass.ref)
-          if [ -z "$COMPASS_SHA" ]; then
+          COMPASS_PIN=$(cat compass.ref)
+          if [ -z "$COMPASS_PIN" ]; then
             echo "::error::compass.ref is empty."
             exit 1
           fi
-          if ! [[ "$COMPASS_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          if ! [[ "$COMPASS_PIN" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::compass.ref must contain a full 40-character lowercase commit SHA."
             exit 1
           fi
-          echo "sha=$COMPASS_SHA" >> "$GITHUB_OUTPUT"
+          echo "sha=$COMPASS_PIN" >> "$GITHUB_OUTPUT"
 
   # ── 1. Build System Compass once (platform-independent) ───────────────────
   # Skipped on PR dry-runs (compass needs a private-repo token; the package step
@@ -125,12 +128,14 @@ jobs:
       # rather than a remote, so it is never written to system-compass/.git/config
       # where the build's npm install scripts could read it. It fetches the
       # exact commit recorded in compass.ref, so rebuilding this Ix tag uses the
-      # same System Compass revision.
+      # same System Compass revision. The same step also checks that the pin is
+      # on System Compass's default branch; this job does not run on PRs.
       - name: Fetch System Compass
         id: fetch-compass
         env:
           COMPASS_TOKEN: ${{ secrets.COMPASS_TOKEN }}
-          COMPASS_SHA: ${{ needs.validate_compass_ref.outputs.sha }}
+          REPO_TOKEN: ${{ github.token }}
+          COMPASS_PIN: ${{ needs.validate_compass_ref.outputs.sha }}
         run: |
           if [ -z "$COMPASS_TOKEN" ]; then
             echo "::error::COMPASS_TOKEN is not set. It is required to build System Compass from the private ix-infrastructure/system-compass repo. Add a fine-grained PAT with Contents:read on that repo as the COMPASS_TOKEN secret."
@@ -142,6 +147,47 @@ jobs:
           # output, or an App token minted in-job, the automatic mask silently
           # stops applying. This line does not care about the source.
           echo "::add-mask::$COMPASS_TOKEN"
+          # A commit SHA is fetchable even when it names a commit on an unmerged
+          # branch, and possibly when it names one in a fork. Format validation
+          # alone therefore accepts a looser pin than the old default-branch
+          # HEAD. Compare the pinned commit with the repository's default branch
+          # before using it. Only this release-only step sees COMPASS_TOKEN.
+          if ! DEFAULT_BRANCH=$(GH_TOKEN="$COMPASS_TOKEN" gh api \
+            "repos/ix-infrastructure/system-compass" --jq '.default_branch'); then
+            echo "::error::Could not read ix-infrastructure/system-compass. COMPASS_TOKEN is set but was rejected — it is most likely expired or lacks Contents:read on that repo. Rotate it and re-run."
+            exit 1
+          fi
+          if ! COMPARE_STATUS=$(GH_TOKEN="$COMPASS_TOKEN" gh api \
+            "repos/ix-infrastructure/system-compass/compare/${COMPASS_PIN}...${DEFAULT_BRANCH}" \
+            --jq '.status'); then
+            echo "::error::Could not compare pinned System Compass commit $COMPASS_PIN with $DEFAULT_BRANCH. Check the SHA and ensure COMPASS_TOKEN has Contents:read access to ix-infrastructure/system-compass."
+            exit 1
+          fi
+          # Comparing PIN...DEFAULT_BRANCH reports "ahead" when the default
+          # branch contains the pin (and "identical" when they are the same
+          # commit). Anything else is not on the default branch.
+          case "$COMPARE_STATUS" in
+            ahead|identical) ;;
+            *)
+              echo "::error::Pinned System Compass commit $COMPASS_PIN is not on the default branch $DEFAULT_BRANCH (compare status: $COMPARE_STATUS). Refusing to release a Compass from an unmerged branch or fork."
+              exit 1
+              ;;
+          esac
+          # Best-effort freshness warning. A pin can be valid and still be older
+          # than the previous release's, in which case this release ships a
+          # Compass older than users already have and `ix upgrade` will not
+          # replace it. Releases older than compass.ref have no pin to compare,
+          # so an absent file is not an error.
+          PREV_TAG=$(GH_TOKEN="$REPO_TOKEN" gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName' 2>/dev/null || true)
+          PREV_PIN=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${PREV_TAG}/compass.ref" 2>/dev/null || true)
+          if [[ "$PREV_PIN" =~ ^[0-9a-f]{40}$ ]] && [ "$PREV_PIN" != "$COMPASS_PIN" ]; then
+            PREV_STATUS=$(GH_TOKEN="$COMPASS_TOKEN" gh api \
+              "repos/ix-infrastructure/system-compass/compare/${PREV_PIN}...${COMPASS_PIN}" \
+              --jq '.status' 2>/dev/null || true)
+            if [ "$PREV_STATUS" = "behind" ] || [ "$PREV_STATUS" = "diverged" ]; then
+              echo "::warning::Pinned System Compass commit $COMPASS_PIN is not newer than $PREV_TAG's pin $PREV_PIN (compare status: $PREV_STATUS). This release can ship an older Compass than users already have, and ix upgrade will not replace it."
+            fi
+          fi
           # Do not pipe this fetch through a redaction filter. This job runs on
           # the runner's default `bash -e {0}`, which has no `pipefail`, so the
           # pipeline would exit with the filter's status (0) and the guard below
@@ -151,15 +197,15 @@ jobs:
           # credential from its own error output regardless, and the mask above
           # covers the value if anything else ever echoes it.
           git init -q system-compass
-          git -C system-compass fetch -q --depth 1 "https://x-access-token:${COMPASS_TOKEN}@github.com/ix-infrastructure/system-compass.git" "$COMPASS_SHA" 2>&1 \
+          git -C system-compass fetch -q --depth 1 "https://x-access-token:${COMPASS_TOKEN}@github.com/ix-infrastructure/system-compass.git" "$COMPASS_PIN" 2>&1 \
             || {
-              echo "::error::Could not fetch pinned System Compass commit $COMPASS_SHA. Check the SHA and ensure COMPASS_TOKEN has Contents:read access to ix-infrastructure/system-compass."
+              echo "::error::Could not fetch pinned System Compass commit $COMPASS_PIN. Check that the SHA exists, and that COMPASS_TOKEN has Contents:read access to ix-infrastructure/system-compass and has not expired. Rotate an expired token and re-run."
               exit 1
             }
-          git -C system-compass checkout -q --detach "$COMPASS_SHA"
+          git -C system-compass checkout -q --detach "$COMPASS_PIN"
           ACTUAL_SHA=$(git -C system-compass rev-parse HEAD)
-          if [ "$ACTUAL_SHA" != "$COMPASS_SHA" ]; then
-            echo "::error::Checked out System Compass $ACTUAL_SHA, expected $COMPASS_SHA."
+          if [ "$ACTUAL_SHA" != "$COMPASS_PIN" ]; then
+            echo "::error::Checked out System Compass $ACTUAL_SHA, expected $COMPASS_PIN."
             exit 1
           fi
           # The token must not have been persisted anywhere under .git (config,
