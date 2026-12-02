@@ -777,7 +777,15 @@ impact target=auth.ts kind=file path=src/auth.ts risk=low category=unknown summa
 counts members=2 importers=2 dependents=2 member_callers=3 dependents_total=3
 member name=verify kind=function callers=2 lines=1-20
 member name=Session kind=class callers=1 lines=22-80
+changes_with path=src/session-store.ts commits=4
 ```
+
+A file target adds `changes_with path=<p> commits=<n>` rows (json `changesWith`): files that
+changed in the same commits as it, from its repository's git history, recent commits first,
+in at least two commits, generated files and commits over 80 files left out (at most 10; off
+with `IX_IMPACT_COCHANGE=0`). They answer where a change usually has to follow that no call
+or import leads to (a new RPC in a `.proto` and the client, store and service code that takes
+it up). Nothing is printed when the file is not in a local git checkout.
 
 **Dependents: the one count.** `dependents_total=` on the `counts` record, and
 `summary.dependents` in `--format json`, is how many distinct entities depend on the target. Read it instead of combining the other counts,
