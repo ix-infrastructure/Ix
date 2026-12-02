@@ -206,7 +206,8 @@ describe("a subagent's reads are not the main agent's", () => {
   });
 });
 
-describe("ix x exit statuses", () => {
+// POSIX signal numbers: ix x runs only where Codex runs a POSIX shell, never on Windows.
+describe.skipIf(process.platform === "win32")("ix x exit statuses", () => {
   it("reports a signal the way a shell does", () => {
     expect(signalStatus("SIGTERM")).toBe(143);
     expect(signalStatus("SIGSEGV")).toBe(139);
