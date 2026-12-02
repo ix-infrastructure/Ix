@@ -787,6 +787,11 @@ with `IX_IMPACT_COCHANGE=0`). They answer where a change usually has to follow t
 or import leads to (a new RPC in a `.proto` and the client, store and service code that takes
 it up). Nothing is printed when the file is not in a local git checkout.
 
+A `.proto` file target also lists its services' copies in other repositories, linked by the
+stitcher on `proto:<package>.<Service>`: `other_repo via=<name> path=<p> root=<checkout>`
+(json `otherRepos`), and when that repository is registered on this machine, the files that
+changed with its copy there: `other_repo_changes_with root=<checkout> path=<p> commits=<n>`.
+
 **Dependents: the one count.** `dependents_total=` on the `counts` record, and
 `summary.dependents` in `--format json`, is how many distinct entities depend on the target. Read it instead of combining the other counts,
 which overlap:
