@@ -418,7 +418,7 @@ class RepoTest(unittest.TestCase):
         self.assertIn("git check-attr", stderr.getvalue())
         self.assertEqual(path.read_bytes(), before)
 
-    def test_direct_main_call_uses_clean_git_environment(self):
+    def test_test_harness_clears_git_environment_before_direct_main_call(self):
         path = self.write("src/direct-main.ts", "export const x = 1;\n")
         self.stage()
 
@@ -624,8 +624,15 @@ class RepoTest(unittest.TestCase):
         self.assertIn("All 1 checked source files", proc.stdout)
 
     def test_shell_arithmetic_command_shift_is_not_a_heredoc(self):
-        text = "# note\n" * 6 + "(( mask << 2 ))\n" + SH_HEADER + "\n"
-        path = self.write("src/arithmetic-command.sh", text)
+        cases = (
+            ("single-line", "(( mask << 2 ))\n"),
+            ("multiline", "(( mask\n  << 2\n))\n"),
+        )
+        originals = {}
+        for name, expression in cases:
+            text = "# note\n" * 6 + expression + SH_HEADER + "\n"
+            path = self.write(f"src/arithmetic-command-{name}.sh", text)
+            originals[path] = path.read_text(encoding="utf-8")
         self.stage()
 
         proc = self.assert_fails()
@@ -633,7 +640,8 @@ class RepoTest(unittest.TestCase):
         self.assertNotIn("missing the copyright header", proc.stdout)
         fixed = self.run_check("--fix")
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
-        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        for path, before in originals.items():
+            self.assertEqual(path.read_text(encoding="utf-8"), before)
 
     def test_shell_arithmetic_expansion_shift_is_not_a_heredoc(self):
         text = "# note\n" * 6 + "value=$(( mask << 2 ))\n" + SH_HEADER + "\n"
@@ -784,6 +792,29 @@ class RepoTest(unittest.TestCase):
         fixed = self.run_check("--fix")
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
+
+    def test_swift_raw_string_unhashed_triple_quote_does_not_close_literal(self):
+        text = ('let banner = #"""\n'
+                'first line\n'
+                '"""\n'
+                'second line\n'
+                'third line\n'
+                + "// " + HEADER + "\n"
+                'more raw text\n'
+                '"""#\n'
+                'print("ok")\n')
+        path = self.write("src/raw-string-unhashed.swift", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        fixed_text = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed_text.startswith("// " + HEADER + "\n"))
+        self.assertIn("\n// " + HEADER + "\nmore raw text", fixed_text)
 
     def test_header_text_inside_ruby_heredoc_is_not_a_comment(self):
         text = ("banner = <<~TEXT\n# " + HEADER + "\n"
@@ -1125,6 +1156,404 @@ class RepoTest(unittest.TestCase):
             proc = self.run_check(cwd=Path(directory))
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("could not determine the Git repository root", proc.stderr)
+
+    def test_header_text_inside_continued_shell_heredoc_is_not_a_comment(self):
+        text = ("cat <<\\\n"
+                "EOF\n" + SH_HEADER + "\n"
+                "EOF\n")
+        path = self.write("src/continued-heredoc.sh", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_shell_heredoc_with_continued_delimiter_word_is_not_a_comment(self):
+        text = ("cat <<EO\\\n"
+                "F\n" + SH_HEADER + "\n"
+                "EOF\n")
+        path = self.write("src/continued-delimiter-word.sh", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_after_shell_hash_inside_word_is_not_a_comment(self):
+        text = 'value=foo#"bar\n' + SH_HEADER + '\n"\n'
+        path = self.write("src/hash-inside-word.sh", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_shell_inline_comment_after_command_separator_stays_a_comment(self):
+        text = ("# note\n" * 6 + "echo done; # inline comment\n"
+                + SH_HEADER + "\n")
+        self.write("src/inline-comment.sh", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertNotIn("missing the copyright header", proc.stdout)
+
+    def test_shell_hash_after_bang_or_command_substitution_is_not_a_comment(self):
+        cases = (
+            ("bang", 'value=foo!#"bar\n' + SH_HEADER + '\n"\n'),
+            ("command-substitution", 'value=$(printf x)#"bar\n' + SH_HEADER + '\n"\n'),
+        )
+        originals = {}
+        for name, text in cases:
+            path = self.write(f"src/hash-after-{name}.sh", text)
+            originals[path] = path.read_bytes()
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        for path, before in originals.items():
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_perl_match_operators_is_not_a_comment(self):
+        for name, opening, closing in (("braces", "m{", "}"),
+                                       ("slashes", "m/", "/")):
+            with self.subTest(delimiter=name):
+                text = ("my $pattern = " + opening + "\n" + SH_HEADER + "\n"
+                        + closing + ";\n")
+                path = self.write(f"src/perl-match-{name}.pl", text)
+                self.stage()
+                before = path.read_bytes()
+
+                proc = self.assert_fails()
+                self.assertIn("copyright line that is not", proc.stdout)
+                self.assertNotIn("misplaced", proc.stdout)
+
+                fixed = self.run_check("--fix")
+                self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_perl_substitution_and_transliteration_is_not_a_comment(self):
+        cases = (
+            ("substitution-braces", '$value =~ s{x}{\n' + SH_HEADER + '\n};\n'),
+            ("substitution-slashes", '$value =~ s/\n' + SH_HEADER + '\n/replacement/;\n'),
+            ("transliteration-braces", '$value =~ tr{\n' + SH_HEADER + '\n}{x};\n'),
+            ("transliteration-slashes", '$value =~ y/\n' + SH_HEADER + '\n/x/;\n'),
+        )
+        originals = {}
+        for name, expression in cases:
+            text = 'my $value = "x";\n' + expression
+            path = self.write(f"src/perl-{name}.pl", text)
+            originals[path] = path.read_bytes()
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        for path, before in originals.items():
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_perl_substitution_does_not_hide_a_following_comment(self):
+        text = ("# note\n" * 6 + 'my $value = "x";\n'
+                + '$value =~ s{old}{new};\n' + SH_HEADER + "\n")
+        self.write("src/perl-following-comment.pl", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertNotIn("missing the copyright header", proc.stdout)
+
+    def test_header_text_inside_ruby_slash_regex_is_not_a_comment(self):
+        text = "pattern = /\n" + SH_HEADER + "\n/\n"
+        path = self.write("src/slash-regex.rb", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_ruby_division_operators_do_not_open_regex_literals(self):
+        text = ("ratio = 8\n"
+                "ratio / 2 / 2\n"
+                "ratio = ratio / 2 / 2\n"
+                "ratio = ratio /\n"
+                "  2\n"
+                + "# note\n" * 5
+                + SH_HEADER + "\n")
+        self.write("src/division.rb", text)
+        scoped_text = ("def f\n"
+                       "  consume = 8\n"
+                       "  consume / 2\n"
+                       + "  # note\n" * 5
+                       + "  " + SH_HEADER + "\n"
+                       "  puts /x/;\n"
+                       "end\n")
+        self.write("src/method-local-division.rb", scoped_text)
+        for name, signature in (("default", "def f(consume = 8)"),
+                                 ("positional", "def f(consume)")):
+            parameter_text = (signature + "\n"
+                              "  consume / 2\n"
+                              + "  # note\n" * 5
+                              + "  " + SH_HEADER + "\n"
+                              "  puts /x/;\n"
+                              "end\n")
+            self.write(f"src/parameter-division-{name}.rb", parameter_text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertNotIn("missing the copyright header", proc.stdout)
+
+    def test_ruby_command_argument_regex_is_not_a_comment(self):
+        cases = (
+            ("kernel", "puts /\n" + SH_HEADER + "\n/\n"),
+            ("custom-method", "consume /\n" + SH_HEADER + "\n/\n"),
+            ("custom-pattern-prefix", "consume /pattern\n" + SH_HEADER + "\n/;\n"),
+            ("custom-match-suffix", "consume /pattern\n" + SH_HEADER + "\n/.match('text')\n"),
+            ("commented-local-name", "# consume = 1\nconsume /pattern\n" + SH_HEADER + "\n/\n"),
+            ("quoted-local-name",
+             'puts "consume = 1"\nconsume /pattern\n' + SH_HEADER + "\n/\n"),
+            ("method-local-scope",
+             "def f\n  consume /pattern\n" + SH_HEADER + "\n/\nend\n"
+             "def g\n  consume = 1\nend\n"),
+            ("top-level-after-method",
+             "def g\n  consume = 1\nend\nconsume /pattern\n"
+             + SH_HEADER + "\n/\n"),
+            ("hash-rocket-key",
+             "def f\n  options = { consume => 1 }\n  consume /pattern\n"
+             + SH_HEADER + "\n/\nend\n"),
+        )
+        originals = {}
+        for name, text in cases:
+            path = self.write(f"src/command-argument-regex-{name}.rb", text)
+            originals[path] = path.read_bytes()
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        for path, before in originals.items():
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_ruby_destructured_and_block_locals_keep_division_context(self):
+        cases = (
+            ("destructured", "def f\n  value, consume = 1, 8\n  consume / 2\n",
+             "  puts /x/;\nend\n"),
+            ("block-parameter", "[8].each do |consume|\n  consume / 2\n",
+             "  puts /x/;\nend\n"),
+            ("lambda-parameter", "operation = ->(consume) do\n  consume / 2\n",
+             "  puts /x/;\nend\n"),
+            ("block-destructuring", "[[8, 9]].each do |(consume, other)|\n  consume / 2\n",
+             "  puts /x/;\nend\n"),
+            ("for-variable", "for consume in [8]\n  consume / 2\n",
+             "  puts /x/;\nend\n"),
+        )
+        for name, prefix, suffix in cases:
+            text = prefix + "  # note\n" * 5 + SH_HEADER + "\n" + suffix
+            self.write(f"src/ruby-local-{name}.rb", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertNotIn("missing the copyright header", proc.stdout)
+
+    def test_ruby_block_local_does_not_change_outer_command_regex_context(self):
+        text = ("# note\n" * 5
+                + "[1].each do\n"
+                "  consume = 8\n"
+                "end\n"
+                "consume /\n" + SH_HEADER + "\n/\n")
+        path = self.write("src/block-local-command-regex.rb", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("exact header below the first five lines", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        fixed_text = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed_text.startswith("# " + HEADER + "\n"))
+        self.assertIn("consume /\n" + SH_HEADER + "\n/\n", fixed_text)
+
+    def test_ruby_assignment_in_sibling_block_does_not_bind_command_regex(self):
+        text = ("# note\n" * 5
+                + "[1].each do\n"
+                "  consume = 8\n"
+                "end\n"
+                "[2].each do\n"
+                "  consume /\n" + SH_HEADER + "\n/\n"
+                "end\n")
+        path = self.write("src/sibling-block-command-regex.rb", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("exact header below the first five lines", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        fixed_text = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed_text.startswith("# " + HEADER + "\n"))
+        self.assertIn("  consume /\n" + SH_HEADER + "\n/\n", fixed_text)
+
+    def test_ruby_inline_block_local_does_not_bind_outer_command_regex(self):
+        text = ("# note\n" * 5
+                + "[1].each do; consume = 8; end\n"
+                "consume /\n" + SH_HEADER + "\n/\n")
+        path = self.write("src/inline-block-command-regex.rb", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("exact header below the first five lines", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        fixed_text = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed_text.startswith("# " + HEADER + "\n"))
+        self.assertIn("consume /\n" + SH_HEADER + "\n/\n", fixed_text)
+
+    def test_ruby_regex_character_class_slash_does_not_end_regex(self):
+        text = ("# note\n" * 5
+                + "pattern = /[/\n"
+                + SH_HEADER + "\n"
+                "]/\n")
+        path = self.write("src/regex-character-class.rb", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("exact header below the first five lines", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        fixed_text = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed_text.startswith("# " + HEADER + "\n"))
+        self.assertIn(SH_HEADER + "\n]/\n", fixed_text)
+
+    def test_ruby_regex_interpolation_division_does_not_end_regex(self):
+        text = ("# note\n" * 5
+                + "pattern = /#{\n"
+                "  value = 8\n"
+                "  value / 2\n"
+                "}literal\n"
+                + SH_HEADER + "\n"
+                "/\n")
+        path = self.write("src/regex-interpolation-division.rb", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("exact header below the first five lines", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        fixed_text = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed_text.startswith("# " + HEADER + "\n"))
+        self.assertIn("pattern = /#{\n", fixed_text)
+
+    def test_tsx_generic_arrow_does_not_hide_later_header(self):
+        cases = (
+            ("extends", "const identity = <T extends unknown>(value: T) => value;\n"),
+            ("trailing-comma", "const identity = <T,>(value: T) => value;\n"),
+            ("nested-constraint",
+             "const identity = <T extends Record<string, unknown>>(value: T) => value;\n"),
+            ("comment-trivia",
+             "const identity = <T extends unknown> /* note */ (value: T) => value;\n"),
+            ("return-type", "const identity = <T extends unknown>(value: T): T => value;\n"),
+            ("function-return-type",
+             "const identity = <T extends unknown>(value: T): () => T => () => value;\n"),
+            ("conditional-return-type",
+             "const identity = <T extends unknown>(value: T): T extends U ? A => B : C => value;\n"),
+            ("conditional-false-branch-return-type",
+             "const identity = <T extends unknown>(value: T): T extends U ? A : B => value;\n"),
+            ("multiline-parameters",
+             "const identity = <T extends unknown>(\n  value: T\n) => value;\n"),
+        )
+        originals = {}
+        for name, declaration in cases:
+            text = (declaration
+                    + "const result = identity(1);\n"
+                    + "const count = 1;\n"
+                    + "const ready = true;\n"
+                    + "const active = true;\n"
+                    + "// " + HEADER + "\n")
+            path = self.write(f"src/generic-arrow-{name}.tsx", text)
+            originals[path] = path.read_bytes()
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertNotIn("missing the copyright header", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        for path, before in originals.items():
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_tsx_jsx_tag_with_parenthesized_text_is_not_a_generic_arrow(self):
+        cases = (
+            ("function-type", "const view = <T extends unknown>(child: T): () => T /* => */\n"),
+            ("comment-arrow", "const view = <T extends unknown>(child: T): T /* => */\n"),
+            ("conditional-type",
+             "const view = <T extends unknown>(child: T): T extends U ? A => B : C\n"),
+            ("conditional-false-branch",
+             "const view = <T extends unknown>(child: T): T extends U ? A : B => C\n"),
+        )
+        originals = {}
+        for name, declaration in cases:
+            text = (declaration
+                    + "  child one\n"
+                    + "  child two\n"
+                    + "  child three\n"
+                    + "  child four\n"
+                    + "  // " + HEADER + "\n"
+                    + "  child six\n"
+                    + "</T>;\n")
+            path = self.write(f"src/jsx-parenthesized-text-{name}.tsx", text)
+            originals[path] = path.read_bytes()
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("exact header below the first five lines", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        for path, before in originals.items():
+            fixed_text = path.read_text(encoding="utf-8")
+            self.assertTrue(fixed_text.startswith("// " + HEADER + "\n"))
+            self.assertIn("  // " + HEADER + "\n  child six", fixed_text)
 
 
 if __name__ == "__main__":
