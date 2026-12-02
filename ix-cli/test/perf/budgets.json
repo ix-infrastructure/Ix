@@ -28,7 +28,7 @@
       "tolerance": 1.25
     },
     "context --from-issue": {
-      "requests": 93,
+      "requests": 90,
       "bytes": 2079552,
       "wallMs": 1356,
       "tolerance": 1.25
