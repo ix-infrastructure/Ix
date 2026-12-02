@@ -537,3 +537,21 @@ describe("an extractor upgrade over a real backend (IN-20)", () => {
     expectSameGraph("a precommitted file's orphan is retired", noChunks(actual), noChunks(fresh));
   });
 });
+
+// `ix impact <file>` adds the files its git history changed with it (W3/W9):
+// where a change follows that no call or import leads to.
+describe("impact: what a file changes with", () => {
+  it("lists the files changed in the same commits, from the checkout's history", () => {
+    const co = checkout("polyglot");
+    for (const n of [1, 2]) {
+      edit(co, "web/src/format.ts", (t) => `${t}\n// change ${n}\n`);
+      edit(co, "web/src/math.ts", (t) => `${t}\n// change ${n}\n`);
+      git(co.dir, "commit", "-qam", `paired change ${n}`);
+    }
+    map(env, co);
+    const out = JSON.parse(ix(env, co, ["impact", "web/src/format.ts", "--format", "json"]).stdout) as {
+      changesWith?: Array<{ path: string; commits: number }>;
+    };
+    expect(out.changesWith).toEqual(expect.arrayContaining([{ path: "web/src/math.ts", commits: 2 }]));
+  });
+});

@@ -10,6 +10,7 @@ import { EXIT_CODES_HELP } from "../outcome.js";
 import { checkGraphHealth, graphHealthJson, graphHealthLlmFields, graphHealthProse, isUnhealthy } from "../graph-health.js";
 import { bucketByHierarchy, getSystemPath, formatSystemPath, hasMapData, type BucketMember, type SystemPath } from "../hierarchy.js";
 import { inferRiskSemantics, humanizeLabel, type ImpactFacts, type RiskSemantics } from "../impact/risk-semantics.js";
+import { impactCochange } from "../cochange.js";
 import { captureJson, lineSpan, printJson, relativePath, rowLocation, sliceEdgeResults, stripNulls, type Slice } from "../format.js";
 import { currentCaller, type Relation } from "../next-step.js";
 import { llmLine, llmShortId } from "../llm.js";
@@ -376,6 +377,9 @@ async function containerImpact(
 ): Promise<void> {
   const isJson = format === "json";
   const diagnostics: string[] = [];
+  // History, not the graph: what changed with this file before. Started now,
+  // read last; a file that is not here or has no history adds nothing.
+  const cochange = target.kind.toLowerCase() === "file" ? impactCochange(target.path, Math.min(limit, 10)) : Promise.resolve(undefined);
 
   const [containsResult, importersResult, dependentsResult, systemPath, decisionsResult, tasksResult, bugsResult] = await Promise.all([
     client.expand(target.id, { direction: "out", predicates: ["CONTAINS"] }),
@@ -493,6 +497,7 @@ async function containerImpact(
     })),
   };
   const risk = withheldOnDegraded(inferRiskSemantics(riskFacts), graph);
+  const changesWith = await cochange;
 
   if (isJson) {
     printJson(
@@ -527,6 +532,9 @@ async function containerImpact(
         dependentList: uniqueDependents.size > 0
           ? [...uniqueDependents.values()].map((n: any) => ({ ...impactRowJson(n), via: dependentVia.get(n.id) }))
           : undefined,
+        // Files that changed together with this one in its history: where a
+        // change often has to follow that no call or import leads to.
+        changesWith: changesWith?.map((p) => ({ path: p.path, commits: p.commits })),
         decisions: decisions.length > 0 ? decisions : undefined,
         tasks: tasks.length > 0 ? tasks : undefined,
         bugs: bugs.length > 0 ? bugs : undefined,
@@ -557,6 +565,7 @@ async function containerImpact(
         ["name", m.name], ["kind", m.kind], ["callers", m.callerCount],
         ["path", headerPath !== undefined && m.path === headerPath ? undefined : m.path], ["lines", lineSpan(m)],
       ])),
+      ...(changesWith ?? []).map((p) => llmLine("changes_with", [["path", p.path], ["commits", p.commits]])),
       ...impactTailLlm(risk, decisions, tasks, bugs),
     ];
     for (const line of lines) console.log(line);
@@ -581,7 +590,13 @@ async function containerImpact(
     // 5. Next step
     renderNextStep(risk);
 
-    // 6. Decisions / Tasks / Bugs
+    // 6. What changed with it before
+    if (changesWith && changesWith.length > 0) {
+      console.log(`\n${chalk.bold("Usually changes with")} ${chalk.dim("(commits shared, from git history)")}`);
+      for (const p of changesWith) console.log(`  ${p.path} ${chalk.dim(`(${p.commits})`)}`);
+    }
+
+    // 7. Decisions / Tasks / Bugs
     renderDecisionsTasksBugs(decisions, tasks, bugs);
 
     if (diagnostics.length > 0) {
