@@ -906,8 +906,8 @@ def line_contexts(lines, ext):
 
         if ruby_block_comment:
             # Ruby's =begin/=end region is a comment, so a __END__ inside it
-            # is not a data marker.
-            yield candidate, False, True
+            # is not a data marker and a notice inside it is still a comment.
+            yield candidate, False, False
             if re.match(r"^=end(?:\s|$)", candidate):
                 ruby_block_comment = False
             continue
@@ -975,6 +975,14 @@ def line_contexts(lines, ext):
             continue
 
         if perl_quote_state is not None:
+            # Perl skips a comment between a substitution's paired parts.
+            if (
+                perl_quote_state
+                and perl_quote_state[0][3]
+                and candidate.lstrip().startswith("#")
+            ):
+                yield candidate, False, False
+                continue
             yield candidate, True, False
             perl_quote_state, _ = consume_delimited_segments(candidate, 0, perl_quote_state)
             continue

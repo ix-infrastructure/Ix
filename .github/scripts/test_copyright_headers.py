@@ -1026,6 +1026,26 @@ class RepoTest(unittest.TestCase):
         self.stage()
         self.assert_passes()
 
+    def test_ruby_begin_block_accepts_a_header_inside(self):
+        text = "=begin\n# " + HEADER + "\n=end\n"
+        self.write("src/begin-header.rb", text)
+        self.stage()
+        self.assert_passes()
+
+    def test_perl_substitution_comment_between_parts_is_a_comment(self):
+        text = ("my $x = 'foo';\n$x =~ s{foo}\n" + SH_HEADER
+                + "\n{bar};\nprint $x;\n")
+        self.write("src/substitution-comment.pl", text)
+        self.stage()
+        self.assert_passes()
+
+    def test_perl_transliteration_comment_between_parts_is_a_comment(self):
+        text = ("my $x = 'abc';\n$x =~ tr{a}\n" + SH_HEADER
+                + "\n{b};\nprint $x;\n")
+        self.write("src/transliteration-comment.pl", text)
+        self.stage()
+        self.assert_passes()
+
     def test_header_text_inside_powershell_here_string_is_not_a_comment(self):
         text = ('$banner = @"\nembedded " quote\n# ' + HEADER + '\nstill literal\n"@\n'
                 + 'Write-Output "done"\n')
