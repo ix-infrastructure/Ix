@@ -138,7 +138,12 @@ export interface RequestInfo {
   search?: boolean;
 }
 
-const SEARCH_PROGRAM = /^(?:(?:\S+=\S*\s+)*)(?:rg|grep|egrep|fgrep|ag|ack|git\s+(?:-C\s+\S+\s+)?grep)(?:\s|$)/;
+/**
+ * A search program at the start of a pipeline step, after any `NAME=value`
+ * assignments. Each assignment is a name (no `=` in it), `=`, a value without
+ * spaces, then spaces: every part has one way to match, so it cannot backtrack.
+ */
+const SEARCH_PROGRAM = /^(?:[A-Za-z_]\w*=\S*\s+)*(?:rg|grep|egrep|fgrep|ag|ack|git\s+(?:-C\s+\S+\s+)?grep)(?:\s|$)/;
 
 /**
  * Whether a shell command is a search: some `&&` / `;` / `||` step starts a
