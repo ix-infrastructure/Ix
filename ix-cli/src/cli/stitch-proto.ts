@@ -14,6 +14,12 @@
  * stitcher under `proto:<package>.<Service>` as both provided and consumed:
  * every copy is a peer, and the backend's join (same name, different
  * workspace) links each repository's declaration to every other's.
+ *
+ * Two checkouts of the SAME repository (worktrees, clones) are different
+ * workspaces too, and each declares the same services. The stitch request
+ * carries the repository's identity (`repositoryKey`, root commits) so a
+ * backend that reads it skips those pairs; an older backend links them, which
+ * `ix impact` drops when it lists other repositories.
  */
 
 export const PROTO_STITCH_PREFIX = "proto:";
