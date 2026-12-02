@@ -61,7 +61,10 @@ and the parser smoke test.
 
 ```bash
 # From the repo root
-python3 .github/scripts/copyright-headers.py   # copyright header on every source file (--fix adds them)
+python3 .github/scripts/copyright-headers.py   # Linux/macOS; --fix adds missing headers
+python  .github/scripts/copyright-headers.py   # Windows, where python3 is not on PATH
+python .github/scripts/test_copyright_headers.py   # Windows regression tests
+python3 .github/scripts/test_copyright_headers.py  # scanner regression tests
 node ix-cli/scripts/check-links.mjs            # dead links in markdown (--offline skips the URL probes)
 
 cd ix-cli
@@ -267,23 +270,31 @@ assume.
 
 ## Copyright Headers
 
-Every source file starts with the copyright line, in that language's comment syntax:
+Eligible source files start with this line in their language's comment syntax:
 
 ```ts
 // Copyright 2026 Ix Infrastructure Inc.
 ```
 
-A shebang stays on line 1 — the header goes directly beneath it. This is enforced
-by the `Lint & Typecheck` job, so it gates merges through the required `CI Passed`
-check. If you add a file and it goes red, fix every offender at once:
+A shebang stays first. The required `CI Passed` check enforces the header; use
+`--fix` to add it to files that have no existing copyright notice:
 
 ```bash
-python3 .github/scripts/copyright-headers.py --fix
+python3 .github/scripts/copyright-headers.py --fix   # Linux/macOS
+python  .github/scripts/copyright-headers.py --fix   # Windows, where python3 is not on PATH
 ```
 
-Test fixtures, vendored code, and anything marked `linguist-generated` in
-`.gitattributes` are deliberately exempt — the parser tests snapshot fixture line
-numbers, and generated files lose the header on their next regeneration.
+The checker finds the repository root itself, preserves BOMs and line endings,
+and fails if its scan finds no source files. Test fixtures, vendored code and
+files marked `linguist-generated` in `.gitattributes` are excluded. Existing
+third-party notices are never removed: a notice without an Ix header is reported
+for manual review, while notices alongside a correctly placed Ix header are
+preserved. Convert invalid UTF-8 files to UTF-8 before rerunning the check.
+For this boolean attribute, the checker accepts Git's truthy values `set`,
+`true`, `1`, and `yes`.
+
+The standard-library regression suite is already listed in
+[Before you open a PR](#before-you-open-a-pr).
 
 ## Security Checks
 
