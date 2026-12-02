@@ -963,14 +963,66 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
 
     def test_ruby_percent_assignment_is_not_a_percent_literal(self):
-        text = "# " + HEADER + "\n\nvalue = 1\nvalue %= (limit)\n"
+        text = "value = 1\nvalue %= (limit)\n# " + HEADER + "\n"
         self.write("src/percent-assignment.rb", text)
         self.stage()
         self.assert_passes()
 
-    def test_perl_q_arrow_is_not_a_quote_operator(self):
-        text = "# " + HEADER + "\n\nmy %h = (q => 1);\n"
-        self.write("src/q-arrow.pl", text)
+    def test_perl_q_fat_comma_is_not_a_quote_operator(self):
+        text = ("my %h = (q=>1);\nmy %g = (q => 2);\n"
+                + SH_HEADER + "\n")
+        self.write("src/q-fat-comma.pl", text)
+        self.stage()
+        self.assert_passes()
+
+    def test_perl_spaced_substitution_closes_before_header(self):
+        text = ("my $x = 'foo';\n$x =~ s (foo) (bar);\n"
+                + SH_HEADER + "\n")
+        self.write("src/spaced-substitution.pl", text)
+        self.stage()
+        self.assert_passes()
+
+    def test_perl_equals_delimited_literal_holds_header_text(self):
+        text = "my $x = q=\n" + SH_HEADER + "\n=\nprint $x;\n"
+        path = self.write("src/equals-literal.pl", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_ruby_data_marker_is_not_a_data_marker(self):
+        text = "__DATA__\n# " + HEADER + "\n"
+        self.write("src/data-word.rb", text)
+        self.stage()
+        self.assert_passes()
+
+    def test_ruby_end_marker_requires_an_exact_line(self):
+        text = "__END__   \n# " + HEADER + "\n"
+        self.write("src/end-spaces.rb", text)
+        self.stage()
+        self.assert_passes()
+
+    def test_perl_end_marker_allows_trailing_whitespace(self):
+        text = "__END__   \n" + SH_HEADER + "\n"
+        path = self.write("src/end-spaces.pl", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_ruby_begin_block_ignores_end_marker(self):
+        text = "=begin\n__END__\n=end\n# " + HEADER + "\n"
+        self.write("src/begin-block.rb", text)
         self.stage()
         self.assert_passes()
 

@@ -249,6 +249,11 @@ def consume_delimited_segments(candidate, index, segments):
     while pending:
         opening, closing, depth, expect_opening = pending[0]
         if expect_opening:
+            if opening != closing:
+                # Perl allows whitespace between paired delimiters, as in
+                # `s (foo) (bar)` and `s{foo} {bar}`.
+                while index < len(candidate) and candidate[index] in " 	":
+                    index += 1
             if index >= len(candidate) or candidate[index] != opening:
                 return pending, index
             index += 1
@@ -875,6 +880,7 @@ def line_contexts(lines, ext):
     xml_depth = 0
     shell_arithmetic_depth = 0
     embedded_data = False
+    ruby_block_comment = False
     triple_single = chr(39) * 3
     triple_double = chr(34) * 3
     template_delimiter = chr(96)
@@ -896,6 +902,14 @@ def line_contexts(lines, ext):
             # Everything after a column-0 __END__/__DATA__ marker is data, not
             # code: a copyright-looking line there is not a comment.
             yield candidate, True, False
+            continue
+
+        if ruby_block_comment:
+            # Ruby's =begin/=end region is a comment, so a __END__ inside it
+            # is not a data marker.
+            yield candidate, False, True
+            if re.match(r"^=end(?:\s|$)", candidate):
+                ruby_block_comment = False
             continue
 
         continued_heredoc_delimiter = False
@@ -983,7 +997,8 @@ def line_contexts(lines, ext):
                           and shell_heredoc_pending_word is None
                           and powershell_here_string_end is None
                           and powershell_block_comment_depth == 0
-                          and shell_arithmetic_depth == 0)
+                          and shell_arithmetic_depth == 0
+                          and not ruby_block_comment)
         yield (candidate, quote is not None or raw_string_end is not None or xml_depth > 0,
                block_comment or powershell_block_comment_depth > 0)
 
@@ -1209,10 +1224,14 @@ def line_contexts(lines, ext):
                             and (not previous
                                  or not (previous.isalnum() or previous in "_$@%"))
                             # Whitespace after the operator is valid before
-                            # any delimiter except `=`, as in `q (hello)` and
-                            # `q /hello/`; `q =>` is not a literal.
-                            and (not quote_operator.group(1)
-                                 or quote_operator.group(2) != "=")):
+                            # any delimiter, as in `q (hello)` and `q =hi=`;
+                            # an `=>` here is the fat comma, not a literal.
+                            and not (
+                                quote_operator.group(2) == "="
+                                and candidate[
+                                    index + quote_operator.end():
+                                ].startswith(">")
+                            )):
                         operator = quote_operator.group(0)[:-1].rstrip(" 	")
                         opening = quote_operator.group(2)
                         closing = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(
@@ -1369,7 +1388,14 @@ def line_contexts(lines, ext):
             if trailing_backslashes % 2 == 0:
                 quote = None
 
-        if (ext in RUBY_HEREDOC_EXTS or ext in PERL_HEREDOC_EXTS) and clean_at_start:
+        if ext in RUBY_HEREDOC_EXTS and clean_at_start:
+            # Ruby recognizes only an exact __END__ line; __DATA__ is Perl's.
+            if candidate == "__END__":
+                embedded_data = True
+            elif re.match(r"^=begin(?:\s|$)", candidate):
+                ruby_block_comment = True
+        elif ext in PERL_HEREDOC_EXTS and clean_at_start:
+            # Perl accepts trailing whitespace after either marker.
             if candidate.rstrip() in ("__END__", "__DATA__"):
                 embedded_data = True
 
