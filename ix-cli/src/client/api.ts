@@ -571,6 +571,12 @@ export class IxClient {
     consumes: Array<{ name: string; consumerNodeId: string }>;
     exports?: Array<{ name: string; nodeId: string }>;
     symbolConsumes?: Array<{ symbol: string; callerNodeId: string; pkg?: string }>;
+    /**
+     * This repository's identity (`repositoryKey`): a backend that reads it
+     * never joins two workspaces with the same key, so checkouts of one
+     * repository do not stitch to each other. Older backends ignore it.
+     */
+    repoKey?: string;
   }): Promise<{ stitched: number; systemId?: string | null; edges: Array<{ src: string; dst: string; name: string }> }> {
     return this.post('/v1/stitch', payload);
   }

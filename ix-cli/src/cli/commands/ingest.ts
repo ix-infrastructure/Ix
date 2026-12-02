@@ -16,6 +16,7 @@ import { httpStatusOf } from '../../client/http-error.js';
 import { combineSignals, currentRunSignal } from '../../client/run-signal.js';
 import type { GraphNode, GraphPatchPayload, PatchOp, UpsertNodeOp } from '../../client/types.js';
 import { canonicalWorkspacePath, getEndpoint, isPathInside, loadWorkspaces, resolveWorkspaceRoot, clearMapResultCache, clearStitchScopeCache } from '../config.js';
+import { repositoryKey } from '../workspace.js';
 import { resolveIngestRootWithSource } from '../map-root.js';
 import { acquireMapLock, requestMapRerun, takeMapRerun } from '../single-flight.js';
 import { applyRequestedMapCoalesceExitCode } from './map.js';
@@ -5540,7 +5541,10 @@ export async function ingestFiles(
             let res;
             try {
               stitchSent = true;
-              res = await client.stitch({ workspaceId, provides, consumes: stitchConsumes, exports: stitchExports, symbolConsumes });
+              // Checkouts of one repository share a key; a backend that reads it
+              // never stitches them to each other (stitch-proto.ts).
+              const repoKey = repositoryKey(workspaceRoot);
+              res = await client.stitch({ workspaceId, provides, consumes: stitchConsumes, exports: stitchExports, symbolConsumes, ...(repoKey ? { repoKey } : {}) });
             } catch (err) {
               // Settle before rethrowing, so the shared catch below still sees
               // the original error and the lock is never held past the request.

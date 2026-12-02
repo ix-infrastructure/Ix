@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { repositoryKey } from "../workspace.js";
 import { execFileSync } from "node:child_process";
 
 import { ingestFiles, ingestPathSingleFlight } from "../commands/ingest.js";
@@ -495,6 +496,22 @@ describe("ingestFiles against a fake backend", () => {
     expect(provided?.entryUri).toBe("proto/graphstore.proto");
     expect(consumes.find((c) => c.name === "proto:ix.graphstore.v1.GraphWriter")?.consumerNodeId).toBe(provided?.entryNodeId);
     expect([...provides, ...consumes].some((x) => x.name.includes("grpc.health"))).toBe(false);
+  });
+
+  it("sends the repository's identity with the stitch, once it has a commit", async () => {
+    // Two checkouts of one repository declare the same services; the key lets
+    // the backend keep them from stitching to each other.
+    fixture(2);
+    await run();
+    expect(backend.stitchBodies.at(-1)!.repoKey).toBeUndefined();
+
+    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { cwd: repo, stdio: "ignore" });
+    writeFileSync(join(repo, "touch.ts"), "export const touched = 1;\n", "utf8");
+    execFileSync("git", ["add", "-A"], { cwd: repo, stdio: "ignore" });
+    await run();
+    const key = backend.stitchBodies.at(-1)!.repoKey;
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(key).toBe(repositoryKey(repo));
   });
 
   it("refuses a second stitch to a backend still running the last one (Ix#568)", async () => {
