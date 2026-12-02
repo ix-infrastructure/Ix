@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -38,8 +38,9 @@ describe.skipIf(!posix)("ix hook runtime --host codex", () => {
   it("leaves the command alone unless Codex runs with approvals off", () => {
     expect(handleCodexRuntimeEvent(pre("ls", "default"), { host: "codex", env: env(), ixCommand: IX })).toBeUndefined();
     expect(handleCodexRuntimeEvent(pre("ls", "acceptEdits"), { host: "codex", env: env(), ixCommand: IX })).toBeUndefined();
+    // No override exists: an approve-and-rewrite would bypass the user's approvals.
     const forced = { ...env(), IX_RT_CODEX_REWRITE: "always" };
-    expect(handleCodexRuntimeEvent(pre("ls", "default"), { host: "codex", env: forced, ixCommand: IX })).toBeDefined();
+    expect(handleCodexRuntimeEvent(pre("ls", "default"), { host: "codex", env: forced, ixCommand: IX })).toBeUndefined();
   });
 
   it("does not rewrite on Windows, where Codex runs PowerShell", () => {
@@ -78,6 +79,20 @@ describe.skipIf(!posix)("ix x", () => {
     expect(r.stdout).toContain("hello");
     expect(r.status).toBe(4);
   });
+
+  it("prints what the command printed so far when it is killed, and forwards the signal", async () => {
+    const main = path.join(__dirname, "..", "..", "main.ts");
+    const child = spawn(process.execPath, ["--import", "tsx", main, "x", "--session", "kill", "--", "echo partial-output; sleep 30"], {
+      env: { ...env(), PATH: process.env.PATH, SHELL: "/bin/sh" }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    await new Promise((r) => setTimeout(r, 2500));
+    child.kill("SIGTERM");
+    const status = await new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+    expect(out).toContain("partial-output");
+    expect(status).toBe(143);
+  }, 20000);
 
   it("keeps the exit status and merges stdout and stderr", async () => {
     const r = await runCaptured("echo out; echo err 1>&2; exit 3", "/bin/sh", process.env);

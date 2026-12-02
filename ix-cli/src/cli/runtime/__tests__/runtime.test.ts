@@ -53,7 +53,7 @@ describe("dedupLines", () => {
     const r = dedupLines(catN, memo, { minRunLines: 8, outputId: "abc123abc123" });
     expect(r.collapsedLines).toBe(40);
     expect(r.lines).toHaveLength(1);
-    expect(r.lines[0]).toMatch(/^\[ix: 40 unchanged lines \(source lines 1-40\) already shown .*ix show abc123abc123\]$/);
+    expect(r.lines[0]).toMatch(/^\[ix: 40 unchanged lines \(source lines 1-40\) already shown .*full output: abc123abc123\]$/);
   });
 
   it("keeps new lines and collapses only the known run around them", () => {
@@ -86,9 +86,9 @@ describe("compactSearch", () => {
     const r = compactSearch(lines)!;
     expect(r.kind).toBe("search");
     expect(r.lines.filter((l) => l.startsWith("src/server/routes.ts:"))).toHaveLength(6);
-    expect(r.lines).toContain("  [ix: +14 more matching lines in src/server/routes.ts]");
+    expect(r.lines).toContain("  [ix: +14 more matches in src/server/routes.ts at lines 21,24,27,30,33,36,39,42,45,48,51,54,57,60]");
     expect(r.lines.filter((l) => l.startsWith("src/client/api.ts:"))).toHaveLength(4);
-    expect(r.lines.at(-1)).toBe("[ix: 15 matches in 1 generated or vendored files omitted (node_modules)]");
+    expect(r.lines.at(-1)).toBe("[ix: 15 matches in 1 generated or vendored files: node_modules/express/lib/router/index.js (15)]");
   });
 
   it("ignores output that is not search output", () => {
@@ -284,7 +284,7 @@ describe("ix hook runtime --host claude", () => {
     }), { host: "claude", env: e });
     const replaced = JSON.parse(out!).hookSpecificOutput.updatedToolOutput;
     expect(replaced.mode).toBe("content");
-    expect(replaced.content).toContain("[ix: +54 more matching lines in src/routes.ts]");
+    expect(replaced.content).toContain("[ix: +54 more matches in src/routes.ts at lines 7,8,9,");
     expect(replaced.numLines).toBe(replaced.content.split("\n").length);
   });
 });
@@ -293,7 +293,7 @@ describe("output store", () => {
   it("stores by content and refuses ids it never issued", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ix-store-"));
     const e = { IX_HOME: home };
-    const id = saveOriginal("hello", e);
+    const id = saveOriginal("hello", e)!;
     expect(id).toMatch(/^[0-9a-f]{12}$/);
     expect(saveOriginal("hello", e)).toBe(id);
     expect(readOriginal(id, e)).toBe("hello");

@@ -30,7 +30,30 @@ export interface TextOutcome {
   bytesOut: number;
 }
 
-export interface Store { save(text: string): string }
+/**
+ * Where originals go. `save` stores one and returns how a marker points to it
+ * (a file path, `ix show <id>`), or undefined when it could not be stored:
+ * then nothing is replaced.
+ */
+export interface Store { save(text: string): string | undefined }
+
+const POINTER = "\u0000ix-pointer\u0000";
+
+/**
+ * Outputs larger than this pass through untouched: the hook's work is
+ * synchronous, and a deadline cannot interrupt it.
+ */
+export const MAX_TRANSFORM_BYTES = 8 * 1024 * 1024;
+
+/**
+ * A request for a stored original -- `ix show <id>` however it is run, or a
+ * read of the original's file. Its output is what the model asked for in
+ * full, and is never shortened.
+ */
+export function isShowCommand(command: string): boolean {
+  return /(?:^|[\s;&|(/'"])(?:ix|main\.[cm]?js)['"]?\s+show\s+[0-9a-f]{12}\b/.test(command)
+    || /runtime[\\/]out[\\/][0-9a-f]{12}\.txt/.test(command);
+}
 
 /** A request's identity for the ask-again escape hatch. */
 export function requestSignature(tool: string, input: unknown): string {
@@ -61,51 +84,57 @@ export function transformText(
 ): TextOutcome {
   const bytesIn = byteLength(text);
   const { lines, trailingNewline } = splitLines(text);
+  const passThrough = (): TextOutcome => {
+    remember(state, lines);
+    addStats(state, "pass", bytesIn, bytesIn);
+    return { bytesIn, bytesOut: bytesIn };
+  };
   if (lines.length === 0) return { bytesIn, bytesOut: bytesIn };
+  if (bytesIn > MAX_TRANSFORM_BYTES) return passThrough();
 
   let current = lines;
   const kinds: string[] = [];
-  let id: string | undefined;
-  const ensureId = () => (id ??= store.save(text));
 
   if (cfg.dedup && state.shingles.length > 0 && !looksLikeSearch(lines)) {
     const memo = new Set(state.shingles);
     // The id is only needed for a stub; dedup is cheap to try first without it.
-    const probe = dedupLines(current, memo, { minRunLines: cfg.minRunLines, outputId: "000000000000" });
+    const probe = dedupLines(current, memo, { minRunLines: cfg.minRunLines, outputId: POINTER });
     if (probe.collapsedLines > 0) {
-      const real = dedupLines(current, memo, { minRunLines: cfg.minRunLines, outputId: ensureId() });
-      current = real.lines;
+      current = probe.lines;
       kinds.push("dedup");
     }
   }
 
+  let compactKind: string | undefined;
   if (cfg.compact) {
     const c = compactOutput(current, { minBytes: 2000, longBytes: cfg.longBytes });
-    if (c) {
-      current = [...c.lines, `[ix: ${c.kind} output compacted, ${bytesIn} -> ${byteLength(c.lines.join("\n"))} bytes; full output: ix show ${ensureId()}]`];
-      kinds.push(c.kind);
-    }
+    if (c) { current = c.lines; compactKind = c.kind; kinds.push(c.kind); }
+  }
+  if (kinds.length === 0) return passThrough();
+
+  // Every replacement must lead back to the original. When it cannot be
+  // stored, nothing is replaced.
+  const where = holdout ? "(holdout)" : store.save(text);
+  if (where === undefined) return passThrough();
+  current = current.map((l) => l.replace(POINTER, where));
+  if (compactKind) {
+    current = [...current, `[ix: ${compactKind} output compacted, ${bytesIn} -> ${byteLength(current.join("\n"))} bytes; full output: ${where}]`];
   }
 
-  remember(state, holdout ? lines : current);
-  if (kinds.length === 0) {
-    addStats(state, "pass", bytesIn, bytesIn);
-    return { bytesIn, bytesOut: bytesIn };
-  }
   const out = joinLines(current, trailingNewline);
   const bytesOut = byteLength(out);
-  if (bytesOut >= bytesIn) {
-    addStats(state, "pass", bytesIn, bytesIn);
-    return { bytesIn, bytesOut: bytesIn };
-  }
+  if (bytesOut >= bytesIn) return passThrough();
   const kind = kinds.join("+");
   if (holdout) {
     // Measured, not applied: the model gets the original.
+    remember(state, lines);
     addStats(state, `holdout:${kind}`, bytesIn, bytesOut);
     return { kind, bytesIn, bytesOut };
   }
+  remember(state, current);
   addStats(state, kind, bytesIn, bytesOut);
-  if (kinds.includes("dedup")) state.lastStub = { sig, n: state.n };
+  // Asking for the same thing again right after gets the full text.
+  state.lastStub = { sig, n: state.n };
   return { text: out, kind, bytesIn, bytesOut };
 }
 
@@ -120,19 +149,24 @@ export function transformRead(
   const bytesIn = byteLength(content);
   const sha = createHash("sha256").update(content).digest("hex").slice(0, 16);
   const prior = state.reads[key];
-  state.reads[key] = { sha, n: state.n };
   if (cfg.rereads && prior && prior.sha === sha && bytesIn > 400) {
     if (holdout) {
       addStats(state, "holdout:reread", bytesIn, 160);
       return { kind: "reread", bytesIn, bytesOut: 160 };
     }
-    const id = store.save(content);
-    const text = `[ix: unchanged since you read it at step ${prior.n} of this session (same file, same range, same content); full text: ix show ${id}, or read it again]`;
+    const where = store.save(content);
+    if (where === undefined) {
+      addStats(state, "pass", bytesIn, bytesIn);
+      return { bytesIn, bytesOut: bytesIn };
+    }
+    // The stub cites the read that sent the text; that read stays the reference.
+    const text = `[ix: unchanged since you read it at step ${prior.n} of this session (same file, same range, same content); full text: ${where}, or read it again]`;
     const bytesOut = byteLength(text);
     addStats(state, "reread", bytesIn, bytesOut);
     state.lastStub = { sig, n: state.n };
     return { text, kind: "reread", bytesIn, bytesOut };
   }
+  state.reads[key] = { sha, n: state.n };
   remember(state, splitLines(content).lines);
   addStats(state, "pass", bytesIn, bytesIn);
   return { bytesIn, bytesOut: bytesIn };

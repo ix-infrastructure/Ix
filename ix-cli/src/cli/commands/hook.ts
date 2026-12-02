@@ -100,8 +100,11 @@ hookSpecificOutput.updatedToolOutput:
     errors and tail; off by default, since such output is often a file the
     agent asked for in full).
 
-Each replaced result names \`ix show <id>\`, which prints the original; asking
-for the same thing again right after a stub gets it in full. A result is
+Each replaced result names the original's file (<IX_HOME>/runtime/out) and
+\`ix show <id>\`, which print it whole; asking for the same thing again right
+after a shortened answer gets it in full. Known lines collapse only where
+they match what was sent in the same order, and a stub says when the lines
+after it are new, changed or no longer next to it. A result is
 never made longer. On PreCompact, PostCompact and a compacted or cleared
 SessionStart it forgets what the model was sent.
 
@@ -125,9 +128,8 @@ it rewrites the command to run through \`ix x\` (same shell, cwd, environment
 and exit status; output after the runtime). Codex applies a rewrite only with
 permissionDecision "allow", which also approves the call, so the command is
 rewritten only when Codex runs with approvals off (permission_mode
-bypassPermissions, as in codex exec); otherwise it runs as it was.
-IX_RT_CODEX_REWRITE=always rewrites regardless. A command already running
-through ix x is never wrapped again. Not on Windows, where Codex runs
+bypassPermissions, as in codex exec); otherwise it runs as it was. A
+command already running through ix x, or an ix show, is never wrapped. Not on Windows, where Codex runs
 PowerShell.
 
 $CODEX_HOME/config.toml:

@@ -5,11 +5,11 @@ import { claudeCodeAdapter } from "../hook/hosts/claude.js";
 import { runHookMain, withDeadline } from "../hook/io.js";
 import { armFor, runtimeConfig } from "./config.js";
 import type { RuntimeConfig } from "./config.js";
-import { asksAgain, rememberText, requestSignature, transformRead, transformText } from "./engine.js";
+import { asksAgain, isShowCommand, rememberText, requestSignature, transformRead, transformText } from "./engine.js";
 import type { Store, TextOutcome } from "./engine.js";
 import { forgetContext, loadRuntimeState, runtimeStatePath, saveRuntimeState } from "./state.js";
 import type { RuntimeState } from "./state.js";
-import { saveOriginal } from "./store.js";
+import { originalPointer, saveOriginal } from "./store.js";
 
 /**
  * `ix hook runtime --host claude`: the token runtime's front door for Claude
@@ -50,6 +50,12 @@ export function answerClaudeTool(
   const sig = requestSignature(tool, input);
 
   if (tool === "Bash") {
+    const command = record(input)?.command;
+    if (typeof command === "string" && isShowCommand(command)) {
+      // The original the model asked for: never shortened again.
+      for (const field of ["stdout", "stderr"] as const) if (typeof tr[field] === "string") rememberText(state, tr[field] as string);
+      return { outcomes: [] };
+    }
     const outcomes: TextOutcome[] = [];
     const next: Record<string, unknown> = { ...tr };
     let changed = false;
@@ -65,6 +71,11 @@ export function answerClaudeTool(
 
   if (tool === "Read") {
     const file = record(tr.file);
+    if (typeof file?.filePath === "string" && isShowCommand(file.filePath)) {
+      // A stored original the model asked for: never shortened again.
+      if (typeof file.content === "string") rememberText(state, file.content);
+      return { outcomes: [] };
+    }
     if (tr.type !== "text" || !file || typeof file.content !== "string") return { outcomes: [] };
     const key = `${String(file.filePath)}|${String(file.startLine)}|${String(file.numLines)}`;
     const o = transformRead(key, file.content, state, cfg, store, sig, holdout);
@@ -90,7 +101,10 @@ export function handleClaudeRuntimeEvent(raw: string, opts: RuntimeHookOptions):
   const event = claudeCodeAdapter.readEvent(raw);
   if (!event) return undefined;
   const p = event.payload as Record<string, unknown>;
-  const file = runtimeStatePath(opts.host, event.sessionId, env);
+  // A subagent's reads are not in the main agent's context, nor the reverse:
+  // each keeps its own memo.
+  const agent = p.agent_id == null ? "" : `/${String(p.agent_id)}`;
+  const file = runtimeStatePath(opts.host, event.sessionId === undefined ? undefined : `${event.sessionId}${agent}`, env);
   const name = event.event;
 
   if (name === "PreCompact" || name === "PostCompact" || (name === "SessionStart" && RESET_SOURCES.has(String(p.source)))) {
@@ -103,7 +117,7 @@ export function handleClaudeRuntimeEvent(raw: string, opts: RuntimeHookOptions):
   const started = Date.now();
   const state = loadRuntimeState(file);
   state.n++;
-  const store: Store = opts.store ?? { save: (text: string) => saveOriginal(text, env) };
+  const store: Store = opts.store ?? { save: (text: string) => { const id = saveOriginal(text, env); return id === undefined ? undefined : originalPointer(id, env); } };
   const holdout = armFor(event.sessionId, cfg.holdout) === "holdout";
   const sig = requestSignature(event.toolName, p.tool_input);
 
@@ -149,8 +163,7 @@ const EXEC_MARK = " x --session ";
  * running with approvals off (`permission_mode: bypassPermissions`, as in
  * `codex exec` and sandboxed automation): there the allow changes nothing. In
  * any other mode the command runs as it was, and the user's approvals stay
- * exactly as they were. IX_RT_CODEX_REWRITE=always rewrites regardless. Not on
- * Windows, where Codex runs PowerShell.
+ * exactly as they were. Not on Windows, where Codex runs PowerShell.
  */
 export function handleCodexRuntimeEvent(
   raw: string, opts: RuntimeHookOptions & { ixCommand?: string[]; platform?: NodeJS.Platform },
@@ -172,7 +185,8 @@ export function handleCodexRuntimeEvent(
   if (name !== "PreToolUse" || p.tool_name !== "Bash") return undefined;
   const command = record(p.tool_input)?.command;
   if (typeof command !== "string" || command.trim() === "" || command.includes(EXEC_MARK)) return undefined;
-  if (p.permission_mode !== "bypassPermissions" && env.IX_RT_CODEX_REWRITE !== "always") return undefined;
+  if (p.permission_mode !== "bypassPermissions") return undefined;
+  if (isShowCommand(command)) return undefined;
   // `ix x` runs a POSIX shell's `-c`; Codex on Windows runs PowerShell.
   if ((opts.platform ?? process.platform) === "win32") return undefined;
 

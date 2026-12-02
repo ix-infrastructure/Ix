@@ -1,11 +1,12 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { spawn } from "node:child_process";
+import { constants as osConstants } from "node:os";
 import { runtimeConfig, armFor } from "./config.js";
-import { requestSignature, transformText } from "./engine.js";
+import { asksAgain, isShowCommand, rememberText, requestSignature, transformText } from "./engine.js";
 import type { Store } from "./engine.js";
 import { loadRuntimeState, runtimeStatePath, saveRuntimeState } from "./state.js";
-import { saveOriginal } from "./store.js";
+import { originalPointer, saveOriginal } from "./store.js";
 import { appendHookLog } from "../hook/entry.js";
 
 /**
@@ -56,20 +57,39 @@ export function execShell(env: NodeJS.ProcessEnv = process.env): string {
 
 export interface Captured { output: string; status: number }
 
-export function runCaptured(command: string, shell: string, env: NodeJS.ProcessEnv): Promise<Captured> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let dropped = 0;
-    // Running a caller-supplied command is what `ix x` is for: like `sh -c`,
-    // its argument is the command, run as the same user who ran `ix x`. The
-    // Codex hook writes that command from the agent's own tool call.
-    const child = spawn(shell, ["-c", command], { stdio: ["inherit", "pipe", "pipe"], env });
-    const take = (c: Buffer) => {
-      if (size + c.length <= MAX_CAPTURE) { chunks.push(c); size += c.length; } else dropped += c.length;
-    };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
+/** The exit status a shell reports for a process killed by `signal`. */
+export function signalStatus(signal: NodeJS.Signals): number {
+  return 128 + (osConstants.signals[signal] ?? 1);
+}
+
+export interface RunHandle {
+  done: Promise<Captured>;
+  /** Forward a signal to the command. */
+  kill(signal: NodeJS.Signals): void;
+  /** What the command has printed so far. */
+  partial(): string;
+}
+
+export function startCaptured(command: string, shell: string, env: NodeJS.ProcessEnv): RunHandle {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let dropped = 0;
+  // Running a caller-supplied command is what `ix x` is for: like `sh -c`,
+  // its argument is the command, run as the same user who ran `ix x`. The
+  // Codex hook writes that command from the agent's own tool call.
+  const child = spawn(shell, ["-c", command], { stdio: ["inherit", "pipe", "pipe"], env });
+  const take = (c: Buffer) => {
+    // Past the limit, nothing more is kept: no gap in the middle of the output.
+    if (dropped === 0 && size + c.length <= MAX_CAPTURE) { chunks.push(c); size += c.length; } else dropped += c.length;
+  };
+  const text = () => {
+    let output = Buffer.concat(chunks).toString("utf-8");
+    if (dropped > 0) output += `\n[ix: the last ${dropped} bytes of output were not captured]\n`;
+    return output;
+  };
+  child.stdout.on("data", take);
+  child.stderr.on("data", take);
+  const done = new Promise<Captured>((resolve) => {
     let finished = false;
     const finish = (status: number) => {
       if (finished) return;
@@ -77,19 +97,23 @@ export function runCaptured(command: string, shell: string, env: NodeJS.ProcessE
       setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
-        let output = Buffer.concat(chunks).toString("utf-8");
-        if (dropped > 0) output += `\n[ix: ${dropped} more bytes of output not captured]\n`;
-        resolve({ output, status });
+        resolve({ output: text(), status });
       }, DRAIN_MS);
     };
     child.on("error", (err) => { take(Buffer.from(`${shell}: ${err.message}\n`)); finish(127); });
-    child.on("exit", (code, signal) => {
-      const sigNo = signal ? (({ SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1) : 0;
-      finish(code ?? 128 + sigNo);
-    });
+    child.on("exit", (code, signal) => finish(code ?? (signal ? signalStatus(signal) : 1)));
     // The shell exiting is the end; trailing pipe data within DRAIN_MS is kept.
     child.stdout.on("close", () => { if (child.exitCode !== null) finish(child.exitCode); });
   });
+  return {
+    done,
+    kill: (signal) => { try { child.kill(signal); } catch { /* already gone */ } },
+    partial: text,
+  };
+}
+
+export function runCaptured(command: string, shell: string, env: NodeJS.ProcessEnv): Promise<Captured> {
+  return startCaptured(command, shell, env).done;
 }
 
 /** What to print for `output`: the runtime's answer, or the output itself. Never throws. */
@@ -101,11 +125,19 @@ export function processExecOutput(output: string, opts: ExecOptions, store?: Sto
     const file = runtimeStatePath("codex", opts.session, env);
     const state = loadRuntimeState(file);
     state.n++;
+    const sig = requestSignature("Bash", opts.command);
+    if (isShowCommand(opts.command) || asksAgain(state, sig)) {
+      // The original the model asked for, or the same command again right
+      // after a shortened answer: it gets the output whole.
+      state.lastStub = undefined;
+      rememberText(state, output);
+      if (opts.session) saveRuntimeState(file, state);
+      return output;
+    }
     const holdout = armFor(opts.session, cfg.holdout) === "holdout";
     // Without a session there is nothing to dedup against: compaction only.
     const effective = opts.session ? cfg : { ...cfg, dedup: false, rereads: false };
-    const o = transformText(output, state, effective, store ?? { save: (t: string) => saveOriginal(t, env) },
-      requestSignature("Bash", opts.command), holdout);
+    const o = transformText(output, state, effective, store ?? { save: (t: string) => { const id = saveOriginal(t, env); return id === undefined ? undefined : originalPointer(id, env); } }, sig, holdout);
     if (opts.session) saveRuntimeState(file, state);
     appendHookLog(env.IX_HOOK_LOG, {
       ts: new Date().toISOString(), hook: "runtime", host: "codex", tool: "Bash", arm: holdout ? "holdout" : "runtime",
@@ -119,7 +151,16 @@ export function processExecOutput(output: string, opts: ExecOptions, store?: Sto
 
 export async function runExecProcess(opts: ExecOptions): Promise<void> {
   const env = opts.env ?? process.env;
-  const { output, status } = await runCaptured(opts.command, opts.shell ?? execShell(env), env);
+  const run = startCaptured(opts.command, opts.shell ?? execShell(env), env);
+  // Killed or interrupted (a timeout, a user): pass the signal on, and print
+  // what the command printed so far, as it was, so nothing is lost.
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    process.once(signal, () => {
+      run.kill(signal);
+      process.stdout.write(run.partial(), () => process.exit(signalStatus(signal)));
+    });
+  }
+  const { output, status } = await run.done;
   const text = processExecOutput(output, opts);
   process.stdout.write(text, () => process.exit(status));
 }

@@ -22,21 +22,39 @@ export function outputId(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
 }
 
-/** Store `text` and return its id. Best-effort: a failed write still returns the id. */
-export function saveOriginal(text: string, env: NodeJS.ProcessEnv = process.env): string {
+/**
+ * Store `text` and return its id, or undefined when it could not be stored --
+ * then nothing may be replaced, since the stub's pointer would lead nowhere.
+ * Storing the same text again refreshes its age, so a fresh id is never
+ * pruned minutes after it was handed out.
+ */
+export function saveOriginal(text: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const id = outputId(text);
   const dir = outputStoreDir(env);
   const file = path.join(dir, `${id}.txt`);
   try {
-    if (!fs.existsSync(file)) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, text, { mode: 0o600 });
-      fs.renameSync(tmp, file);
-      if (Math.random() < 0.02) pruneOutputs(dir);
+    if (fs.existsSync(file)) {
+      const now = new Date();
+      fs.utimesSync(file, now, now);
+      return id;
     }
-  } catch { /* the stub still names the id; ix show reports it as gone */ }
-  return id;
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, text, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    if (Math.random() < 0.02) pruneOutputs(dir);
+    return id;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * How a marker points to a stored original: its file, which any tool can
+ * read, and `ix show`, which needs this version of Ix on PATH.
+ */
+export function originalPointer(id: string, env: NodeJS.ProcessEnv = process.env): string {
+  return `${path.join(outputStoreDir(env), `${id}.txt`)} (or: ix show ${id})`;
 }
 
 /** The stored original for `id`, or undefined when it is unknown or expired. */
