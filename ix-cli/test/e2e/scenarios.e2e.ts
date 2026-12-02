@@ -625,9 +625,18 @@ describe("impact on a .proto: the same service in other repositories", () => {
       }
       return dir;
     };
-    const server = checkout(mk("ledger-server", { "proto/ledger.proto": svc, "server.go": "package main\n\nfunc main() {}\n" }));
+    // Enough files in more than one directory for the map to form regions.
+    const server = checkout(mk("ledger-server", {
+      "proto/ledger.proto": svc,
+      "cmd/server/main.go": "package main\n\nimport \"example.com/ledger/internal/ledger\"\n\nfunc main() { ledger.Serve() }\n",
+      "internal/ledger/serve.go": "package ledger\n\nfunc Serve() int { return expire(1) }\n",
+      "internal/ledger/expire.go": "package ledger\n\nfunc expire(n int) int { return n - 1 }\n",
+    }));
     const clientCo = checkout(mk("ledger-client", {
-      "shared/proto/ledger.proto": svc, "src/LedgerClient.ts": "export const a = 1;\n", "src/BudgetStore.ts": "export const b = 1;\n",
+      "shared/proto/ledger.proto": svc,
+      "src/LedgerClient.ts": "export function expire(id: string): string { return id; }\n",
+      "src/BudgetStore.ts": "import { expire } from \"./LedgerClient\";\nexport function settle(id: string): string { return expire(id); }\n",
+      "src/app/main.ts": "import { settle } from \"../BudgetStore\";\nexport function run(): string { return settle(\"a\"); }\n",
     }));
     // One machine, one IX_HOME: both workspaces registered side by side.
     const client: Checkout = { dir: clientCo.dir, ixHome: server.ixHome };

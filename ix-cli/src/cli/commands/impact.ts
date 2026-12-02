@@ -13,7 +13,6 @@ import { inferRiskSemantics, humanizeLabel, type ImpactFacts, type RiskSemantics
 import { impactCochange } from "../cochange.js";
 import { loadConfig } from "../config-store.js";
 import { protoPeers, type RepoPeer } from "../xrepo-impact.js";
-import { loadIngestionModules } from "./ingestion-loader.js";
 import { captureJson, lineSpan, printJson, relativePath, rowLocation, sliceEdgeResults, stripNulls, type Slice } from "../format.js";
 import { currentCaller, type Relation } from "../next-step.js";
 import { llmLine, llmShortId } from "../llm.js";
@@ -633,6 +632,8 @@ async function containerImpact(
 /** {@link protoPeers} with this CLI's client, config and ingest ids. Never throws. */
 async function repoPeers(client: IxClient, members: any[], limit: number): Promise<RepoPeer[]> {
   try {
+    // Loaded here, for a .proto only: every other impact stays on the fast path.
+    const { loadIngestionModules } = await import("./ingestion-loader.js");
     const [, patchBuilder] = await loadIngestionModules();
     return await protoPeers(members, {
       expand: (id, opts) => client.expand(id, opts),
