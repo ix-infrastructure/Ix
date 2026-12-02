@@ -559,6 +559,16 @@ Guarded, debounced automatic map for any agent host (Claude Code, Cursor, Gemini
 | `--host` | `claude\|cursor\|gemini\|codex` | `claude` | Whose hook payload is on stdin, for its field names |
 | `--root` | `<dir>` | — | Project directory to map from, over the payload's |
 
+#### `ix hook runtime`
+
+The token runtime for Claude Code: after Bash, Read and Grep it hands the model a shorter, equally sufficient result in place of the tool's own (`hookSpecificOutput.updatedToolOutput`), and never adds text to a result it did not shrink. Lines already shown earlier in the session collapse to one stub line, whichever tool printed them; an exact re-read of an unchanged file range becomes a one-line stub; search output is grouped by file with counts, and matches in generated or vendored files are folded; test and build logs keep every failure with its stack, the head and the summary (`IX_RT_LONG=1` also cuts other very long output to its head, errors and tail; off by default, since such output is often a file the agent asked for in full). Each replaced result names the original's file under `<IX_HOME>/runtime/out` and `ix show <id>`, either of which prints it whole (both always pass through untouched); asking for the same thing again right after a shortened answer gets it in full. A run of lines is collapsed only when it is one contiguous slice of one earlier output the model was shown, and its stub names that output by its command or file, which run of it when it ran more than once, and the line range (`identical to lines 1-40 of the 120-line output of \`cat src/a.ts\``), so a deletion or a truncation shows as a gap between ranges. Search results and output that reports a failure are never deduplicated, test and compiler output is never treated as search, and output the host cut before the model saw it (Claude Code's persisted output, the middle of a very long Codex output) is never counted as seen. On `PreCompact`, `PostCompact` and a compacted or cleared `SessionStart` it forgets what the model was sent. Switches: `IX_RT=0` turns it off; `IX_RT_DEDUP=0`, `IX_RT_REREADS=0` and `IX_RT_COMPACT=0` turn off one intervention; `IX_RT_HOLDOUT=<0..1>` (default `0.1`) is the share of sessions left untouched for measurement, their savings computed but not applied; `IX_RT_MIN_RUN` (default 8) is the shortest run of known lines worth a stub. State per session in `IX_HOOK_STATE_DIR` (default `<IX_HOME>/hook-state`); originals in `<IX_HOME>/runtime/out` for 7 days. `IX_HOOK_LOG=<file>` appends one JSON line per call (arm, kinds, bytes in and out). Prints nothing or one JSON object; always exits 0. `ix hook runtime --help` shows the `.claude/settings.json` lines.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--host` | `<name>` | `claude` | Whose hook payload is on stdin: claude or codex |
+
+With `--host codex` it serves Codex, which cannot replace a tool's output from a hook: on `PreToolUse` for Bash it rewrites the command to run through `ix x` (same shell, cwd, environment and exit status; output after the runtime). Codex applies a rewrite only with `permissionDecision: "allow"`, which also approves the call, so a command is rewritten only when Codex runs with approvals off (`permission_mode` `bypassPermissions`, as in `codex exec`); in any other mode it runs as it was. There is no override: a rewrite that approved commands in a mode that asks would bypass the user's approvals. A command already running through `ix x` is never wrapped again, and one that runs until stopped or waits for input (a dev server, `tail -f`, `logs -f`, a watcher, `docker compose up`, a REPL) is never wrapped at all. Not on Windows, where Codex runs PowerShell.
+
 ### `ix impact <target>`
 
 System risk analysis — what behavior is at risk if this changes.
@@ -874,6 +884,20 @@ Subcommands: `reset`.
 Reset lifetime savings totals.
 
 No flags.
+
+### `ix show <id>`
+
+Print a tool output exactly as it was, before the token runtime (`ix hook runtime`) shortened it. Every replaced result ends with `ix show <id>`; originals are kept in `<IX_HOME>/runtime/out` for 7 days. Needs no backend; an unknown or expired id exits 1.
+
+No flags.
+
+### `ix x <command...>`
+
+Run a shell command through the token runtime: `$SHELL -c <command>` with the same cwd, environment and stdin, exiting with its status, printing stdout and stderr merged as they arrived after the runtime (stubs for text already shown in the session, compacted search and test output, each change naming `ix show <id>`). Without `--session` it only compacts; `IX_RT=0` prints the output unchanged. A command still running after `IX_RT_STREAM_AFTER_MS` (default 30000; `0` never streams) is streamed from then on as it prints, untouched, so a server or a prompt is seen while it runs. Written by `ix hook runtime --host codex`; not usually typed.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--session` | `<id>` | — | Agent session whose memo the output is deduplicated against |
 
 ### `ix search <term>`
 

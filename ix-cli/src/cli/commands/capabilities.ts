@@ -23,7 +23,7 @@ from IX_FORMAT or config, so scripts should pass --format json.
 
   ix capabilities --format json
   {"schema":"${CAPABILITIES_SCHEMA}","version":"<semver>",
-   "pro":{"available":false,"state":"absent"},"hooks":["claude-post-edit"]}
+   "pro":{"available":false,"state":"absent"},"hooks":["claude-post-edit","auto-map","runtime"]}
 
 pro.state is absent, installed, or broken (installed but its entry point does
 not resolve or its file is missing). installed is read from module resolution

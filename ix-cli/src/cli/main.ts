@@ -89,6 +89,14 @@ if (args[0] === "__map-refresh" && args[1] !== undefined) {
   const { runBackgroundMapRefresh } = await import("./map-freshness.js");
   try { await runBackgroundMapRefresh(args[1]); } catch { /* recorded where it could be */ }
   process.exit(0);
+} else if (args[0] === "x" && args.includes("--") && !(args[1] === "-h" || args[1] === "--help")) {
+  // `ix x -- <command>` is the command a Codex hook rewrote to run through the
+  // token runtime (`runtime/exec.ts`): it runs on every shell call of such a
+  // session, so it skips the command tree like the hooks do.
+  const { parseExecArgs, runExecProcess } = await import("./runtime/exec.js");
+  const opts = parseExecArgs(args.slice(1));
+  if (opts) await runExecProcess(opts);
+  else await import("./run-cli.js");
 } else if (args[0] === "hook" && args[1] !== undefined && !args.some((a) => a === "-h" || a === "--help")) {
   const { hookSubcommand } = await import("./hook/subcommands.js");
   const run = hookSubcommand(args[1]);

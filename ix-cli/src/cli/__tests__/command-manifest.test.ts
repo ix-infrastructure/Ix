@@ -59,7 +59,7 @@ describe("the command manifest", () => {
 
   it("marks a command with no help line as unlisted on purpose", () => {
     const unlisted = OSS_COMMANDS.filter((entry) => entry.help === undefined).map((entry) => entry.names[0]);
-    expect(unlisted).toEqual(["query", "init", "help", "hook"]);
+    expect(unlisted).toEqual(["query", "init", "help", "hook", "x"]);
   });
 });
 
@@ -115,6 +115,7 @@ System:
   view                  Open visualizer
   reset                 Reset map
   savings               Show token savings
+  show <id>             Original of a shortened tool output
   upgrade               Update ix
 `;
 
