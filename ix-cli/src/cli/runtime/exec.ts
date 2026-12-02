@@ -72,6 +72,11 @@ export interface RunHandle {
   partial(): string;
   /** Whether the command has already exited. */
   exited(): boolean;
+  /**
+   * Stop capturing: what was captured so far is returned, and every later
+   * chunk goes to `sink` as it arrives instead.
+   */
+  follow(sink: (chunk: Buffer) => void): string;
 }
 
 export function startCaptured(command: string, shell: string, env: NodeJS.ProcessEnv): RunHandle {
@@ -82,7 +87,9 @@ export function startCaptured(command: string, shell: string, env: NodeJS.Proces
   // its argument is the command, run as the same user who ran `ix x`. The
   // Codex hook writes that command from the agent's own tool call.
   const child = spawn(shell, ["-c", command], { stdio: ["inherit", "pipe", "pipe"], env });
+  let sink: ((chunk: Buffer) => void) | undefined;
   const take = (c: Buffer) => {
+    if (sink) { sink(c); return; }
     // Past the limit, nothing more is kept: no gap in the middle of the output.
     if (dropped === 0 && size + c.length <= MAX_CAPTURE) { chunks.push(c); size += c.length; } else dropped += c.length;
   };
@@ -114,6 +121,7 @@ export function startCaptured(command: string, shell: string, env: NodeJS.Proces
     kill: (signal) => { try { child.kill(signal); } catch { /* already gone */ } },
     partial: text,
     exited: () => child.exitCode !== null || child.signalCode !== null,
+    follow: (to) => { const head = text(); sink = to; return head; },
   };
 }
 
@@ -155,16 +163,37 @@ export function processExecOutput(output: string, opts: ExecOptions, store?: Sto
   }
 }
 
+/**
+ * How long `ix x` holds a command's output to answer it as a whole. A command
+ * still running then -- a dev server, a watcher, a prompt waiting for input --
+ * is streamed from there on, as it was printed, so whoever runs it sees it.
+ * `IX_RT_STREAM_AFTER_MS`; 0 never streams.
+ */
+export function streamAfterMs(env: NodeJS.ProcessEnv): number {
+  const v = env.IX_RT_STREAM_AFTER_MS;
+  const n = Number(v);
+  return v !== undefined && v.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : 30_000;
+}
+
 export async function runExecProcess(opts: ExecOptions): Promise<void> {
   const env = opts.env ?? process.env;
   const run = startCaptured(opts.command, opts.shell ?? execShell(env), env);
   let exited = false;
   let printed = false;
+  let streaming = false;
   const print = (text: string, status: number) => {
     if (printed) return;
     printed = true;
-    process.stdout.write(text, () => process.exit(status));
+    // Streamed output is already out: only the status is left to give.
+    if (streaming) process.stdout.write("", () => process.exit(status));
+    else process.stdout.write(text, () => process.exit(status));
   };
+  const after = streamAfterMs(env);
+  const streamTimer = after > 0 ? setTimeout(() => {
+    if (printed || exited || run.exited()) return;
+    streaming = true;
+    process.stdout.write(run.follow((chunk) => { process.stdout.write(chunk); }));
+  }, after) : undefined;
   // Killed or interrupted (a timeout, a user): pass the signal on, give the
   // command a moment to finish what it prints on the way out, then print what
   // it printed, as it was. A signal after the command has exited changes
@@ -177,6 +206,7 @@ export async function runExecProcess(opts: ExecOptions): Promise<void> {
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => {
       if (printed) process.exit(signalStatus(signal));
+      if (streaming) { run.kill(signal); return; }
       if (signalled || exited || run.exited()) return;
       signalled = true;
       run.kill(signal);
@@ -186,6 +216,7 @@ export async function runExecProcess(opts: ExecOptions): Promise<void> {
   }
   const { output, status } = await run.done;
   exited = true;
+  if (streamTimer) clearTimeout(streamTimer);
   if (printed) return;
-  print(processExecOutput(output, opts), status);
+  print(streaming ? "" : processExecOutput(output, opts), status);
 }

@@ -196,6 +196,31 @@ export function shellQuote(s: string): string {
 const EXEC_MARK = " x --session ";
 
 /**
+ * Commands that run until stopped or wait for a person: servers, watchers,
+ * followers, REPLs and prompts. `ix x` answers a command once it ends, so
+ * these are never wrapped -- their output matters while they run. (A command
+ * missed here is still streamed after IX_RT_STREAM_AFTER_MS.)
+ */
+const LONG_RUNNING = new RegExp([
+  String.raw`\b(?:tail|journalctl)\b[^|;&]*\s(?:-[a-zA-Z]*[fF][a-zA-Z]*\b|--follow\b)`,
+  String.raw`\blogs\b[^|;&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*\b|--follow\b)`,
+  String.raw`\b(?:watch|nodemon|entr|tsc\s+-w|tsc\s+--watch)\b`,
+  String.raw`(?:^|\s)--watch\b`,
+  String.raw`\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch|preview)\b`,
+  String.raw`\b(?:vite|next\s+dev|nuxt\s+dev|webpack\s+serve|ng\s+serve|rails\s+s(?:erver)?|flask\s+run|uvicorn|gunicorn|http-server|serve)\b`,
+  String.raw`\bpython3?\s+-m\s+http\.server\b|\bmanage\.py\s+runserver\b`,
+  String.raw`\b(?:docker|podman)(?:\s+compose|-compose)?\s+(?:up|run|attach|exec\s+-it)\b(?![^|;&]*\s-d\b)`,
+  String.raw`\bkubectl\s+(?:port-forward|attach|exec\s+-it|proxy)\b|\bkubectl\s+get\b[^|;&]*\s(?:-w|--watch)\b`,
+  String.raw`\b(?:ssh|telnet|nc|psql|mysql|redis-cli|mongosh|sqlite3|node|python3?|irb|sbt|ghci)\s*$`,
+  String.raw`\bsleep\s+(?:infinity|\d{3,})\b|\bwhile\s+(?:true|:)\b`,
+].join("|"));
+
+/** Whether `command` runs until stopped or waits for input. */
+export function isLongRunning(command: string): boolean {
+  return LONG_RUNNING.test(command);
+}
+
+/**
  * Codex: it cannot replace a tool's output from a hook, but PreToolUse can
  * rewrite the command, so the command is rewritten to run through `ix x`,
  * which prints the runtime's answer and keeps the command's exit status.
@@ -229,6 +254,7 @@ export function handleCodexRuntimeEvent(
   if (typeof command !== "string" || command.trim() === "" || command.includes(EXEC_MARK)) return undefined;
   if (p.permission_mode !== "bypassPermissions") return undefined;
   if (isShowCommand(command)) return undefined;
+  if (isLongRunning(command)) return undefined;
   // `ix x` runs a POSIX shell's `-c`; Codex on Windows runs PowerShell.
   if ((opts.platform ?? process.platform) === "win32") return undefined;
 

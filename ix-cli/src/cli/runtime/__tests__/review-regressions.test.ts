@@ -518,3 +518,32 @@ describe.skipIf(process.platform === "win32")("round 4: a signal ends a write no
     expect(status).toBe(143);
   }, 20000);
 });
+
+// --- review of ix-codex-plugin#49: commands that keep running ----------------
+
+describe.skipIf(process.platform === "win32")("plugin review: a command that keeps running is seen while it runs", () => {
+  it("streams the output of a command still running after IX_RT_STREAM_AFTER_MS, and keeps its status", async () => {
+    const main = path.join(__dirname, "..", "..", "main.ts");
+    const started = Date.now();
+    const child = spawn(process.execPath, ["--import", "tsx", main, "x", "--session", "stream", "--", "echo 'listening on :3000'; sleep 6; echo bye; exit 3"], {
+      env: { ...env(), PATH: process.env.PATH, SHELL: "/bin/sh", IX_RT_STREAM_AFTER_MS: "1500" }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let firstAt = 0;
+    child.stdout.on("data", (c) => { if (!firstAt) firstAt = Date.now(); out += c; });
+    const status = await new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+    expect(out).toBe("listening on :3000\nbye\n");
+    expect(firstAt - started).toBeLessThan(6000);
+    expect(status).toBe(3);
+  }, 30000);
+
+  it("never wraps a server, a follower, a watcher or a REPL", async () => {
+    const { isLongRunning } = await import("../hook.js");
+    for (const c of ["npm run dev", "tail -f app.log", "kubectl logs -f pod", "docker compose up", "vitest --watch", "psql", "journalctl -fu x"]) {
+      expect(isLongRunning(c), c).toBe(true);
+    }
+    for (const c of ["npm test", "go test ./...", "docker compose up -d", "tail -n 50 app.log", "rg -w foo", "git log -p -5"]) {
+      expect(isLongRunning(c), c).toBe(false);
+    }
+  });
+});
