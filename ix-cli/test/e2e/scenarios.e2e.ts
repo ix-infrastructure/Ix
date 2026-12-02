@@ -553,8 +553,12 @@ describe("impact: what a file changes with", () => {
     const out = JSON.parse(ix(env, co, ["impact", "web/src/format.ts", "--format", "json"]).stdout) as {
       changesWith?: Array<{ path: string; commits: number }>;
     };
-<<<<<<< HEAD
-    expect(out.changesWith).toEqual(expect.arrayContaining([{ path: "web/src/math.ts", commits: 2 }]));
+    // The fixture's own first commit holds both files too: at least the two paired commits.
+    const math = out.changesWith?.find((p) => p.path === "web/src/math.ts");
+    expect(math?.commits).toBeGreaterThanOrEqual(2);
+  });
+});
+
 // W8.1: a gRPC service shared by two repositories -- the server's, and a
 // client that vendors its .proto -- is one service. Each repository is mapped
 // on its own (a solo ingest, so the stitcher runs); the second map's stitch
@@ -642,10 +646,5 @@ describe("impact on a .proto: the same service in other repositories", () => {
     expect(peer?.root).toBe(client.dir);
     // The fixture's first commit holds both files too: at least the two paired commits.
     expect(peer?.changesWith?.find((c) => c.path === "src/LedgerClient.ts")?.commits).toBeGreaterThanOrEqual(2);
-=======
-    // The fixture's own first commit holds both files too: at least the two paired commits.
-    const math = out.changesWith?.find((p) => p.path === "web/src/math.ts");
-    expect(math?.commits).toBeGreaterThanOrEqual(2);
->>>>>>> origin/feat/cochange
   });
 });
