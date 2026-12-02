@@ -453,6 +453,60 @@ paths:
                   nodes: { type: array, items: { $ref: "#/components/schemas/GraphNode" } }
                   edges: { type: array, items: { $ref: "#/components/schemas/GraphEdge" } }
 
+  /v1/expand/batch:
+    post:
+      tags: [entities]
+      summary: Many one-node expands in one request
+      description: >
+        Each item is answered as a single /v1/expand would be, except that the
+        answers leave out induced edges (only the edges walked from the item's
+        seed come back) and nodes are never projected. At most 256 requests per
+        call; the items of one call share an edge budget of 20,000, so check
+        each result's truncated flag. Results come back in request order.
+        Ix-memory 1.0.33 and later (`batch_reads` in /v1/capabilities).
+      operationId: expandBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requests]
+              properties:
+                requests:
+                  type: array
+                  maxItems: 256
+                  items:
+                    type: object
+                    required: [nodeId]
+                    properties:
+                      nodeId: { type: string }
+                      direction: { type: string, default: both }
+                      predicates: { type: array, items: { type: string } }
+                      hops: { type: integer, default: 1 }
+                      limit: { type: integer }
+                branchId: { type: string }
+      responses:
+        "200":
+          description: One result per request, in request order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rev: { type: integer }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        nodeId: { type: string }
+                        nodes: { type: array, items: { $ref: "#/components/schemas/GraphNode" } }
+                        edges: { type: array, items: { $ref: "#/components/schemas/GraphEdge" } }
+                        truncated: { type: boolean }
+                        effectiveHops: { type: integer }
+                        depthLimited: { type: boolean }
+
   /v1/degree:
     post:
       tags: [entities]
