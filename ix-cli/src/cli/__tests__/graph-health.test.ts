@@ -206,7 +206,8 @@ describe("checkGraphHealth", () => {
     // A stats probe that timed out on a huge graph used to be paid again by
     // every query; now the next ones answer at once, without a request.
     expect(c.stats).toHaveBeenCalledTimes(1);
-    expect(c.currentRevision).toHaveBeenCalledTimes(1);
+    // The head is read every call (one indexed lookup): a back-off holds only while it stays put.
+    expect(c.currentRevision).toHaveBeenCalledTimes(2);
     // A stub without the methods (every mocked client in this suite) is the same.
     expect((await checkGraphHealth({} as never, { workspaceId: "w" }, {})).status).toBe("unknown");
   });
@@ -226,14 +227,52 @@ describe("checkGraphHealth", () => {
   });
 
   it("backs off after a body it cannot judge as well", async () => {
-    const c = client([1, 2], { nodes: {} });
+    const c = client([1, 1, 2, 2], { nodes: {} });
     await checkGraphHealth(c, { workspaceId: "w" }, {});
     await checkGraphHealth(c, { workspaceId: "w" }, {});
     expect(c.stats).toHaveBeenCalledTimes(1);
+    // The head moved: one short recheck, then held again at the new head.
+    await checkGraphHealth(c, { workspaceId: "w" }, {});
+    expect(c.stats).toHaveBeenLastCalledWith({ workspaceId: "w", timeoutMs: 300 });
+    await checkGraphHealth(c, { workspaceId: "w" }, {});
+    expect(c.stats).toHaveBeenCalledTimes(2);
     const again = client([1, 2], { nodes: {} });
     await checkGraphHealth(again, { workspaceId: "w2" }, { IX_GRAPH_HEALTH_BACKOFF_MS: "0" });
     await checkGraphHealth(again, { workspaceId: "w2" }, { IX_GRAPH_HEALTH_BACKOFF_MS: "0" });
     expect(again.stats).toHaveBeenCalledTimes(2);
+  });
+
+  it("never hides a graph hollowed after a back-off began (review of #1201)", async () => {
+    // A stats probe fails at rev 10; another workspace's ingest then hollows
+    // this one, moving the head to 11. The next call must say so.
+    let rev = 10;
+    let fail = true;
+    const c = { endpoint: "x", currentRevision: vi.fn(async () => rev), stats: vi.fn(async () => { if (fail) throw new Error("timeout"); return HOLLOW; }) };
+    expect((await checkGraphHealth(c, { workspaceId: "h" }, {})).status).toBe("unknown");
+    rev = 11; fail = false;
+    expect((await checkGraphHealth(c, { workspaceId: "h" }, {})).status).toBe("degraded");
+  });
+
+  it("returns a verdict cached for the head even while backed off", async () => {
+    const failing = { endpoint: "http://backend.test", currentRevision: vi.fn(async () => 5), stats: vi.fn(async () => { throw new Error("timeout"); }) };
+    await checkGraphHealth(failing, { workspaceId: "c" }, {});
+    // Another process decided at the same head and cached it.
+    const deciding = client([5], HOLLOW);
+    resetGraphHealthMemo();
+    await checkGraphHealth(deciding, { workspaceId: "c" }, { IX_GRAPH_HEALTH_BACKOFF_MS: "0" });
+    expect((await checkGraphHealth(failing, { workspaceId: "c" }, {})).status).toBe("degraded");
+  });
+
+  it("ends a back-off already on disk when IX_GRAPH_HEALTH_BACKOFF_MS=0, and ix status always rechecks", async () => {
+    const failing = { endpoint: "http://backend.test", currentRevision: vi.fn(async () => 7), stats: vi.fn(async () => { throw new Error("timeout"); }) };
+    await checkGraphHealth(failing, { workspaceId: "d" }, {});
+    resetGraphHealthMemo();
+    const healthy = client([7], HEALTHY);
+    expect((await checkGraphHealth(healthy, { workspaceId: "d" }, { IX_GRAPH_HEALTH_BACKOFF_MS: "0" })).status).toBe("ok");
+    const failing2 = { endpoint: "http://backend.test", currentRevision: vi.fn(async () => 8), stats: vi.fn(async () => { throw new Error("timeout"); }) };
+    await checkGraphHealth(failing2, { workspaceId: "e" }, {});
+    const status = client([8], HEALTHY);
+    expect((await checkGraphHealth(status, { workspaceId: "e" }, {}, { recheck: true })).status).toBe("ok");
   });
 
   it("does nothing without a scope, or when turned off", async () => {
