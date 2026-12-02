@@ -62,7 +62,7 @@ function readLabel(file: Record<string, unknown>, input: unknown): string | unde
   const ranged = i && (i.offset !== undefined || i.limit !== undefined);
   const start = Number(file.startLine);
   const n = Number(file.numLines);
-  return ranged && Number.isFinite(start) && Number.isFinite(n) ? `Read ${path} lines ${start}-${start + n - 1}` : `Read ${path}`;
+  return requestLabel(ranged && Number.isFinite(start) && Number.isFinite(n) ? `Read ${path} lines ${start}-${start + n - 1}` : `Read ${path}`);
 }
 
 /** The replacement for a Claude Code tool result, or no output when it goes through as it is. */
@@ -90,7 +90,9 @@ export function answerClaudeTool(
     for (const field of ["stdout", "stderr"] as const) {
       const text = tr[field];
       if (typeof text !== "string" || text === "") continue;
-      const o = transformText(text, state, cfg, store, sig, holdout, undefined, info);
+      // stdout and stderr are two outputs of one run: name them apart.
+      const streamInfo = field === "stderr" && info.label ? { ...info, label: `${info.label} (stderr)` } : info;
+      const o = transformText(text, state, cfg, store, sig, holdout, undefined, streamInfo);
       outcomes.push(o);
       if (o.text !== undefined) { next[field] = o.text; changed = true; }
     }
@@ -158,12 +160,16 @@ export function handleClaudeRuntimeEvent(raw: string, opts: RuntimeHookOptions):
     // Claude Code cut to a file was not seen, whatever was asked.
     state.lastStub = undefined;
     if (!claudeCutOutput(event.toolName, tr)) {
+      // Labelled as the first answer would have been, so later stubs name this output the same way.
       const input = record(p.tool_input);
-      const label = requestLabel(typeof input?.command === "string" ? input.command
-        : typeof input?.file_path === "string" ? `Read ${input.file_path}` : undefined);
-      for (const v of [tr?.stdout, tr?.stderr, tr?.content, record(tr?.file)?.content]) {
-        if (typeof v === "string" && v !== "") rememberText(state, v, undefined, label);
-      }
+      const readFile = record(tr?.file);
+      const label = typeof input?.command === "string" ? requestLabel(input.command)
+        : event.toolName === "Read" && readFile ? readLabel(readFile, input)
+          : event.toolName === "Grep" && typeof input?.pattern === "string" ? requestLabel(`Grep ${input.pattern}`) : undefined;
+      const outputs: Array<[unknown, string | undefined]> = [
+        [tr?.stdout, label], [tr?.stderr, label && `${label} (stderr)`], [tr?.content, label], [readFile?.content, label],
+      ];
+      for (const [v, l] of outputs) if (typeof v === "string" && v !== "") rememberText(state, v, undefined, l);
     }
     answer = { outcomes: [] };
   } else {

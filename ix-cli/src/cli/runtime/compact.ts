@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { byteLength, normalizeLine } from "./text.js";
+import { byteLength } from "./text.js";
 
 /**
  * Output compaction: recognise what a tool printed and keep what the model
@@ -118,6 +118,9 @@ function lineList(numbers: number[]): string {
  */
 export function compactSearch(lines: string[]): CompactResult | undefined {
   if (lines.filter((l) => l.trim() !== "").length < 8 || !looksLikeSearch(lines)) return undefined;
+  // With context (-A/-B/-C) a match's neighbours belong to it; folding matches
+  // would orphan them, and context lines are not matches. Left whole.
+  if (lines.some((l) => { const m = SEARCH_LINE.exec(l); return m !== null && (m[3] === "-" || m[4] !== undefined); })) return undefined;
   const hits = new Map<number, SearchHit>();
   // A line that reports a failure is never folded into a count, whatever its shape.
   lines.forEach((l, i) => { const h = isFailure(l) ? undefined : parseSearchLine(l); if (h) hits.set(i, h); });
@@ -138,29 +141,33 @@ export function compactSearch(lines: string[]): CompactResult | undefined {
   for (const path of shownSet) {
     const idx = byFile.get(path)!;
     const firstByText = new Map<string, number>();
-    const repeats = new Map<number, number[]>();
+    // Every match not printed is accounted for: by line number when the
+    // output has them, by count when it does not (rg piped prints none).
+    const repeats = new Map<number, { numbers: number[]; unnumbered: number }>();
     const extra: number[] = [];
+    let extraUnnumbered = 0;
     let printed = 0;
     for (const i of idx) {
       const h = hits.get(i)!;
-      const key = normalizeLine(h.text).trim();
+      const key = h.text.trim();
       const first = firstByText.get(key);
       if (first !== undefined) {
-        const list = repeats.get(first) ?? [];
-        if (h.lineNo !== undefined) list.push(h.lineNo);
-        repeats.set(first, list);
+        const r = repeats.get(first) ?? { numbers: [], unnumbered: 0 };
+        if (h.lineNo !== undefined) r.numbers.push(h.lineNo); else r.unnumbered++;
+        repeats.set(first, r);
         continue;
       }
       firstByText.set(key, i);
-      if (printed < MAX_PER_FILE) { keep.add(i); printed++; } else if (h.lineNo !== undefined) extra.push(h.lineNo);
+      if (printed < MAX_PER_FILE) { keep.add(i); printed++; } else if (h.lineNo !== undefined) extra.push(h.lineNo); else extraUnnumbered++;
     }
     const notes: string[] = [];
-    for (const [first, numbers] of repeats) {
-      if (numbers.length === 0) continue;
-      const h = hits.get(first)!;
-      notes.push(`  [ix: the same line also at ${path} lines ${lineList(numbers)}: ${normalizeLine(h.text).trim().slice(0, 120)}]`);
+    for (const [first, r] of repeats) {
+      const text = hits.get(first)!.text.trim().slice(0, 120);
+      if (r.numbers.length > 0) notes.push(`  [ix: the same line also at ${path} lines ${lineList(r.numbers)}: ${text}]`);
+      if (r.unnumbered > 0) notes.push(`  [ix: the same line ${r.unnumbered} more time${r.unnumbered === 1 ? "" : "s"} in ${path}: ${text}]`);
     }
     if (extra.length > 0) notes.push(`  [ix: +${extra.length} more matches in ${path} at lines ${lineList(extra)}]`);
+    if (extraUnnumbered > 0) notes.push(`  [ix: +${extraUnnumbered} more matches in ${path} (no line numbers in this output)]`);
     if (notes.length > 0) summaryAfter.set(idx[idx.length - 1], notes.join("\n"));
   }
 
@@ -219,6 +226,9 @@ function keepFailuresAndEnds(lines: string[], head: number, tail: number): Set<n
   const keep = new Set<number>();
   for (let i = 0; i < Math.min(head, lines.length); i++) keep.add(i);
   for (let i = Math.max(0, lines.length - tail); i < lines.length; i++) keep.add(i);
+  // A stub Ix already wrote stands for many lines: it stays, so an omission
+  // count only ever counts lines of the output itself.
+  for (let i = 0; i < lines.length; i++) if (/^\s*\[ix: /.test(lines[i])) keep.add(i);
   let context = 0;
   for (let i = 0; i < lines.length; i++) {
     if (!isFailure(lines[i])) continue;
@@ -272,9 +282,10 @@ export function compactLong(lines: string[]): CompactResult | undefined {
 export function compactOutput(lines: string[], opts: CompactOptions = DEFAULT_COMPACT_OPTIONS): CompactResult | undefined {
   const bytes = byteLength(lines.join("\n"));
   if (bytes < opts.minBytes) return undefined;
-  const candidates = [
+  // A search's answer is which lines match: only the search compactor, which
+  // accounts for every match, may shorten it.
+  const candidates = opts.search ? [() => compactSearch(lines)] : [
     () => compactTestLog(lines),
-    () => (opts.search ? compactSearch(lines) : undefined),
     () => (opts.longBytes !== undefined && bytes >= opts.longBytes ? compactLong(lines) : undefined),
   ];
   for (const make of candidates) {

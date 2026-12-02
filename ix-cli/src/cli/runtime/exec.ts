@@ -169,11 +169,14 @@ export async function runExecProcess(opts: ExecOptions): Promise<void> {
   // command a moment to finish what it prints on the way out, then print what
   // it printed, as it was. A signal after the command has exited changes
   // nothing: its own status and output stand.
-  // A repeated signal (a second Ctrl-C, a supervisor's retry) must not take
-  // the default action and lose the output: the first one is being handled.
+  // A repeated signal (a second Ctrl-C, a supervisor's retry) while the first
+  // is handled must not take the default action and lose the output. Once the
+  // output is being written, though, a signal ends the process: a reader that
+  // stopped reading would otherwise leave it blocked on the write for good.
   let signalled = false;
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => {
+      if (printed) process.exit(signalStatus(signal));
       if (signalled || exited || run.exited()) return;
       signalled = true;
       run.kill(signal);

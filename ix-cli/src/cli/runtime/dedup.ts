@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { decorationNumber, hashKey, isSignificant, normalizeLine } from "./text.js";
+import { hashKey, isSignificant, undecorate } from "./text.js";
 
 /**
  * Positional dedup: a run of lines that is *one contiguous slice of one
@@ -9,7 +9,7 @@ import { decorationNumber, hashKey, isSignificant, normalizeLine } from "./text.
  *
  *   [ix: 40 lines identical to lines 1-40 of the output at step 3; …]
  *
- * Lines are compared as source text (`normalizeLine`), so `cat -n`, `nl`,
+ * Lines are compared as source text (`undecorate`), so `cat -n`, `nl`,
  * `sed -n` and Read all match each other. A match is the longest slice of a
  * single earlier output that agrees line for line -- never pieces stitched
  * together from different places -- so text is only stubbed against text that
@@ -32,6 +32,8 @@ export interface Emission {
   step: number;
   /** What produced it, as the model would recognise it: the command, or the file read. */
   label?: string;
+  /** Which run of `label` this was (1, 2, …), so a stub can say which one it means. */
+  run?: number;
   keys: string[];
   /** 0-based line of the whole output where `keys` start (default 0). */
   start?: number;
@@ -44,7 +46,8 @@ export const NEVER = "~";
 
 /** Each line's key: its normalized text; Ix's own markers get a key that never matches. */
 export function lineKeys(lines: string[]): string[] {
-  return lines.map((l) => (isMarker(l) ? NEVER : hashKey(normalizeLine(l))));
+  const { text } = undecorate(lines);
+  return lines.map((l, i) => (isMarker(l) ? NEVER : hashKey(text[i])));
 }
 
 export interface DedupOptions {
@@ -64,23 +67,30 @@ export interface DedupResult {
   collapsedLines: number;
 }
 
-/** The source line number a decorated line names (`  12\t…`, `12: …`, `path:12:…`), when it names one. */
-export function sourceLineNumber(line: string): number | undefined {
-  return decorationNumber(line);
-}
-
-/** How a stub names an earlier output: its command or file when known, else its ordinal. */
-export function describeEmission(em: Emission): string {
+/**
+ * How a stub names an earlier output: its command or file, and when that ran
+ * more than once, which run -- counted back from the latest, which is how the
+ * model can find it in its own context.
+ */
+export function describeEmission(em: Emission, memo: readonly Emission[]): string {
   const total = em.total ?? em.keys.length;
-  return em.label ? `the ${total}-line output of \`${em.label}\`` : `the ${total}-line output at step ${em.step}`;
+  if (!em.label) return `an earlier ${total}-line output`;
+  const runs = new Set(memo.filter((m) => m.label === em.label && m.run !== undefined).map((m) => m.run!));
+  const later = [...runs].filter((r) => r > (em.run ?? 0)).length;
+  const what = `the ${total}-line output of \`${em.label}\``;
+  if (later === 0) return runs.size > 1 ? `${what} (its latest run)` : what;
+  return `${what} from ${later === 1 ? "the run" : `${later} runs`} before its latest (not the latest)`;
 }
 
-export function stubLine(lines: string[], from: number, to: number, outputId: string, em: Emission, earlierFrom: number, earlierTo: number): string {
+export function stubLine(
+  numbers: ReadonlyArray<number | undefined>, from: number, to: number, outputId: string,
+  em: Emission, memo: readonly Emission[], earlierFrom: number, earlierTo: number,
+): string {
   const count = to - from + 1;
-  const a = sourceLineNumber(lines[from]);
-  const b = sourceLineNumber(lines[to]);
+  const a = numbers[from];
+  const b = numbers[to];
   const where = a !== undefined && b !== undefined && b >= a ? ` (source lines ${a}-${b})` : "";
-  return `[ix: ${count} lines${where} identical to lines ${earlierFrom + 1}-${earlierTo + 1} of ${describeEmission(em)}; `
+  return `[ix: ${count} lines${where} identical to lines ${earlierFrom + 1}-${earlierTo + 1} of ${describeEmission(em, memo)}; `
     + `full output: ${outputId}]`;
 }
 
@@ -90,7 +100,8 @@ export function stubLine(lines: string[], from: number, to: number, outputId: st
  */
 export function dedupLines(lines: string[], memo: readonly Emission[], opts: DedupOptions): DedupResult {
   const keys = lineKeys(lines);
-  const significant = lines.map((l) => !isMarker(l) && isSignificant(normalizeLine(l)));
+  const { text, numbers } = undecorate(lines);
+  const significant = lines.map((l, i) => !isMarker(l) && isSignificant(text[i]));
   // Where each significant line of this output occurs in earlier emissions, newest first.
   const wanted = new Set(keys.filter((_, i) => significant[i]));
   const index = new Map<string, { e: number; j: number }[]>();
@@ -134,7 +145,7 @@ export function dedupLines(lines: string[], memo: readonly Emission[], opts: Ded
       const first = i - back;
       const to = i + best.len - 1;
       const offset = em.start ?? 0;
-      out.push(stubLine(lines, first, to, opts.outputId, em, offset + best.j - back, offset + best.j + best.len - 1));
+      out.push(stubLine(numbers, first, to, opts.outputId, em, memo, offset + best.j - back, offset + best.j + best.len - 1));
       from.push(-1);
       collapsed += to - first + 1;
       i = to + 1;

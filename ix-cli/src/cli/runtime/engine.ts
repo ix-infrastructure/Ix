@@ -83,9 +83,18 @@ function identity(lines: string[]): Sent {
 /** How a request is named in later stubs: its command or file, on one short line. */
 export function requestLabel(text: string | undefined): string | undefined {
   if (!text) return undefined;
-  const one = text.trim().split(/\r?\n/)[0].replace(/`/g, "'").replace(/\s+/g, " ");
+  const one = text.trim().replace(/\\\r?\n/g, " ").replace(/\r?\n/g, "; ").replace(/`/g, "'").replace(/\s+/g, " ");
   if (one === "") return undefined;
-  return one.length > 80 ? `${one.slice(0, 79)}…` : one;
+  // Keep both ends: a long path's file name and a command's last arguments say which it was.
+  return one.length > 80 ? `${one.slice(0, 39)}…${one.slice(-40)}` : one;
+}
+
+/** The run number the next output of `label` gets: one past the newest run of it still remembered. */
+function nextRun(state: RuntimeState, label: string | undefined): number | undefined {
+  if (!label) return undefined;
+  let max = 0;
+  for (const e of state.emissions) if (e.label === label && (e.run ?? 0) > max) max = e.run!;
+  return max + 1;
 }
 
 /**
@@ -99,11 +108,12 @@ export function requestLabel(text: string | undefined): string | undefined {
 function remember(state: RuntimeState, lines: string[], sent: Sent, visibleBytes?: number, label?: string): void {
   const all = lineKeys(lines);
   const step = state.n;
+  const run = nextRun(state, label);
   const keysWhere = (seen: Set<number>) => all.map((k, i) => (seen.has(i) ? k : NEVER));
   const sentBytes = sent.lines.reduce((n, l) => n + byteLength(l) + 1, 0);
   if (visibleBytes === undefined || sentBytes <= visibleBytes) {
     const seen = new Set(sent.from.filter((i) => i >= 0));
-    state.emissions.push({ step, label, keys: keysWhere(seen), start: 0, total: lines.length });
+    state.emissions.push({ step, label, run, keys: keysWhere(seen), start: 0, total: lines.length });
     return;
   }
   const part = visibleBytes / 2;
@@ -116,11 +126,11 @@ function remember(state: RuntimeState, lines: string[], sent: Sent, visibleBytes
   const tailSeen = sent.from.slice(tail).filter((i) => i >= 0);
   if (headSeen.length > 0) {
     const end = Math.max(...headSeen) + 1;
-    state.emissions.push({ step, label, keys: keysWhere(new Set(headSeen)).slice(0, end), start: 0, total: lines.length });
+    state.emissions.push({ step, label, run, keys: keysWhere(new Set(headSeen)).slice(0, end), start: 0, total: lines.length });
   }
   if (tailSeen.length > 0) {
     const begin = Math.min(...tailSeen);
-    state.emissions.push({ step, label, keys: keysWhere(new Set(tailSeen)).slice(begin), start: begin, total: lines.length });
+    state.emissions.push({ step, label, run, keys: keysWhere(new Set(tailSeen)).slice(begin), start: begin, total: lines.length });
   }
 }
 
@@ -145,17 +155,44 @@ export interface RequestInfo {
  */
 const SEARCH_PROGRAM = /^(?:[A-Za-z_]\w*=\S*\s+)*(?:rg|grep|egrep|fgrep|ag|ack|git\s+(?:-C\s+\S+\s+)?grep)(?:\s|$)/;
 
+/** `command` split at `&&`, `||`, `;` and newlines outside quotes: the steps a shell runs in turn. */
+function shellSteps(command: string): string[] {
+  const steps: string[] = [];
+  let cur = "";
+  let quote: string | undefined;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      cur += c;
+      if (c === "\\" && quote === '"' && i + 1 < command.length) cur += command[++i];
+      else if (c === quote) quote = undefined;
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    if (c === "\\" && i + 1 < command.length) { cur += c + command[++i]; continue; }
+    const two = command.slice(i, i + 2);
+    if (two === "&&" || two === "||") { steps.push(cur); cur = ""; i++; continue; }
+    if (c === ";" || c === "\n") { steps.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  steps.push(cur);
+  return steps.map((x) => x.trim()).filter((x) => x !== "");
+}
+
+/** Steps that print nothing worth compacting: they neither make nor change a search's answer. */
+const QUIET_STEP = /^(?:cd|pushd|popd|true|:|set|export)(?:\s|$)|^(?:rg|grep|egrep|fgrep)\s+(?:-\w*q|--quiet)/;
+
 /**
- * Whether a shell command is a search: some `&&` / `;` / `||` step starts a
- * pipeline with rg, grep, ag, ack or git grep. A grep that filters another
- * program's output (`go build | grep error`) is not: its lines are that
- * program's, diagnostics included.
+ * Whether a shell command is a search: every step that prints starts its
+ * pipeline with rg, grep, ag, ack or git grep. One that does something else
+ * (`grep -q … && go vet ./...`, `rg -l TODO || golangci-lint run`) mixes in
+ * that program's output, diagnostics included, so it is not one; nor is a grep
+ * that filters another program's output (`go build | grep error`).
  */
 export function isSearchCommand(command: string): boolean {
-  return command.split(/&&|\|\||;|\n/).some((step) => {
-    const first = step.split(/(?<!\|)\|(?!\|)/)[0].trim().replace(/^\(+/, "").replace(/^(?:cd\s+\S+\s*)$/, "");
-    return SEARCH_PROGRAM.test(first);
-  });
+  const steps = shellSteps(command).map((step) => step.replace(/^\(+/, "").trim());
+  const printing = steps.filter((step) => !QUIET_STEP.test(step));
+  return printing.length > 0 && printing.every((step) => SEARCH_PROGRAM.test(step.split(/(?<!\|)\|(?!\|)/)[0].trim()));
 }
 
 /**

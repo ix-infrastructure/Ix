@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { compactOutput, compactSearch, compactTestLog } from "../compact.js";
 import { armFor, runtimeConfig } from "../config.js";
-import { dedupLines, lineKeys, sourceLineNumber } from "../dedup.js";
+import { dedupLines, lineKeys } from "../dedup.js";
 import type { Emission } from "../dedup.js";
 
 const memoOf = (...outputs: string[][]): Emission[] => outputs.map((o, k) => ({ step: k + 1, keys: lineKeys(o) }));
@@ -15,7 +15,7 @@ import type { Store } from "../engine.js";
 import { handleClaudeRuntimeEvent } from "../hook.js";
 import { emptyState, loadRuntimeState, runtimeStatePath } from "../state.js";
 import { readOriginal, saveOriginal } from "../store.js";
-import { normalizeLine } from "../text.js";
+import { normalizeLine, undecorate } from "../text.js";
 
 const cfg = { ...runtimeConfig({}), holdout: 0 };
 const memStore = (): Store & { saved: string[] } => {
@@ -33,30 +33,31 @@ function source(n: number, tag = "f"): string[] {
 }
 
 describe("text primitives", () => {
-  it("strips the decoration cat -n, nl, jread and rg -n add", () => {
+  it("strips the decoration cat -n, nl and rg -n add", () => {
     expect(normalizeLine("    12\tconst a = 1;")).toBe("const a = 1;");
-    expect(normalizeLine("12: const a = 1;")).toBe("const a = 1;");
     expect(normalizeLine("src/a.ts:12:const a = 1;")).toBe("const a = 1;");
     expect(normalizeLine("src/a.ts-13-const a = 1;")).toBe("const a = 1;");
     expect(normalizeLine("const a = 1;   ")).toBe("const a = 1;");
   });
 
-  it("reads the source line number a decorated line names", () => {
-    expect(sourceLineNumber("   40\tfoo")).toBe(40);
-    expect(sourceLineNumber("src/a.ts:41:foo")).toBe(41);
-    expect(sourceLineNumber("plain")).toBeUndefined();
+  it("reads the source line numbers of a decorated output, and only of one", () => {
+    expect(undecorate(["   40\tfoo", "   41\tbar"]).numbers).toEqual([40, 41]);
+    expect(undecorate(["src/a.ts:41:foo", "src/a.ts:45:bar"]).numbers).toEqual([41, 45]);
+    expect(undecorate(["plain"]).numbers).toEqual([undefined]);
+    // A listing whose names look like `path-N-`, with numbers that do not run as a tool's would.
+    expect(undecorate(["./logs/2024-01-15.md", "./logs/2024-01-16.md", "./logs/2024-01-17.md"]).text[0]).toBe("./logs/2024-01-15.md");
   });
 });
 
 describe("dedupLines", () => {
   it("collapses a slice the session already received, whichever tool printed it, and says which", () => {
     const file = source(40);
-    const memo = memoOf(file.map((l, i) => `${i + 1}: ${l}`));
+    const memo = memoOf(file.map((l, i) => `src/a.ts:${i + 1}:${l}`));
     const catN = file.map((l, i) => `${String(i + 1).padStart(6)}\t${l}`);
     const r = dedupLines(catN, memo, { minRunLines: 8, outputId: "abc123abc123" });
     expect(r.collapsedLines).toBe(40);
     expect(r.lines).toEqual([
-      "[ix: 40 lines (source lines 1-40) identical to lines 1-40 of the 40-line output at step 1; full output: abc123abc123]",
+      "[ix: 40 lines (source lines 1-40) identical to lines 1-40 of an earlier 40-line output; full output: abc123abc123]",
     ]);
   });
 
@@ -65,9 +66,9 @@ describe("dedupLines", () => {
     const edited = [...file.slice(0, 15), "  const brandNew = somethingElse(42);", ...file.slice(15)];
     const r = dedupLines(edited, memoOf(file), { minRunLines: 8, outputId: "x" });
     expect(r.lines).toEqual([
-      "[ix: 15 lines identical to lines 1-15 of the 30-line output at step 1; full output: x]",
+      "[ix: 15 lines identical to lines 1-15 of an earlier 30-line output; full output: x]",
       "  const brandNew = somethingElse(42);",
-      "[ix: 15 lines identical to lines 16-30 of the 30-line output at step 1; full output: x]",
+      "[ix: 15 lines identical to lines 16-30 of an earlier 30-line output; full output: x]",
     ]);
   });
 
@@ -133,7 +134,7 @@ describe("engine", () => {
     const first = transformText(text, state, cfg, store, "s1");
     expect(first.text).toBeUndefined();
     const second = transformText(text, state, cfg, store, "s2");
-    expect(second.text).toMatch(/^\[ix: 60 lines identical to lines 1-60 of the 60-line output at step 0/);
+    expect(second.text).toMatch(/^\[ix: 60 lines identical to lines 1-60 of an earlier 60-line output/);
     expect(second.bytesOut).toBeLessThan(second.bytesIn / 10);
     expect(store.saved[0]).toBe(text);
     expect(state.lastStub?.sig).toBe("s2");

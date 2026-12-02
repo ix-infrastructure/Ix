@@ -37,8 +37,8 @@ describe("dedup never hides a change to text already shown", () => {
     const after = [...before.slice(0, 9), ...before.slice(14)];
     const r = dedupLines(after, memoOf(before), { minRunLines: 8, outputId: "x" });
     expect(r.lines).toEqual([
-      "[ix: 9 lines identical to lines 1-9 of the 30-line output at step 1; full output: x]",
-      "[ix: 16 lines identical to lines 15-30 of the 30-line output at step 1; full output: x]",
+      "[ix: 9 lines identical to lines 1-9 of an earlier 30-line output; full output: x]",
+      "[ix: 16 lines identical to lines 15-30 of an earlier 30-line output; full output: x]",
     ]);
   });
 
@@ -46,8 +46,8 @@ describe("dedup never hides a change to text already shown", () => {
     const before = lines(20, (i) => `src/components/widget-${i}.tsx`);
     const after = before.filter((_, i) => i !== 7 && i !== 13);
     const r = dedupLines(after, memoOf(before), { minRunLines: 5, outputId: "x" });
-    expect(r.lines.join("\n")).toContain("lines 1-7 of the 20-line output");
-    expect(r.lines.join("\n")).toContain("lines 9-13 of the 20-line output");
+    expect(r.lines.join("\n")).toContain("lines 1-7 of an earlier 20-line output");
+    expect(r.lines.join("\n")).toContain("lines 9-13 of an earlier 20-line output");
   });
 
   it("never stitches one slice from text that came from different places (round 2, finding 3)", () => {
@@ -57,27 +57,27 @@ describe("dedup never hides a change to text already shown", () => {
     const r = dedupLines(after, memoOf(before), { minRunLines: 5, outputId: "x" });
     // A is lines 1-7 and D is lines 22-28: never one 14-line slice.
     expect(r.lines).toEqual([
-      "[ix: 7 lines identical to lines 1-7 of the 28-line output at step 1; full output: x]",
-      "[ix: 7 lines identical to lines 22-28 of the 28-line output at step 1; full output: x]",
+      "[ix: 7 lines identical to lines 1-7 of an earlier 28-line output; full output: x]",
+      "[ix: 7 lines identical to lines 22-28 of an earlier 28-line output; full output: x]",
     ]);
   });
 
   it("says where a slice sits in the earlier output, so a cut start or end is visible (finding 4)", () => {
     const before = lines(40);
     const r = dedupLines(before.slice(0, 20), memoOf(before), { minRunLines: 8, outputId: "x" });
-    expect(r.lines).toEqual(["[ix: 20 lines identical to lines 1-20 of the 40-line output at step 1; full output: x]"]);
+    expect(r.lines).toEqual(["[ix: 20 lines identical to lines 1-20 of an earlier 40-line output; full output: x]"]);
     const r2 = dedupLines(before.slice(20), memoOf(before), { minRunLines: 8, outputId: "x" });
-    expect(r2.lines).toEqual(["[ix: 20 lines identical to lines 21-40 of the 40-line output at step 1; full output: x]"]);
+    expect(r2.lines).toEqual(["[ix: 20 lines identical to lines 21-40 of an earlier 40-line output; full output: x]"]);
   });
 
   it("re-reading an unchanged file is one slice, with no note of a change (finding 5)", () => {
     const file = lines(60, (i) => (i % 3 === 0 ? "}" : i % 3 === 1 ? "" : `  step${i}(x);`));
     const r = dedupLines(file, memoOf(file), { minRunLines: 8, outputId: "x" });
-    expect(r.lines).toEqual(["[ix: 60 lines identical to lines 1-60 of the 60-line output at step 1; full output: x]"]);
+    expect(r.lines).toEqual(["[ix: 60 lines identical to lines 1-60 of an earlier 60-line output; full output: x]"]);
   });
 
   it("never matches across one of its own markers", () => {
-    const sent = [...lines(5), "[ix: 40 lines identical to lines 1-40 of the 40-line output at step 1]", ...lines(5).map((l) => `${l} // b`)];
+    const sent = [...lines(5), "[ix: 40 lines identical to lines 1-40 of an earlier 40-line output]", ...lines(5).map((l) => `${l} // b`)];
     const joined = [...lines(5).slice(3), ...lines(5).map((l) => `${l} // b`).slice(0, 2)];
     expect(dedupLines(joined, memoOf(sent), { minRunLines: 3, outputId: "x" }).collapsedLines).toBe(0);
   });
@@ -100,7 +100,7 @@ describe("stubs cite the line numbers of the output itself", () => {
     state.n = 2; transformText(file.join("\n"), state, { ...cfg, compact: false }, store(), "b");
     state.n = 3;
     const out = transformText(file.slice(149, 180).join("\n"), state, { ...cfg, compact: false }, store(), "c");
-    expect(out.text).toMatch(/^\[ix: 31 lines identical to lines 150-180 of the 200-line output at step 2/);
+    expect(out.text).toMatch(/^\[ix: 31 lines identical to lines 150-180 of an earlier 200-line output/);
   });
 });
 
@@ -125,7 +125,7 @@ describe("output the host cut is never treated as seen (round 2, finding 1)", ()
     expect(transformText(middle, state, { ...cfg, compact: false }, store(), "b", false, CODEX_VISIBLE_BYTES).text).toBeUndefined();
     const tail = big.slice(1980).join("\n");
     expect(transformText(tail, state, { ...cfg, compact: false }, store(), "c", false, CODEX_VISIBLE_BYTES).text)
-      .toMatch(/^\[ix: 20 lines identical to lines 1981-2000 of the 2000-line output at step 0/);
+      .toMatch(/^\[ix: 20 lines identical to lines 1981-2000 of an earlier 2000-line output/);
   });
 
   it("for Claude Code, records a long output whole: the model was shown all of it", () => {
@@ -133,7 +133,7 @@ describe("output the host cut is never treated as seen (round 2, finding 1)", ()
     const big = lines(2000);
     transformText(big.join("\n"), state, { ...cfg, compact: false }, store(), "a");
     expect(transformText(big.slice(900, 1000).join("\n"), state, { ...cfg, compact: false }, store(), "b").text)
-      .toMatch(/^\[ix: 100 lines identical to lines 901-1000 of the 2000-line output/);
+      .toMatch(/^\[ix: 100 lines identical to lines 901-1000 of an earlier 2000-line output/);
   });
 });
 
@@ -428,6 +428,93 @@ describe.skipIf(process.platform === "win32")("round 3: a repeated signal keeps 
     child.kill("SIGTERM");
     const status = await new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
     expect(out).toContain("start");
+    expect(status).toBe(143);
+  }, 20000);
+});
+
+// --- review round 4 ----------------------------------------------------------
+
+describe("round 4: decoration is judged on the whole output", () => {
+  const run = (a: string[], b: string[]) => {
+    const s = emptyState();
+    s.n++; transformText(a.join("\n"), s, cfg, store(), "a", false, undefined, { label: "ls a" });
+    s.n++; return transformText(b.join("\n"), s, cfg, store(), "b", false, undefined, { label: "ls b" }).text;
+  };
+  it("never calls two listings of dated or numbered files identical", () => {
+    const month = (m: string, n: number) => Array.from({ length: n }, (_, i) => `2024-${m}-${String(i + 1).padStart(2, "0")}.md`);
+    expect(run(month("01", 31), month("02", 28))).toBeUndefined();
+    const logs = (m: string) => Array.from({ length: 20 }, (_, i) => `./logs/2024-${m}-${String(i + 1).padStart(2, "0")}.md`);
+    expect(run(logs("01"), logs("02"))).toBeUndefined();
+  });
+  it("keeps numbered status lines as text", () => {
+    const status = (base: number) => Array.from({ length: 10 }, (_, i) => `${base + i}: worker pool healthy, queue depth nominal`);
+    expect(run(status(0), status(100))).toBeUndefined();
+  });
+});
+
+describe("round 4: a stub says which run of a repeated command it means", () => {
+  it("names an older run as older", () => {
+    const v1 = lines(50);
+    const v2 = [...v1.slice(0, 10), ...lines(40, (i) => `export const changed${i} = other(${i});`)];
+    const s = emptyState();
+    s.n++; transformText(v1.join("\n"), s, cfg, store(), "1", false, undefined, { label: "cat src/items.ts" });
+    s.n++; transformText(v2.join("\n"), s, cfg, store(), "2", false, undefined, { label: "cat src/items.ts" });
+    s.n++;
+    const o = transformText(v1.join("\n"), s, cfg, store(), "3", false, undefined, { label: "git show HEAD~1:src/items.ts" });
+    expect(o.text).toContain("of `cat src/items.ts` from the run before its latest (not the latest)");
+  });
+});
+
+describe("round 4: a search is a command that only searches", () => {
+  it("does not take a mixed command for a search", () => {
+    expect(isSearchCommand("grep -q 'go 1.22' go.mod && go vet ./...")).toBe(false);
+    expect(isSearchCommand("rg -l TODO || golangci-lint run")).toBe(false);
+    expect(isSearchCommand('git commit -m "wip; grep later"')).toBe(false);
+    expect(isSearchCommand("cd src && rg -n foo")).toBe(true);
+  });
+  it("accounts for matches that carry no line numbers", () => {
+    const hits = [...lines(20, (i) => `src/server/routes.ts:  router.get("/api/v1/resource${i}", handler${i}); // TODO`),
+      ...Array.from({ length: 5 }, () => "src/server/app.ts:  app.use(legacyMiddleware); // TODO remove legacy path")];
+    const r = compactSearch(hits)!;
+    expect(r.lines.join("\n")).toContain("+14 more matches in src/server/routes.ts (no line numbers in this output)");
+    expect(r.lines.join("\n")).toContain("the same line 4 more times in src/server/app.ts");
+  });
+  it("leaves search output with context lines whole", () => {
+    const withContext = Array.from({ length: 12 }, (_, i) => (i % 3 === 1 ? `src/a.ts:${i + 10}:  const hit${i} = 1;` : `src/a.ts-${i + 10}-  const near${i} = 2;`));
+    expect(compactSearch(withContext)).toBeUndefined();
+  });
+  it("compacts a search request only as a search", () => {
+    const logs = Array.from({ length: 60 }, (_, i) => `ci-logs/run-${1000 + i}.log:${200 + i}: Test Files  30 passed | 1 skipped (31)`);
+    const c = compactOutput(logs, { minBytes: 100, search: true });
+    expect(c?.kind ?? "search").toBe("search");
+  });
+});
+
+describe("round 4: an omission count counts the output's own lines", () => {
+  it("keeps a dedup stub out of the omitted range", () => {
+    const stub = "[ix: 120 lines identical to lines 1-120 of the 120-line output of `node seed.js`; full output: /o]";
+    const log = [" RUN  v4.1.12 /repo", ...lines(60, (i) => `  ✓ src/pre${i}.test.ts (4 tests) 7ms`), stub,
+      ...lines(60, (i) => `  ✓ src/mod${i}.test.ts (4 tests) 7ms`), " Test Files  120 passed (120)", "      Tests  480 passed (480)"];
+    const c = compactTestLog(log)!;
+    expect(c.lines).toContain(stub);
+    const omitted = c.lines.map((l) => /^\[ix: (\d+) lines omitted\]$/.exec(l)).filter(Boolean).reduce((n, m) => n + Number(m![1]), 0);
+    expect(omitted + c.lines.filter((l) => !/^\[ix: \d+ lines omitted\]$/.test(l)).length).toBe(log.length);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("round 4: a signal ends a write nobody reads", () => {
+  it("exits on a signal while its output is blocked on a full pipe", async () => {
+    const main = path.join(__dirname, "..", "..", "main.ts");
+    const child = spawn(process.execPath, ["--import", "tsx", main, "x", "--session", "blocked", "--", "head -c 3000000 /dev/zero | tr '\\0' a"], {
+      env: { ...env(), PATH: process.env.PATH, SHELL: "/bin/sh" }, stdio: ["ignore", "pipe", "ignore"],
+    });
+    child.stdout.pause();
+    await new Promise((r) => setTimeout(r, 4000));
+    child.kill("SIGTERM");
+    const status = await new Promise<number | null>((r) => {
+      const t = setTimeout(() => { child.kill("SIGKILL"); r(-1); }, 5000);
+      child.on("exit", (code) => { clearTimeout(t); r(code); });
+    });
     expect(status).toBe(143);
   }, 20000);
 });

@@ -10,35 +10,85 @@
  */
 
 /**
- * Decoration tools add to a line, and only that. A timestamp (`[10:00:03]`),
- * a `user:1001:` record or a TSV id column is the line's own text: two lines
- * that differ there are different lines.
+ * Decoration tools add to a line, and only that:
  *
  *  - `cat -n` / `nl -ba`: the number right-aligned after spaces, then a tab
- *  - jread: `12: `
  *  - grep -n / rg -n: `path:12:` (a match) or `path-12-` (rg context), where the
- *    path looks like a file -- a `/` or a `.` in it, no brackets or spaces
+ *    path looks like a file: a `/` or a `.` in it (before the number), no
+ *    brackets, quotes or spaces
  *
- * Each has exactly one capture group: the line number.
+ * A line alone cannot tell decoration from content: `2024-01-15.md`,
+ * `user:1001:email` and `[10:00:03]` look like it. So decoration is decided
+ * for a whole output (`undecorate`): it is stripped only when nearly every
+ * line carries it and the numbers run the way a tool prints them -- up by one
+ * for `cat -n`, upward within each file for grep and rg.
  */
-export const NUMBERED = /^(?:\s+(\d+)\t|(\d+): )/;
-export const FILE_LINE = /^(?=[^\s:]*[./])[^\s:[\](){}<>"']+:(\d+)[:-]/;
-export const FILE_CONTEXT_LINE = /^(?=[^\s:]*[./])[^\s:[\](){}<>"']*?[^\s:[\](){}<>"'-]-(\d+)-/;
+interface Decoration { path: string; n: number; length: number; numbered: boolean }
 
-/** The line number a decoration names, if the line has one. */
-export function decorationNumber(line: string): number | undefined {
-  const m = FILE_LINE.exec(line) ?? FILE_CONTEXT_LINE.exec(line) ?? NUMBERED.exec(line);
-  if (!m) return undefined;
-  const n = m[1] ?? m[2];
-  return n === undefined ? undefined : Number(n);
+const CAT_N = /^\s+(\d{1,9})\t/;
+const FILE_LINE = /^(?=[^\s:]*[./])([^\s:[\](){}<>"']+):(\d{1,9})[:-]/;
+const PATH_CHAR = /^[^\s:[\](){}<>"']+$/;
+
+function decoration(line: string): Decoration | undefined {
+  const n = CAT_N.exec(line);
+  if (n) return { path: "", n: Number(n[1]), length: n[0].length, numbered: true };
+  const f = FILE_LINE.exec(line);
+  if (f) return { path: f[1], n: Number(f[2]), length: f[0].length, numbered: false };
+  // rg context: `path-12-`. Scanned, not matched with one regex: a lazy path
+  // pattern before `-N-` backtracks on long lines.
+  const token = line.slice(0, Math.min(line.length, 4096));
+  const re = /-(\d{1,9})-/g;
+  for (let m = re.exec(token); m; m = re.exec(token)) {
+    const path = token.slice(0, m.index);
+    if (path === "" || !PATH_CHAR.test(path)) return undefined;
+    if (/[./]/.test(path) && !path.endsWith("-")) return { path, n: Number(m[1]), length: m.index + m[0].length, numbered: false };
+    re.lastIndex = m.index + 1;
+  }
+  return undefined;
 }
 
-/** The line as source text: tool decoration stripped, trailing space dropped. */
+export interface Undecorated {
+  /** Each line as source text: decoration stripped when the output carries it, trailing space dropped. */
+  text: string[];
+  /** The source line number each line's decoration names, when it was stripped. */
+  numbers: Array<number | undefined>;
+}
+
+/** Share of non-blank lines that must carry decoration for it to be the output's. */
+const DECORATED_SHARE = 0.8;
+
+/** `lines` as source text, with tool decoration taken off only where the whole output is decorated. */
+export function undecorate(lines: readonly string[]): Undecorated {
+  const plain = (): Undecorated => ({ text: lines.map((l) => l.trimEnd()), numbers: lines.map(() => undefined) });
+  const decs = lines.map((l) => decoration(l));
+  let content = 0, decorated = 0, pairs = 0, rising = 0;
+  const last = new Map<string, Decoration>();
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() === "" || l === "--") continue;
+    content++;
+    const d = decs[i];
+    if (!d) continue;
+    decorated++;
+    const prev = last.get(d.path);
+    if (prev) {
+      pairs++;
+      if (d.numbered ? d.n === prev.n + 1 : d.n > prev.n) rising++;
+    }
+    last.set(d.path, d);
+  }
+  if (content === 0 || decorated < DECORATED_SHARE * content) return plain();
+  // `cat -n` counts up by one, every line; grep and rg count up within a file.
+  if (pairs > 0 && rising < pairs) return plain();
+  return {
+    text: lines.map((l, i) => (decs[i] ? l.slice(decs[i]!.length) : l).trimEnd()),
+    numbers: decs.map((d) => d?.n),
+  };
+}
+
+/** One line as source text, judged on its own (see `undecorate`). */
 export function normalizeLine(line: string): string {
-  let s = line;
-  const m = FILE_LINE.exec(s) ?? FILE_CONTEXT_LINE.exec(s) ?? NUMBERED.exec(s);
-  if (m) s = s.slice(m[0].length);
-  return s.trimEnd();
+  return undecorate([line]).text[0];
 }
 
 /**
