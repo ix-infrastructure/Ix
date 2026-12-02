@@ -470,6 +470,33 @@ describe("ingestFiles against a fake backend", () => {
     expect(backend.bulkCount).toBe(1);
   });
 
+  it("registers each gRPC service by its fully qualified name, provided and consumed", async () => {
+    // Repositories that share a service each keep its .proto; the stitcher
+    // links them on `proto:<package>.<Service>`. Shared infrastructure
+    // packages (grpc.health) would join unrelated repositories: never sent.
+    fixture(2);
+    mkdirSync(join(repo, "proto"), { recursive: true });
+    writeFileSync(join(repo, "proto", "graphstore.proto"), [
+      'syntax = "proto3";', "package ix.graphstore.v1;", "",
+      "service GraphWriter {", "  rpc LookupSourcePaths(LookupRequest) returns (LookupResponse);", "}",
+      "message LookupRequest { string path = 1; }", "message LookupResponse { repeated string paths = 1; }", "",
+    ].join("\n"), "utf8");
+    writeFileSync(join(repo, "proto", "health.proto"), [
+      'syntax = "proto3";', "package grpc.health.v1;", "service Health {", "  rpc Check(HealthCheckRequest) returns (HealthCheckResponse);", "}", "",
+    ].join("\n"), "utf8");
+    execFileSync("git", ["add", "-A"], { cwd: repo, stdio: "ignore" });
+
+    await run();
+
+    const body = backend.stitchBodies.at(-1)!;
+    const provides = body.provides as Array<{ name: string; entryNodeId: string; entryUri: string }>;
+    const consumes = body.consumes as Array<{ name: string; consumerNodeId: string }>;
+    const provided = provides.find((p) => p.name === "proto:ix.graphstore.v1.GraphWriter");
+    expect(provided?.entryUri).toBe("proto/graphstore.proto");
+    expect(consumes.find((c) => c.name === "proto:ix.graphstore.v1.GraphWriter")?.consumerNodeId).toBe(provided?.entryNodeId);
+    expect([...provides, ...consumes].some((x) => x.name.includes("grpc.health"))).toBe(false);
+  });
+
   it("refuses a second stitch to a backend still running the last one (Ix#568)", async () => {
     // The marker is written when a stitch STARTS and removed only on proof
     // nothing is running. A 500 is not proof -- ArangoDB keeps executing the
