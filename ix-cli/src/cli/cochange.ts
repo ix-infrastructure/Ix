@@ -82,9 +82,11 @@ export function parseLog(log: string): string[][] {
 export async function cochangePartners(file: string, opts: CochangeOptions = {}): Promise<{ root: string; target: string; partners: CochangePartner[] } | undefined> {
   const timeout = opts.timeoutMs ?? 5000;
   try {
-    // git names the top level by its real path; a symlinked checkout (macOS's /var) would not match.
-    const abs = realpathSync(resolve(file));
-    const top = realpathSync((await run("git", ["-C", dirname(abs), "rev-parse", "--show-toplevel"], { timeout })).stdout.trim());
+    // git names the top level by its real path; a symlinked checkout (macOS's
+    // /var) or a Windows 8.3 short name (RUNNER~1) would not match. The native
+    // realpath resolves both.
+    const abs = realpathSync.native(resolve(file));
+    const top = realpathSync.native((await run("git", ["-C", dirname(abs), "rev-parse", "--show-toplevel"], { timeout })).stdout.trim());
     if (!top) return undefined;
     const target = relative(top, abs).split("\\").join("/");
     const [log, files] = await Promise.all([
