@@ -47,13 +47,18 @@ function isFailure(line: string): boolean {
   return FAILURE.test(line) && !PASSING.test(line);
 }
 
+/** Whether any line reports a failure, an error or a crash. */
+export function hasFailure(lines: string[]): boolean {
+  return lines.some(isFailure);
+}
+
 // --- search output --------------------------------------------------------
 
 /** `path:12:text`, `path-12-text` (context), `path:text`. */
 const SEARCH_LINE = /^([^\s:][^:]*?)(?::(\d+)([:-])|-(\d+)-|:)(.*)$/;
 const PATHISH = /[/\\]|\.[A-Za-z0-9]{1,8}$/;
 /** Compiler and linter diagnostics look like matches (`path:12:5: error …`) but are not. */
-const DIAGNOSTIC = /^[^\s:]+:\d+:\d+:?\s*(?:fatal )?(?:error|warning|note|info|E\d+|W\d+)\b/i;
+const DIAGNOSTIC = /^[^\s:]+:\d+(?::\d+)?:?\s*(?:(?:fatal )?(?:[Ee]rror|ERROR|[Ww]arning|WARNING|[Nn]ote|[Ii]nfo)\b|[A-Z]{1,6}\d{2,5}\b)/;
 /** pytest node ids (`tests/x.py::test_a PASSED`) and MSBuild-style `path(12,5):` are not matches either. */
 const NOT_SEARCH = /::|^[^\s:]+\(\d+,\d+\):/;
 const GENERATED = /(^|[/\\])(node_modules|vendor|dist|build|target|\.git|__pycache__|\.next|coverage)[/\\]|(\.min\.(js|css)|\.lock|-lock\.json|\.pb\.go|_pb2\.py|\.map)$/;

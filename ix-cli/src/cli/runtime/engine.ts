@@ -1,9 +1,9 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { createHash } from "node:crypto";
-import { compactOutput, looksLikeSearch } from "./compact.js";
+import { compactOutput, hasFailure, looksLikeSearch } from "./compact.js";
 import type { RuntimeConfig } from "./config.js";
-import { dedupLines, shingleKeys } from "./dedup.js";
+import { dedupLines, isMarker, lineKeys, NEVER } from "./dedup.js";
 import type { RuntimeState } from "./state.js";
 import { addStats } from "./state.js";
 import { byteLength, joinLines, splitLines } from "./text.js";
@@ -51,7 +51,7 @@ export const MAX_TRANSFORM_BYTES = 8 * 1024 * 1024;
  * full, and is never shortened.
  */
 export function isShowCommand(command: string): boolean {
-  return /(?:^|[\s;&|(/'"])(?:ix|main\.[cm]?js)['"]?\s+show\s+[0-9a-f]{12}\b/.test(command)
+  return /(?:^|[\s;&|(/'"`$])(?:ix|main\.[cm]?js)['"]?\s+show\s+[0-9a-f]{12}\b/.test(command)
     || /runtime[\\/]out[\\/][0-9a-f]{12}\.txt/.test(command);
 }
 
@@ -65,13 +65,56 @@ export function asksAgain(state: RuntimeState, sig: string): boolean {
   return state.lastStub !== undefined && state.lastStub.sig === sig && state.n - state.lastStub.n <= 1;
 }
 
-function remember(state: RuntimeState, lines: string[]): void {
-  for (const k of shingleKeys(lines)) state.shingles.push(k);
+/**
+ * Codex: how much of one tool output the model sees in full. Codex cuts the
+ * middle of a long output (its model asks for about 4,000 tokens per call), so
+ * above this only the head and the tail count as seen. Claude Code shows a
+ * Read or a Bash output whole, or cuts it to a file the hook already skips.
+ */
+export const CODEX_VISIBLE_BYTES = 16_000;
+
+/**
+ * Which of `original`'s lines the model was sent, when it was sent `sent`: the
+ * runtime only ever drops lines and adds its own markers, so the sent lines
+ * are `original`'s in order and a walk through both finds them.
+ */
+export function sentMask(original: string[], sent: string[]): boolean[] {
+  const kept = sent.filter((l) => !isMarker(l));
+  const mask = new Array<boolean>(original.length).fill(false);
+  let j = 0;
+  for (let i = 0; i < original.length && j < kept.length; i++) {
+    if (original[i] === kept[j]) { mask[i] = true; j++; }
+  }
+  return mask;
+}
+
+/**
+ * Record what the model was sent of `lines` (all of it, or the lines `mask`
+ * marks), numbered as in `lines` itself, so a later stub cites real line
+ * numbers. With `visibleBytes`, an output the host shows only in part counts
+ * as its head and tail only -- two emissions, since they were not contiguous
+ * for the model -- so nothing the model never saw is ever stubbed.
+ */
+function remember(state: RuntimeState, lines: string[], visibleBytes?: number, mask?: boolean[]): void {
+  const keys = lineKeys(lines).map((k, i) => (mask && !mask[i] ? NEVER : k));
+  const sentBytes = lines.reduce((n, l, i) => n + (mask && !mask[i] ? 0 : byteLength(l) + 1), 0);
+  if (visibleBytes === undefined || sentBytes <= visibleBytes) {
+    state.emissions.push({ step: state.n, keys, start: 0, total: lines.length });
+    return;
+  }
+  const part = visibleBytes / 2;
+  const size = (i: number) => (mask && !mask[i] ? 0 : byteLength(lines[i]) + 1);
+  let head = 0, bytes = 0;
+  while (head < lines.length && bytes + size(head) <= part) bytes += size(head++);
+  let tail = lines.length; bytes = 0;
+  while (tail > head && bytes + size(tail - 1) <= part) bytes += size(--tail);
+  if (head > 0) state.emissions.push({ step: state.n, keys: keys.slice(0, head), start: 0, total: lines.length });
+  if (tail < lines.length) state.emissions.push({ step: state.n, keys: keys.slice(tail), start: tail, total: lines.length });
 }
 
 /** Record `text` as sent to the model, unchanged. */
-export function rememberText(state: RuntimeState, text: string): void {
-  remember(state, splitLines(text).lines);
+export function rememberText(state: RuntimeState, text: string, visibleBytes?: number): void {
+  remember(state, splitLines(text).lines, visibleBytes);
 }
 
 /**
@@ -81,11 +124,12 @@ export function rememberText(state: RuntimeState, text: string): void {
  */
 export function transformText(
   text: string, state: RuntimeState, cfg: RuntimeConfig, store: Store, sig: string, holdout = false,
+  visibleBytes?: number,
 ): TextOutcome {
   const bytesIn = byteLength(text);
   const { lines, trailingNewline } = splitLines(text);
   const passThrough = (): TextOutcome => {
-    remember(state, lines);
+    remember(state, lines, visibleBytes);
     addStats(state, "pass", bytesIn, bytesIn);
     return { bytesIn, bytesOut: bytesIn };
   };
@@ -95,10 +139,10 @@ export function transformText(
   let current = lines;
   const kinds: string[] = [];
 
-  if (cfg.dedup && state.shingles.length > 0 && !looksLikeSearch(lines)) {
-    const memo = new Set(state.shingles);
-    // The id is only needed for a stub; dedup is cheap to try first without it.
-    const probe = dedupLines(current, memo, { minRunLines: cfg.minRunLines, outputId: POINTER });
+  // Never dedup search results (which lines match is the answer) or output
+  // that reports a failure (a repeated failure must read as a failure).
+  if (cfg.dedup && state.emissions.length > 0 && !looksLikeSearch(lines) && !hasFailure(lines)) {
+    const probe = dedupLines(current, state.emissions, { minRunLines: cfg.minRunLines, outputId: POINTER });
     if (probe.collapsedLines > 0) {
       current = probe.lines;
       kinds.push("dedup");
@@ -127,11 +171,11 @@ export function transformText(
   const kind = kinds.join("+");
   if (holdout) {
     // Measured, not applied: the model gets the original.
-    remember(state, lines);
+    remember(state, lines, visibleBytes);
     addStats(state, `holdout:${kind}`, bytesIn, bytesOut);
     return { kind, bytesIn, bytesOut };
   }
-  remember(state, current);
+  remember(state, lines, visibleBytes, sentMask(lines, current));
   addStats(state, kind, bytesIn, bytesOut);
   // Asking for the same thing again right after gets the full text.
   state.lastStub = { sig, n: state.n };

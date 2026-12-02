@@ -3,35 +3,55 @@
 import { hashKey, isSignificant, normalizeLine } from "./text.js";
 
 /**
- * Content-addressed dedup: a run of lines the model was already sent in this
- * session, *in this order*, is replaced with one stub line, whichever tool
- * fetched it the first time and whichever fetches it now.
+ * Positional dedup: a run of lines that is *one contiguous slice of one
+ * earlier tool output* the model was sent is replaced with a stub that says
+ * exactly which lines of which output it repeats:
  *
- * Lines are compared as source text (`normalizeLine`) three consecutive lines
- * at a time (a window), trivial lines included, so a deleted `}` or a removed
- * file name breaks the match like any other change. A window counts only when
- * it holds at least two significant lines: three closing braces say nothing
- * about where they came from.
+ *   [ix: 40 lines identical to lines 1-40 of the output at step 3; …]
  *
- * A run is a chain of consecutive windows that were all sent before. Two
- * overlapping windows share two lines, so a chain can only be text that was
- * contiguous. Where the text changes -- lines deleted, inserted, reordered --
- * the chain breaks: what is new is printed, and a run that ends where the
- * text stops matching says so in its stub, so a deletion is never silent.
+ * Lines are compared as source text (`normalizeLine`), so `cat -n`, `nl`,
+ * `sed -n` and Read all match each other. A match is the longest slice of a
+ * single earlier output that agrees line for line -- never pieces stitched
+ * together from different places -- so text is only stubbed against text that
+ * really was contiguous, and a deletion, an insertion or a truncation shows
+ * as two stubs whose earlier line ranges do not meet, or a range that stops
+ * short of where the earlier output went on.
  */
 
-export const WINDOW = 3;
-
-/** Lines Ix itself writes; never part of a window. */
+/** Lines Ix itself writes; never matched. */
 export function isMarker(line: string): boolean {
   return /^\s*\[ix: /.test(line);
+}
+
+/**
+ * What one earlier output contributes to the memo: the step it came at, a key
+ * per line, and -- when only part of it counts as seen -- where that part
+ * starts in the whole output and how long the whole output was.
+ */
+export interface Emission {
+  step: number;
+  keys: string[];
+  /** 0-based line of the whole output where `keys` start (default 0). */
+  start?: number;
+  /** Lines in the whole output (default `keys.length`). */
+  total?: number;
+}
+
+/** The key of a line that never matches: Ix's markers, and lines the model was not sent. */
+export const NEVER = "~";
+
+/** Each line's key: its normalized text; Ix's own markers get a key that never matches. */
+export function lineKeys(lines: string[]): string[] {
+  return lines.map((l) => (isMarker(l) ? NEVER : hashKey(normalizeLine(l))));
 }
 
 export interface DedupOptions {
   /** Shortest run, in lines, worth collapsing. */
   minRunLines: number;
-  /** Where the original can be read, for the stub (`<file> (ix show <id>)`). */
+  /** Where the original can be read, for the stub (`<file> (or: ix show <id>)`). */
   outputId: string;
+  /** Candidate positions examined per line; bounds the work on repetitive text. */
+  maxCandidates?: number;
 }
 
 export interface DedupResult {
@@ -40,103 +60,81 @@ export interface DedupResult {
   collapsedLines: number;
 }
 
-/** The window key starting at line i, or undefined when the window does not count. */
-function windowKey(normalized: string[], i: number): string | undefined {
-  if (i + WINDOW > normalized.length) return undefined;
-  let significant = 0;
-  for (let k = i; k < i + WINDOW; k++) if (isSignificant(normalized[k])) significant++;
-  if (significant < 2) return undefined;
-  return hashKey(normalized.slice(i, i + WINDOW).join("\n"));
-}
-
-/**
- * Window keys of text the model is about to receive, so that later tool
- * results can be matched against it. Ix's marker lines split the text: no
- * window spans one, since the lines on either side were not adjacent.
- */
-export function shingleKeys(lines: string[]): string[] {
-  const keys: string[] = [];
-  let segment: string[] = [];
-  const flush = () => {
-    for (let i = 0; i + WINDOW <= segment.length; i++) {
-      const k = windowKey(segment, i);
-      if (k) keys.push(k);
-    }
-    segment = [];
-  };
-  for (const l of lines) {
-    if (isMarker(l)) flush(); else segment.push(normalizeLine(l));
-  }
-  flush();
-  return keys;
-}
-
 /** The source line number a decorated line names (`  12\t…`, `12: …`, `path:12:…`), when it names one. */
 export function sourceLineNumber(line: string): number | undefined {
   const m = /^[^\s:]+:(\d+)[:-]/.exec(line) ?? /^[^\s:]*[./][^\s:]*?-(\d+)-/.exec(line) ?? /^\s*(\d+)(?:\t|: |:\t)/.exec(line);
   return m ? Number(m[1]) : undefined;
 }
 
-/** What follows a collapsed run: the end of the output, new text, or more known text that did not follow it before (a deletion). */
-export type After = "end" | "changed" | "gap";
-
-export function stubLine(lines: string[], from: number, to: number, outputId: string, after: After): string {
+export function stubLine(
+  lines: string[], from: number, to: number, outputId: string, step: number, earlierFrom: number, earlierTo: number,
+  earlierLength: number,
+): string {
   const count = to - from + 1;
   const a = sourceLineNumber(lines[from]);
   const b = sourceLineNumber(lines[to]);
   const where = a !== undefined && b !== undefined && b >= a ? ` (source lines ${a}-${b})` : "";
-  const note = after === "gap"
-    ? "; the next lines were not next to these before (lines may have been removed between them)"
-    : after === "changed" ? "; the lines after them are new or changed" : "";
-  const suffix = note;
-  return `[ix: ${count} unchanged lines${where} already shown earlier in this session${suffix}; full output: ${outputId}]`;
+  return `[ix: ${count} lines${where} identical to lines ${earlierFrom + 1}-${earlierTo + 1} of the ${earlierLength}-line `
+    + `output at step ${step}; full output: ${outputId}]`;
 }
 
 /**
- * Collapse the runs of `lines` the session memo already holds. Never compares
- * an output with itself: only windows sent by earlier tool results count.
+ * Collapse the runs of `lines` that repeat, in order, a slice of one earlier
+ * emission. Never compares an output with itself.
  */
-export function dedupLines(lines: string[], memo: ReadonlySet<string>, opts: DedupOptions): DedupResult {
-  const normalized = lines.map(normalizeLine);
-  const known: boolean[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const k = windowKey(normalized, i);
-    known.push(k !== undefined && memo.has(k) && !lines.slice(i, i + WINDOW).some(isMarker));
+export function dedupLines(lines: string[], memo: readonly Emission[], opts: DedupOptions): DedupResult {
+  const keys = lineKeys(lines);
+  const significant = lines.map((l) => !isMarker(l) && isSignificant(normalizeLine(l)));
+  // Where each significant line of this output occurs in earlier emissions, newest first.
+  const wanted = new Set(keys.filter((_, i) => significant[i]));
+  const index = new Map<string, { e: number; j: number }[]>();
+  for (let e = memo.length - 1; e >= 0; e--) {
+    const em = memo[e].keys;
+    for (let j = 0; j < em.length; j++) {
+      const k = em[j];
+      if (k === NEVER || !wanted.has(k)) continue;
+      const list = index.get(k);
+      if (list) list.push({ e, j }); else index.set(k, [{ e, j }]);
+    }
   }
-
-  // Runs: maximal chains of consecutive known windows, as [firstLine, lastLine].
-  const runs: [number, number][] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!known[i]) continue;
-    let j = i;
-    while (j + 1 < lines.length && known[j + 1]) j++;
-    runs.push([i, j + WINDOW - 1]);
-    i = j;
-  }
+  const maxCandidates = opts.maxCandidates ?? 64;
 
   const out: string[] = [];
   let collapsed = 0;
-  let next = 0;
-  for (let r = 0; r < runs.length; r++) {
-    const [start, to] = runs[r];
-    // Runs that overlap (one's last window reaches into the next): the later
-    // one starts where the earlier one ended.
-    const from = Math.max(start, next);
-    if (to < from) continue;
-    while (next < from) out.push(lines[next++]);
-    const length = to - from + 1;
-    if (length >= opts.minRunLines) {
-      // The chain broke right after `to` while more of the output follows: the
-      // text there is not what came next before. When known text resumes at
-      // once, what came between before is gone: a deletion.
-      const after: After = to + 1 >= lines.length ? "end" : runs[r + 1] && runs[r + 1][0] <= to + 1 ? "gap" : "changed";
-      out.push(stubLine(lines, from, to, opts.outputId, after));
-      collapsed += length;
-    } else {
-      for (let k = from; k <= to; k++) out.push(lines[k]);
+  /** Where the lines just printed as they were began: a match may reach back over them. */
+  let rawFrom = 0;
+  let i = 0;
+  while (i < lines.length) {
+    let best: { e: number; j: number; len: number } | undefined;
+    if (significant[i]) {
+      for (const c of (index.get(keys[i]) ?? []).slice(0, maxCandidates)) {
+        const em = memo[c.e].keys;
+        let len = 0;
+        while (i + len < lines.length && c.j + len < em.length && keys[i + len] !== NEVER && keys[i + len] === em[c.j + len]) len++;
+        if (!best || len > best.len) best = { ...c, len };
+      }
     }
-    next = to + 1;
+    // A run must be long, and hold enough distinct text to say where it came from.
+    if (best && best.len >= opts.minRunLines && significant.slice(i, i + best.len).filter(Boolean).length >= 3) {
+      const em = memo[best.e];
+      // A match starts on a significant line; the blank or brace lines just
+      // before it belong to it too when they came right before it earlier.
+      let back = 0;
+      while (i - back - 1 >= rawFrom && best.j - back - 1 >= 0 && keys[i - back - 1] !== NEVER
+        && keys[i - back - 1] === em.keys[best.j - back - 1]) back++;
+      out.splice(out.length - back, back);
+      const from = i - back;
+      const to = i + best.len - 1;
+      const offset = em.start ?? 0;
+      out.push(stubLine(lines, from, to, opts.outputId, em.step, offset + best.j - back, offset + best.j + best.len - 1,
+        em.total ?? em.keys.length));
+      collapsed += to - from + 1;
+      i = to + 1;
+      rawFrom = i;
+    } else {
+      out.push(lines[i]);
+      i++;
+    }
   }
-  while (next < lines.length) out.push(lines[next++]);
   return { lines: out, collapsedLines: collapsed };
 }

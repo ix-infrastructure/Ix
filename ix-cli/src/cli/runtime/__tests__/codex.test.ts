@@ -112,7 +112,7 @@ describe.skipIf(!posix)("ix x", () => {
     const e = env();
     const file = Array.from({ length: 80 }, (_, i) => `  const value${i} = compute${i}(input, options${i});`).join("\n");
     expect(processExecOutput(file, { session: "s", command: "cat a.ts", env: e })).toBe(file);
-    expect(processExecOutput(file, { session: "s", command: "cat a.ts", env: e })).toMatch(/^\[ix: 80 unchanged lines already shown/);
+    expect(processExecOutput(file, { session: "s", command: "cat a.ts", env: e })).toMatch(/^\[ix: 80 lines identical to lines 1-80 of the 80-line output at step 1/);
     expect(processExecOutput(file, { command: "cat a.ts", env: e })).toBe(file);
     expect(processExecOutput(file, { session: "s", command: "cat a.ts", env: { ...e, IX_RT: "0" } })).toBe(file);
   });

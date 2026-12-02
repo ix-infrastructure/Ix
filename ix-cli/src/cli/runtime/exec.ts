@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { runtimeConfig, armFor } from "./config.js";
-import { asksAgain, isShowCommand, rememberText, requestSignature, transformText } from "./engine.js";
+import { asksAgain, CODEX_VISIBLE_BYTES, isShowCommand, rememberText, requestSignature, transformText } from "./engine.js";
 import type { Store } from "./engine.js";
 import { loadRuntimeState, runtimeStatePath, saveRuntimeState } from "./state.js";
 import { originalPointer, saveOriginal } from "./store.js";
@@ -35,6 +35,8 @@ export interface ExecOptions {
 const MAX_CAPTURE = 64 * 1024 * 1024;
 /** How long to keep reading after the shell exits, for output already in flight. */
 const DRAIN_MS = 200;
+/** After a forwarded signal, how long the command gets to print and exit before its partial output is printed. */
+const SIGNAL_GRACE_MS = 1000;
 
 export function parseExecArgs(argv: string[]): ExecOptions | undefined {
   let session: string | undefined;
@@ -68,6 +70,8 @@ export interface RunHandle {
   kill(signal: NodeJS.Signals): void;
   /** What the command has printed so far. */
   partial(): string;
+  /** Whether the command has already exited. */
+  exited(): boolean;
 }
 
 export function startCaptured(command: string, shell: string, env: NodeJS.ProcessEnv): RunHandle {
@@ -109,6 +113,7 @@ export function startCaptured(command: string, shell: string, env: NodeJS.Proces
     done,
     kill: (signal) => { try { child.kill(signal); } catch { /* already gone */ } },
     partial: text,
+    exited: () => child.exitCode !== null || child.signalCode !== null,
   };
 }
 
@@ -130,14 +135,15 @@ export function processExecOutput(output: string, opts: ExecOptions, store?: Sto
       // The original the model asked for, or the same command again right
       // after a shortened answer: it gets the output whole.
       state.lastStub = undefined;
-      rememberText(state, output);
+      rememberText(state, output, CODEX_VISIBLE_BYTES);
       if (opts.session) saveRuntimeState(file, state);
       return output;
     }
     const holdout = armFor(opts.session, cfg.holdout) === "holdout";
     // Without a session there is nothing to dedup against: compaction only.
     const effective = opts.session ? cfg : { ...cfg, dedup: false, rereads: false };
-    const o = transformText(output, state, effective, store ?? { save: (t: string) => { const id = saveOriginal(t, env); return id === undefined ? undefined : originalPointer(id, env); } }, sig, holdout);
+    const o = transformText(output, state, effective, store ?? { save: (t: string) => { const id = saveOriginal(t, env); return id === undefined ? undefined : originalPointer(id, env); } }, sig, holdout,
+      CODEX_VISIBLE_BYTES);
     if (opts.session) saveRuntimeState(file, state);
     appendHookLog(env.IX_HOOK_LOG, {
       ts: new Date().toISOString(), hook: "runtime", host: "codex", tool: "Bash", arm: holdout ? "holdout" : "runtime",
@@ -152,15 +158,27 @@ export function processExecOutput(output: string, opts: ExecOptions, store?: Sto
 export async function runExecProcess(opts: ExecOptions): Promise<void> {
   const env = opts.env ?? process.env;
   const run = startCaptured(opts.command, opts.shell ?? execShell(env), env);
-  // Killed or interrupted (a timeout, a user): pass the signal on, and print
-  // what the command printed so far, as it was, so nothing is lost.
+  let exited = false;
+  let printed = false;
+  const print = (text: string, status: number) => {
+    if (printed) return;
+    printed = true;
+    process.stdout.write(text, () => process.exit(status));
+  };
+  // Killed or interrupted (a timeout, a user): pass the signal on, give the
+  // command a moment to finish what it prints on the way out, then print what
+  // it printed, as it was. A signal after the command has exited changes
+  // nothing: its own status and output stand.
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.once(signal, () => {
+      if (exited || run.exited()) return;
       run.kill(signal);
-      process.stdout.write(run.partial(), () => process.exit(signalStatus(signal)));
+      const grace = setTimeout(() => print(run.partial(), signalStatus(signal)), SIGNAL_GRACE_MS);
+      void run.done.then(({ output }) => { clearTimeout(grace); print(output, signalStatus(signal)); });
     });
   }
   const { output, status } = await run.done;
-  const text = processExecOutput(output, opts);
-  process.stdout.write(text, () => process.exit(status));
+  exited = true;
+  if (printed) return;
+  print(processExecOutput(output, opts), status);
 }

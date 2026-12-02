@@ -91,7 +91,7 @@ Reads the host's hook JSON on stdin. Claude Code: after Bash, Read and Grep it m
 the model a shorter result in place of the tool's own, through
 hookSpecificOutput.updatedToolOutput:
 
-  - lines already shown earlier in the session collapse to one stub line;
+  - a slice of an earlier output collapses to one line naming its range;
   - an exact re-read of an unchanged file range becomes a one-line stub;
   - search output is grouped by file with counts, generated and vendored
     matches folded;
@@ -102,9 +102,10 @@ hookSpecificOutput.updatedToolOutput:
 
 Each replaced result names the original's file (<IX_HOME>/runtime/out) and
 \`ix show <id>\`, which print it whole; asking for the same thing again right
-after a shortened answer gets it in full. Known lines collapse only where
-they match what was sent in the same order, and a stub says when the lines
-after it are new, changed or no longer next to it. A result is
+after a shortened answer gets it in full. A run collapses only when it is
+one contiguous slice of one earlier output, and its stub names that output's
+step and line range, so a deletion or a cut shows as a gap between ranges.
+Search results and output that reports a failure are never deduplicated. A result is
 never made longer. On PreCompact, PostCompact and a compacted or cleared
 SessionStart it forgets what the model was sent.
 

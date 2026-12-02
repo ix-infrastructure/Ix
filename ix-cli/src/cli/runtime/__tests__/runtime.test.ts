@@ -6,7 +6,10 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { compactOutput, compactSearch, compactTestLog } from "../compact.js";
 import { armFor, runtimeConfig } from "../config.js";
-import { dedupLines, shingleKeys, sourceLineNumber } from "../dedup.js";
+import { dedupLines, lineKeys, sourceLineNumber } from "../dedup.js";
+import type { Emission } from "../dedup.js";
+
+const memoOf = (...outputs: string[][]): Emission[] => outputs.map((o, k) => ({ step: k + 1, keys: lineKeys(o) }));
 import { transformRead, transformText } from "../engine.js";
 import type { Store } from "../engine.js";
 import { handleClaudeRuntimeEvent } from "../hook.js";
@@ -46,34 +49,36 @@ describe("text primitives", () => {
 });
 
 describe("dedupLines", () => {
-  it("collapses a run the session already received, whichever tool printed it", () => {
+  it("collapses a slice the session already received, whichever tool printed it, and says which", () => {
     const file = source(40);
-    const memo = new Set(shingleKeys(file.map((l, i) => `${i + 1}: ${l}`)));
+    const memo = memoOf(file.map((l, i) => `${i + 1}: ${l}`));
     const catN = file.map((l, i) => `${String(i + 1).padStart(6)}\t${l}`);
     const r = dedupLines(catN, memo, { minRunLines: 8, outputId: "abc123abc123" });
     expect(r.collapsedLines).toBe(40);
-    expect(r.lines).toHaveLength(1);
-    expect(r.lines[0]).toMatch(/^\[ix: 40 unchanged lines \(source lines 1-40\) already shown .*full output: abc123abc123\]$/);
+    expect(r.lines).toEqual([
+      "[ix: 40 lines (source lines 1-40) identical to lines 1-40 of the 40-line output at step 1; full output: abc123abc123]",
+    ]);
   });
 
-  it("keeps new lines and collapses only the known run around them", () => {
+  it("keeps new lines and names both slices around them", () => {
     const file = source(30);
-    const memo = new Set(shingleKeys(file));
     const edited = [...file.slice(0, 15), "  const brandNew = somethingElse(42);", ...file.slice(15)];
-    const r = dedupLines(edited, memo, { minRunLines: 8, outputId: "x".repeat(12) });
-    expect(r.lines.some((l) => l.includes("brandNew"))).toBe(true);
-    expect(r.collapsedLines).toBeGreaterThan(20);
+    const r = dedupLines(edited, memoOf(file), { minRunLines: 8, outputId: "x" });
+    expect(r.lines).toEqual([
+      "[ix: 15 lines identical to lines 1-15 of the 30-line output at step 1; full output: x]",
+      "  const brandNew = somethingElse(42);",
+      "[ix: 15 lines identical to lines 16-30 of the 30-line output at step 1; full output: x]",
+    ]);
   });
 
   it("never collapses a short run, or text the session has not received", () => {
-    const memo = new Set(shingleKeys(source(5)));
-    expect(dedupLines(source(5), memo, { minRunLines: 8, outputId: "x" }).collapsedLines).toBe(0);
-    expect(dedupLines(source(30, "g"), new Set(shingleKeys(source(30))), { minRunLines: 8, outputId: "x" }).collapsedLines).toBe(0);
+    expect(dedupLines(source(5), memoOf(source(5)), { minRunLines: 8, outputId: "x" }).collapsedLines).toBe(0);
+    expect(dedupLines(source(30, "g"), memoOf(source(30)), { minRunLines: 8, outputId: "x" }).collapsedLines).toBe(0);
   });
 
   it("does not treat lone braces and blank lines as known text", () => {
     const trivial = Array.from({ length: 30 }, (_, i) => (i % 2 ? "}" : ""));
-    expect(dedupLines(trivial, new Set(shingleKeys(trivial)), { minRunLines: 8, outputId: "x" }).collapsedLines).toBe(0);
+    expect(dedupLines(trivial, memoOf(trivial), { minRunLines: 8, outputId: "x" }).collapsedLines).toBe(0);
   });
 });
 
@@ -128,7 +133,7 @@ describe("engine", () => {
     const first = transformText(text, state, cfg, store, "s1");
     expect(first.text).toBeUndefined();
     const second = transformText(text, state, cfg, store, "s2");
-    expect(second.text).toMatch(/^\[ix: 60 unchanged lines already shown/);
+    expect(second.text).toMatch(/^\[ix: 60 lines identical to lines 1-60 of the 60-line output at step 0/);
     expect(second.bytesOut).toBeLessThan(second.bytesIn / 10);
     expect(store.saved[0]).toBe(text);
     expect(state.lastStub?.sig).toBe("s2");
@@ -251,7 +256,7 @@ describe("ix hook runtime --host claude", () => {
       stdout: catN, stderr: "", interrupted: false, isImage: false, noOutputExpected: false,
     }), { host: "claude", env: e });
     const replaced = JSON.parse(out!).hookSpecificOutput.updatedToolOutput;
-    expect(replaced.stdout).toMatch(/\[ix: 100 unchanged lines \(source lines 1-100\)/);
+    expect(replaced.stdout).toMatch(/\[ix: 100 lines \(source lines 1-100\) identical to lines 1-100 of the 100-line output at step 1/);
     expect(replaced).toMatchObject({ stderr: "", interrupted: false, isImage: false, noOutputExpected: false });
   });
 

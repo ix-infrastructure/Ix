@@ -35,6 +35,9 @@ export interface RuntimeHookOptions {
 
 const RESET_SOURCES = new Set(["compact", "clear"]);
 
+/** Characters of Bash output Claude Code hands a hook before it cuts the rest to a file. */
+const CLAUDE_BASH_CAP = 30_000;
+
 function record(v: unknown): Record<string, unknown> | undefined {
   return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 }
@@ -54,6 +57,12 @@ export function answerClaudeTool(
     if (typeof command === "string" && isShowCommand(command)) {
       // The original the model asked for: never shortened again.
       for (const field of ["stdout", "stderr"] as const) if (typeof tr[field] === "string") rememberText(state, tr[field] as string);
+      return { outcomes: [] };
+    }
+    // Claude Code cut the output and kept the rest on disk: the hook sees only
+    // a prefix and the model a short preview. Nothing here is the full output,
+    // and nothing may be recorded as seen.
+    if (typeof tr.persistedOutputPath === "string" || (typeof tr.stdout === "string" && tr.stdout.length >= CLAUDE_BASH_CAP)) {
       return { outcomes: [] };
     }
     const outcomes: TextOutcome[] = [];
