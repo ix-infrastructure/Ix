@@ -1,8 +1,8 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import type { IxClient } from "../../client/api.js";
-import { featureOff, markFeatureOff, routeMissing } from "../../client/features.js";
 import { relativePath } from "../format.js";
+import { degreeCounts } from "./degree-counts.js";
 import type { EntityLocation } from "./facts.js";
 
 /**
@@ -248,7 +248,7 @@ export async function collectRelatedFiles(
   // importer of every file. A backend without the route, or a count it does
   // not give, falls back to that expand for the files concerned.
   const fileIds = pool.map(([path]) => fileNodes.get(path)?.id).filter((id): id is string => !!id);
-  const counted = await importDegrees(client, fileIds);
+  const counted = await degreeCounts(client, fileIds, { direction: "both", predicates: ["IMPORTS"] });
   const degrees = await mapLimit(pool, async ([path]) => {
     const file = fileNodes.get(path);
     if (!file) return undefined;
@@ -308,30 +308,4 @@ async function mapLimit<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<
 
 function cmp(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-const DEGREE_UNUSABLE_TTL_MS = 10 * 60 * 1000;
-
-/**
- * Distinct IMPORTS neighbours of each file, in one request; empty (so every
- * file is expanded instead) when the backend lacks /v1/degree, fails, or cut
- * its answer short.
- */
-async function importDegrees(client: Partial<Pick<IxClient, "degree" | "endpoint">>, ids: string[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (ids.length === 0 || typeof client.degree !== "function") return out;
-  const degree = client.degree.bind(client);
-  const endpoint = String(client.endpoint);
-  if (featureOff("degree", endpoint)) return out;
-  try {
-    const res = await degree([...new Set(ids)], { direction: "both", predicates: ["IMPORTS"], distinct: true });
-    if (!res || res.truncated === true || typeof res.counts !== "object" || res.counts === null) return out;
-    for (const [id, n] of Object.entries(res.counts)) {
-      if (typeof n === "number" && Number.isFinite(n) && n >= 0) out.set(id, n);
-    }
-  } catch (err) {
-    // As `ix rank` does: a backend without the route is not asked again soon.
-    if (routeMissing("degree", err)) markFeatureOff("degree", endpoint, DEGREE_UNUSABLE_TTL_MS);
-  }
-  return out;
 }
