@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { runtimeConfig, armFor } from "./config.js";
-import { asksAgain, CODEX_VISIBLE_BYTES, isShowCommand, rememberText, requestSignature, transformText } from "./engine.js";
+import { asksAgain, CODEX_VISIBLE_BYTES, isSearchCommand, isShowCommand, rememberText, requestLabel, requestSignature, transformText } from "./engine.js";
 import type { Store } from "./engine.js";
 import { loadRuntimeState, runtimeStatePath, saveRuntimeState } from "./state.js";
 import { originalPointer, saveOriginal } from "./store.js";
@@ -135,7 +135,7 @@ export function processExecOutput(output: string, opts: ExecOptions, store?: Sto
       // The original the model asked for, or the same command again right
       // after a shortened answer: it gets the output whole.
       state.lastStub = undefined;
-      rememberText(state, output, CODEX_VISIBLE_BYTES);
+      rememberText(state, output, CODEX_VISIBLE_BYTES, requestLabel(opts.command));
       if (opts.session) saveRuntimeState(file, state);
       return output;
     }
@@ -143,7 +143,7 @@ export function processExecOutput(output: string, opts: ExecOptions, store?: Sto
     // Without a session there is nothing to dedup against: compaction only.
     const effective = opts.session ? cfg : { ...cfg, dedup: false, rereads: false };
     const o = transformText(output, state, effective, store ?? { save: (t: string) => { const id = saveOriginal(t, env); return id === undefined ? undefined : originalPointer(id, env); } }, sig, holdout,
-      CODEX_VISIBLE_BYTES);
+      CODEX_VISIBLE_BYTES, { label: requestLabel(opts.command), search: isSearchCommand(opts.command) });
     if (opts.session) saveRuntimeState(file, state);
     appendHookLog(env.IX_HOOK_LOG, {
       ts: new Date().toISOString(), hook: "runtime", host: "codex", tool: "Bash", arm: holdout ? "holdout" : "runtime",
@@ -169,9 +169,13 @@ export async function runExecProcess(opts: ExecOptions): Promise<void> {
   // command a moment to finish what it prints on the way out, then print what
   // it printed, as it was. A signal after the command has exited changes
   // nothing: its own status and output stand.
+  // A repeated signal (a second Ctrl-C, a supervisor's retry) must not take
+  // the default action and lose the output: the first one is being handled.
+  let signalled = false;
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
-    process.once(signal, () => {
-      if (exited || run.exited()) return;
+    process.on(signal, () => {
+      if (signalled || exited || run.exited()) return;
+      signalled = true;
       run.kill(signal);
       const grace = setTimeout(() => print(run.partial(), signalStatus(signal)), SIGNAL_GRACE_MS);
       void run.done.then(({ output }) => { clearTimeout(grace); print(output, signalStatus(signal)); });

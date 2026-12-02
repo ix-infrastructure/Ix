@@ -5,7 +5,7 @@ import { claudeCodeAdapter } from "../hook/hosts/claude.js";
 import { runHookMain, withDeadline } from "../hook/io.js";
 import { armFor, runtimeConfig } from "./config.js";
 import type { RuntimeConfig } from "./config.js";
-import { asksAgain, isShowCommand, rememberText, requestSignature, transformRead, transformText } from "./engine.js";
+import { asksAgain, isSearchCommand, isShowCommand, rememberText, requestLabel, requestSignature, transformRead, transformText } from "./engine.js";
 import type { Store, TextOutcome } from "./engine.js";
 import { forgetContext, loadRuntimeState, runtimeStatePath, saveRuntimeState } from "./state.js";
 import type { RuntimeState } from "./state.js";
@@ -44,6 +44,27 @@ function record(v: unknown): Record<string, unknown> | undefined {
 
 interface ToolAnswer { output?: Record<string, unknown>; outcomes: TextOutcome[] }
 
+/**
+ * Claude Code cut a Bash output and kept the rest on disk: the hook sees only
+ * a prefix and the model a short preview. Nothing in it is the full output,
+ * and nothing in it may be recorded as seen.
+ */
+function claudeCutOutput(tool: string, tr: Record<string, unknown> | undefined): boolean {
+  return tool === "Bash" && !!tr
+    && (typeof tr.persistedOutputPath === "string" || (typeof tr.stdout === "string" && tr.stdout.length >= CLAUDE_BASH_CAP));
+}
+
+/** How later stubs name a Read: its file, and the range when it was one. */
+function readLabel(file: Record<string, unknown>, input: unknown): string | undefined {
+  const path = typeof file.filePath === "string" ? file.filePath : undefined;
+  if (!path) return undefined;
+  const i = record(input);
+  const ranged = i && (i.offset !== undefined || i.limit !== undefined);
+  const start = Number(file.startLine);
+  const n = Number(file.numLines);
+  return ranged && Number.isFinite(start) && Number.isFinite(n) ? `Read ${path} lines ${start}-${start + n - 1}` : `Read ${path}`;
+}
+
 /** The replacement for a Claude Code tool result, or no output when it goes through as it is. */
 export function answerClaudeTool(
   tool: string, input: unknown, response: unknown, state: RuntimeState, cfg: RuntimeConfig, store: Store, holdout: boolean,
@@ -56,22 +77,20 @@ export function answerClaudeTool(
     const command = record(input)?.command;
     if (typeof command === "string" && isShowCommand(command)) {
       // The original the model asked for: never shortened again.
-      for (const field of ["stdout", "stderr"] as const) if (typeof tr[field] === "string") rememberText(state, tr[field] as string);
+      for (const field of ["stdout", "stderr"] as const) {
+        if (typeof tr[field] === "string" && tr[field] !== "") rememberText(state, tr[field] as string, undefined, requestLabel(command));
+      }
       return { outcomes: [] };
     }
-    // Claude Code cut the output and kept the rest on disk: the hook sees only
-    // a prefix and the model a short preview. Nothing here is the full output,
-    // and nothing may be recorded as seen.
-    if (typeof tr.persistedOutputPath === "string" || (typeof tr.stdout === "string" && tr.stdout.length >= CLAUDE_BASH_CAP)) {
-      return { outcomes: [] };
-    }
+    if (claudeCutOutput(tool, tr)) return { outcomes: [] };
+    const info = typeof command === "string" ? { label: requestLabel(command), search: isSearchCommand(command) } : {};
     const outcomes: TextOutcome[] = [];
     const next: Record<string, unknown> = { ...tr };
     let changed = false;
     for (const field of ["stdout", "stderr"] as const) {
       const text = tr[field];
       if (typeof text !== "string" || text === "") continue;
-      const o = transformText(text, state, cfg, store, sig, holdout);
+      const o = transformText(text, state, cfg, store, sig, holdout, undefined, info);
       outcomes.push(o);
       if (o.text !== undefined) { next[field] = o.text; changed = true; }
     }
@@ -82,19 +101,21 @@ export function answerClaudeTool(
     const file = record(tr.file);
     if (typeof file?.filePath === "string" && isShowCommand(file.filePath)) {
       // A stored original the model asked for: never shortened again.
-      if (typeof file.content === "string") rememberText(state, file.content);
+      if (typeof file.content === "string") rememberText(state, file.content, undefined, readLabel(file, input));
       return { outcomes: [] };
     }
     if (tr.type !== "text" || !file || typeof file.content !== "string") return { outcomes: [] };
     const key = `${String(file.filePath)}|${String(file.startLine)}|${String(file.numLines)}`;
-    const o = transformRead(key, file.content, state, cfg, store, sig, holdout);
+    const o = transformRead(key, file.content, state, cfg, store, sig, holdout, readLabel(file, input));
     if (o.text === undefined) return { outcomes: [o] };
     return { output: { ...tr, file: { ...file, content: o.text, numLines: 1 } }, outcomes: [o] };
   }
 
   if (tool === "Grep") {
     if (typeof tr.content !== "string" || tr.content === "") return { outcomes: [] };
-    const o = transformText(tr.content, state, cfg, store, sig, holdout);
+    const pattern = record(input)?.pattern;
+    const label = requestLabel(typeof pattern === "string" ? `Grep ${pattern}` : undefined);
+    const o = transformText(tr.content, state, cfg, store, sig, holdout, undefined, { label, search: true });
     if (o.text === undefined) return { outcomes: [o] };
     return { output: { ...tr, content: o.text, numLines: o.text.split("\n").length }, outcomes: [o] };
   }
@@ -131,12 +152,18 @@ export function handleClaudeRuntimeEvent(raw: string, opts: RuntimeHookOptions):
   const sig = requestSignature(event.toolName, p.tool_input);
 
   let answer: ToolAnswer;
+  const tr = record(p.tool_response);
   if (asksAgain(state, sig)) {
-    // The model asked again right after a stub: it wants the full text.
+    // The model asked again right after a stub: it wants the full text. What
+    // Claude Code cut to a file was not seen, whatever was asked.
     state.lastStub = undefined;
-    const tr = record(p.tool_response);
-    for (const v of [tr?.stdout, tr?.stderr, tr?.content, record(tr?.file)?.content]) {
-      if (typeof v === "string") rememberText(state, v);
+    if (!claudeCutOutput(event.toolName, tr)) {
+      const input = record(p.tool_input);
+      const label = requestLabel(typeof input?.command === "string" ? input.command
+        : typeof input?.file_path === "string" ? `Read ${input.file_path}` : undefined);
+      for (const v of [tr?.stdout, tr?.stderr, tr?.content, record(tr?.file)?.content]) {
+        if (typeof v === "string" && v !== "") rememberText(state, v, undefined, label);
+      }
     }
     answer = { outcomes: [] };
   } else {

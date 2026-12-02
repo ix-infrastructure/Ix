@@ -15,11 +15,19 @@ export type CompactKind = "search" | "test" | "long";
 export interface CompactResult {
   kind: CompactKind;
   lines: string[];
+  /** For each output line, the index of the input line it is, or -1 for Ix's own marker lines. */
+  from: number[];
 }
 
 export interface CompactOptions {
   /** Below this many bytes an output is left alone. */
   minBytes: number;
+  /**
+   * The request was a search (the Grep tool, or rg / grep / ag / git grep).
+   * Only then is output compacted as search results: compiler and linter
+   * output has the same `path:line:` shape and must never be read as matches.
+   */
+  search?: boolean;
   /**
    * Above this many bytes an output nothing recognises gets head + failures +
    * tail; undefined: never. Off by default: an output nothing recognises is
@@ -111,7 +119,8 @@ function lineList(numbers: number[]): string {
 export function compactSearch(lines: string[]): CompactResult | undefined {
   if (lines.filter((l) => l.trim() !== "").length < 8 || !looksLikeSearch(lines)) return undefined;
   const hits = new Map<number, SearchHit>();
-  lines.forEach((l, i) => { const h = parseSearchLine(l); if (h) hits.set(i, h); });
+  // A line that reports a failure is never folded into a count, whatever its shape.
+  lines.forEach((l, i) => { const h = isFailure(l) ? undefined : parseSearchLine(l); if (h) hits.set(i, h); });
 
   const byFile = new Map<string, number[]>();
   for (const [i, h] of hits) {
@@ -156,25 +165,28 @@ export function compactSearch(lines: string[]): CompactResult | undefined {
   }
 
   const out: string[] = [];
+  const from: number[] = [];
   lines.forEach((l, i) => {
     const h = hits.get(i);
-    if (!h) { out.push(l); return; }
-    if (keep.has(i)) out.push(l);
+    if (!h) { out.push(l); from.push(i); return; }
+    if (keep.has(i)) { out.push(l); from.push(i); }
     const note = summaryAfter.get(i);
-    if (note) out.push(...note.split("\n"));
+    if (note) for (const n of note.split("\n")) { out.push(n); from.push(-1); }
   });
   const hidden = shownFiles.slice(MAX_FILES);
   if (hidden.length > 0) {
     const n = hidden.reduce((acc, p) => acc + byFile.get(p)!.length, 0);
     const names = hidden.slice(0, 50).map((p) => `${p} (${byFile.get(p)!.length})`).join(", ");
     out.push(`[ix: +${n} matches in ${hidden.length} more files: ${names}${hidden.length > 50 ? ", …" : ""}]`);
+    from.push(-1);
   }
   if (real.length > 0 && generated.size > 0) {
     const n = [...generated].reduce((acc, p) => acc + byFile.get(p)!.length, 0);
     const names = [...generated].slice(0, 20).map((p) => `${p} (${byFile.get(p)!.length})`).join(", ");
     out.push(`[ix: ${n} matches in ${generated.size} generated or vendored files: ${names}${generated.size > 20 ? ", …" : ""}]`);
+    from.push(-1);
   }
-  return { kind: "search", lines: out };
+  return { kind: "search", lines: out, from };
 }
 
 // --- test, build and log output -------------------------------------------
@@ -221,37 +233,40 @@ function keepFailuresAndEnds(lines: string[], head: number, tail: number): Set<n
   return keep;
 }
 
-function render(lines: string[], keep: Set<number>): string[] {
+function render(lines: string[], keep: Set<number>): { lines: string[]; from: number[] } {
   const out: string[] = [];
+  const from: number[] = [];
   let skipped = 0;
+  const marker = () => { out.push(`[ix: ${skipped} lines omitted]`); from.push(-1); skipped = 0; };
   for (let i = 0; i < lines.length; i++) {
     if (keep.has(i)) {
-      if (skipped > 0) { out.push(`[ix: ${skipped} lines omitted]`); skipped = 0; }
+      if (skipped > 0) marker();
       out.push(lines[i]);
+      from.push(i);
     } else {
       skipped++;
     }
   }
-  if (skipped > 0) out.push(`[ix: ${skipped} lines omitted]`);
-  return out;
+  if (skipped > 0) marker();
+  return { lines: out, from };
 }
 
 /** Test runner, compiler and build output: every failure with its context and stack, the head, the summary; not what passed. */
 export function compactTestLog(lines: string[]): CompactResult | undefined {
   if (lines.length < 40 || !looksLikeRunner(lines)) return undefined;
-  return { kind: "test", lines: render(lines, keepFailuresAndEnds(lines, HEAD, TAIL)) };
+  return { kind: "test", ...render(lines, keepFailuresAndEnds(lines, HEAD, TAIL)) };
 }
 
 /** Anything else that is very long: its head, its errors, its tail. */
 export function compactLong(lines: string[]): CompactResult | undefined {
   if (lines.length < 200) return undefined;
-  return { kind: "long", lines: render(lines, keepFailuresAndEnds(lines, 80, 80)) };
+  return { kind: "long", ...render(lines, keepFailuresAndEnds(lines, 80, 80)) };
 }
 
 /**
  * The first compactor that recognises `text` and saves enough, or undefined.
- * Test and build output is tried first: runner output often looks like
- * `path:line` matches. "Enough" is a quarter of the bytes: below that the
+ * Test and build output is tried first; search compaction only applies to a
+ * search request (`opts.search`). "Enough" is a quarter of the bytes: below that the
  * marker and the risk of a second look are not worth it.
  */
 export function compactOutput(lines: string[], opts: CompactOptions = DEFAULT_COMPACT_OPTIONS): CompactResult | undefined {
@@ -259,7 +274,7 @@ export function compactOutput(lines: string[], opts: CompactOptions = DEFAULT_CO
   if (bytes < opts.minBytes) return undefined;
   const candidates = [
     () => compactTestLog(lines),
-    () => compactSearch(lines),
+    () => (opts.search ? compactSearch(lines) : undefined),
     () => (opts.longBytes !== undefined && bytes >= opts.longBytes ? compactLong(lines) : undefined),
   ];
   for (const make of candidates) {

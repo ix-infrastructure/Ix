@@ -145,7 +145,7 @@ describe("engine", () => {
     const file = source(60);
     transformText(file.join("\n"), state, cfg, store, "read");
     const grep = file.filter((l) => l.includes("const")).map((l, i) => `src/a.ts:${i + 1}:${l}`).join("\n");
-    const out = transformText(grep, state, cfg, store, "grep");
+    const out = transformText(grep, state, cfg, store, "grep", false, undefined, { search: true });
     expect(out.kind).toBe("search");
     expect(out.text).not.toContain("unchanged lines");
     expect(out.text).toContain("src/a.ts:1:");
@@ -184,7 +184,7 @@ describe("engine", () => {
     const content = source(80).join("\n");
     expect(transformRead("a.ts|1|80", content, state, cfg, store, "r1").text).toBeUndefined();
     state.n++;
-    expect(transformRead("a.ts|1|80", content, state, cfg, store, "r2").text).toMatch(/unchanged since you read it/);
+    expect(transformRead("a.ts|1|80", content, state, cfg, store, "r2").text).toMatch(/unchanged since you last read it/);
     expect(transformRead("a.ts|1|80", `${content}\n// edited`, state, cfg, store, "r3").text).toBeUndefined();
   });
 
@@ -233,7 +233,7 @@ describe("ix hook runtime --host claude", () => {
     expect(parsed.hookSpecificOutput.hookEventName).toBe("PostToolUse");
     expect(replaced.type).toBe("text");
     expect(replaced.file.filePath).toBe("/repo/big.ts");
-    expect(replaced.file.content).toMatch(/^\[ix: unchanged since you read it at step 1/);
+    expect(replaced.file.content).toMatch(/^\[ix: unchanged since you last read it in this session/);
     const id = /ix show ([0-9a-f]{12})/.exec(replaced.file.content)![1];
     expect(readOriginal(id, e)).toBe(content);
   });
@@ -256,7 +256,7 @@ describe("ix hook runtime --host claude", () => {
       stdout: catN, stderr: "", interrupted: false, isImage: false, noOutputExpected: false,
     }), { host: "claude", env: e });
     const replaced = JSON.parse(out!).hookSpecificOutput.updatedToolOutput;
-    expect(replaced.stdout).toMatch(/\[ix: 100 lines \(source lines 1-100\) identical to lines 1-100 of the 100-line output at step 1/);
+    expect(replaced.stdout).toMatch(/\[ix: 100 lines \(source lines 1-100\) identical to lines 1-100 of the 100-line output of `Read \/repo\/big.ts`/);
     expect(replaced).toMatchObject({ stderr: "", interrupted: false, isImage: false, noOutputExpected: false });
   });
 

@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { hashKey, isSignificant, normalizeLine } from "./text.js";
+import { decorationNumber, hashKey, isSignificant, normalizeLine } from "./text.js";
 
 /**
  * Positional dedup: a run of lines that is *one contiguous slice of one
@@ -30,6 +30,8 @@ export function isMarker(line: string): boolean {
  */
 export interface Emission {
   step: number;
+  /** What produced it, as the model would recognise it: the command, or the file read. */
+  label?: string;
   keys: string[];
   /** 0-based line of the whole output where `keys` start (default 0). */
   start?: number;
@@ -56,26 +58,30 @@ export interface DedupOptions {
 
 export interface DedupResult {
   lines: string[];
+  /** For each output line, the index of the input line it is, or -1 for a stub. */
+  from: number[];
   /** Lines replaced by stubs. */
   collapsedLines: number;
 }
 
 /** The source line number a decorated line names (`  12\t…`, `12: …`, `path:12:…`), when it names one. */
 export function sourceLineNumber(line: string): number | undefined {
-  const m = /^[^\s:]+:(\d+)[:-]/.exec(line) ?? /^[^\s:]*[./][^\s:]*?-(\d+)-/.exec(line) ?? /^\s*(\d+)(?:\t|: |:\t)/.exec(line);
-  return m ? Number(m[1]) : undefined;
+  return decorationNumber(line);
 }
 
-export function stubLine(
-  lines: string[], from: number, to: number, outputId: string, step: number, earlierFrom: number, earlierTo: number,
-  earlierLength: number,
-): string {
+/** How a stub names an earlier output: its command or file when known, else its ordinal. */
+export function describeEmission(em: Emission): string {
+  const total = em.total ?? em.keys.length;
+  return em.label ? `the ${total}-line output of \`${em.label}\`` : `the ${total}-line output at step ${em.step}`;
+}
+
+export function stubLine(lines: string[], from: number, to: number, outputId: string, em: Emission, earlierFrom: number, earlierTo: number): string {
   const count = to - from + 1;
   const a = sourceLineNumber(lines[from]);
   const b = sourceLineNumber(lines[to]);
   const where = a !== undefined && b !== undefined && b >= a ? ` (source lines ${a}-${b})` : "";
-  return `[ix: ${count} lines${where} identical to lines ${earlierFrom + 1}-${earlierTo + 1} of the ${earlierLength}-line `
-    + `output at step ${step}; full output: ${outputId}]`;
+  return `[ix: ${count} lines${where} identical to lines ${earlierFrom + 1}-${earlierTo + 1} of ${describeEmission(em)}; `
+    + `full output: ${outputId}]`;
 }
 
 /**
@@ -100,6 +106,7 @@ export function dedupLines(lines: string[], memo: readonly Emission[], opts: Ded
   const maxCandidates = opts.maxCandidates ?? 64;
 
   const out: string[] = [];
+  const from: number[] = [];
   let collapsed = 0;
   /** Where the lines just printed as they were began: a match may reach back over them. */
   let rawFrom = 0;
@@ -123,18 +130,20 @@ export function dedupLines(lines: string[], memo: readonly Emission[], opts: Ded
       while (i - back - 1 >= rawFrom && best.j - back - 1 >= 0 && keys[i - back - 1] !== NEVER
         && keys[i - back - 1] === em.keys[best.j - back - 1]) back++;
       out.splice(out.length - back, back);
-      const from = i - back;
+      from.splice(from.length - back, back);
+      const first = i - back;
       const to = i + best.len - 1;
       const offset = em.start ?? 0;
-      out.push(stubLine(lines, from, to, opts.outputId, em.step, offset + best.j - back, offset + best.j + best.len - 1,
-        em.total ?? em.keys.length));
-      collapsed += to - from + 1;
+      out.push(stubLine(lines, first, to, opts.outputId, em, offset + best.j - back, offset + best.j + best.len - 1));
+      from.push(-1);
+      collapsed += to - first + 1;
       i = to + 1;
       rawFrom = i;
     } else {
       out.push(lines[i]);
+      from.push(i);
       i++;
     }
   }
-  return { lines: out, collapsedLines: collapsed };
+  return { lines: out, from, collapsedLines: collapsed };
 }

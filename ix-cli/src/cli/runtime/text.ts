@@ -9,20 +9,35 @@
  * compares lines with the decoration those tools add taken off.
  */
 
-/** A line number prefix as `cat -n` / `nl -ba` (`   12\t`) or jread (`12: `) print it. */
-const NUMBER_PREFIX = /^\s*\d+(?:\t|: |:\t)/;
 /**
- * A `path:line:` / `path:line-` prefix as grep -n and rg -n print a match, or
- * `path-line-` as rg prints a context line. The second form needs a path that
- * looks like a file (a `/` or a `.`), so hyphenated prose is not mistaken for it.
+ * Decoration tools add to a line, and only that. A timestamp (`[10:00:03]`),
+ * a `user:1001:` record or a TSV id column is the line's own text: two lines
+ * that differ there are different lines.
+ *
+ *  - `cat -n` / `nl -ba`: the number right-aligned after spaces, then a tab
+ *  - jread: `12: `
+ *  - grep -n / rg -n: `path:12:` (a match) or `path-12-` (rg context), where the
+ *    path looks like a file -- a `/` or a `.` in it, no brackets or spaces
+ *
+ * Each has exactly one capture group: the line number.
  */
-const PATH_LINE_PREFIX = /^(?:[^\s:]+:\d+[:-]|[^\s:]*[./][^\s:]*?-\d+-)/;
+export const NUMBERED = /^(?:\s+(\d+)\t|(\d+): )/;
+export const FILE_LINE = /^(?=[^\s:]*[./])[^\s:[\](){}<>"']+:(\d+)[:-]/;
+export const FILE_CONTEXT_LINE = /^(?=[^\s:]*[./])[^\s:[\](){}<>"']*?[^\s:[\](){}<>"'-]-(\d+)-/;
 
-/** The line as source text: decoration stripped, trailing space dropped. */
+/** The line number a decoration names, if the line has one. */
+export function decorationNumber(line: string): number | undefined {
+  const m = FILE_LINE.exec(line) ?? FILE_CONTEXT_LINE.exec(line) ?? NUMBERED.exec(line);
+  if (!m) return undefined;
+  const n = m[1] ?? m[2];
+  return n === undefined ? undefined : Number(n);
+}
+
+/** The line as source text: tool decoration stripped, trailing space dropped. */
 export function normalizeLine(line: string): string {
   let s = line;
-  if (PATH_LINE_PREFIX.test(s)) s = s.replace(PATH_LINE_PREFIX, "");
-  else if (NUMBER_PREFIX.test(s)) s = s.replace(NUMBER_PREFIX, "");
+  const m = FILE_LINE.exec(s) ?? FILE_CONTEXT_LINE.exec(s) ?? NUMBERED.exec(s);
+  if (m) s = s.slice(m[0].length);
   return s.trimEnd();
 }
 

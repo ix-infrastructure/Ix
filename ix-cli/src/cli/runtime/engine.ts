@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { compactOutput, hasFailure, looksLikeSearch } from "./compact.js";
 import type { RuntimeConfig } from "./config.js";
-import { dedupLines, isMarker, lineKeys, NEVER } from "./dedup.js";
+import { dedupLines, lineKeys, NEVER } from "./dedup.js";
 import type { RuntimeState } from "./state.js";
 import { addStats } from "./state.js";
 import { byteLength, joinLines, splitLines } from "./text.js";
@@ -73,48 +73,84 @@ export function asksAgain(state: RuntimeState, sig: string): boolean {
  */
 export const CODEX_VISIBLE_BYTES = 16_000;
 
-/**
- * Which of `original`'s lines the model was sent, when it was sent `sent`: the
- * runtime only ever drops lines and adds its own markers, so the sent lines
- * are `original`'s in order and a walk through both finds them.
- */
-export function sentMask(original: string[], sent: string[]): boolean[] {
-  const kept = sent.filter((l) => !isMarker(l));
-  const mask = new Array<boolean>(original.length).fill(false);
-  let j = 0;
-  for (let i = 0; i < original.length && j < kept.length; i++) {
-    if (original[i] === kept[j]) { mask[i] = true; j++; }
-  }
-  return mask;
+/** What the model got of an output: the lines sent, and for each the original line it is (-1: Ix's own marker). */
+interface Sent { lines: string[]; from: number[] }
+
+function identity(lines: string[]): Sent {
+  return { lines, from: lines.map((_, i) => i) };
+}
+
+/** How a request is named in later stubs: its command or file, on one short line. */
+export function requestLabel(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  const one = text.trim().split(/\r?\n/)[0].replace(/`/g, "'").replace(/\s+/g, " ");
+  if (one === "") return undefined;
+  return one.length > 80 ? `${one.slice(0, 79)}…` : one;
 }
 
 /**
- * Record what the model was sent of `lines` (all of it, or the lines `mask`
- * marks), numbered as in `lines` itself, so a later stub cites real line
- * numbers. With `visibleBytes`, an output the host shows only in part counts
- * as its head and tail only -- two emissions, since they were not contiguous
- * for the model -- so nothing the model never saw is ever stubbed.
+ * Record what the model was sent of `lines`, numbered as in `lines` itself so
+ * a later stub cites real line numbers; lines it was not sent get keys that
+ * never match. With `visibleBytes`, a host that shows only the head and tail of
+ * a long output (Codex) leaves the middle unseen: the cut is made on the text
+ * as sent, Ix's markers included, and head and tail are separate emissions
+ * since they were not contiguous for the model.
  */
-function remember(state: RuntimeState, lines: string[], visibleBytes?: number, mask?: boolean[]): void {
-  const keys = lineKeys(lines).map((k, i) => (mask && !mask[i] ? NEVER : k));
-  const sentBytes = lines.reduce((n, l, i) => n + (mask && !mask[i] ? 0 : byteLength(l) + 1), 0);
+function remember(state: RuntimeState, lines: string[], sent: Sent, visibleBytes?: number, label?: string): void {
+  const all = lineKeys(lines);
+  const step = state.n;
+  const keysWhere = (seen: Set<number>) => all.map((k, i) => (seen.has(i) ? k : NEVER));
+  const sentBytes = sent.lines.reduce((n, l) => n + byteLength(l) + 1, 0);
   if (visibleBytes === undefined || sentBytes <= visibleBytes) {
-    state.emissions.push({ step: state.n, keys, start: 0, total: lines.length });
+    const seen = new Set(sent.from.filter((i) => i >= 0));
+    state.emissions.push({ step, label, keys: keysWhere(seen), start: 0, total: lines.length });
     return;
   }
   const part = visibleBytes / 2;
-  const size = (i: number) => (mask && !mask[i] ? 0 : byteLength(lines[i]) + 1);
+  const size = (k: number) => byteLength(sent.lines[k]) + 1;
   let head = 0, bytes = 0;
-  while (head < lines.length && bytes + size(head) <= part) bytes += size(head++);
-  let tail = lines.length; bytes = 0;
+  while (head < sent.lines.length && bytes + size(head) <= part) bytes += size(head++);
+  let tail = sent.lines.length; bytes = 0;
   while (tail > head && bytes + size(tail - 1) <= part) bytes += size(--tail);
-  if (head > 0) state.emissions.push({ step: state.n, keys: keys.slice(0, head), start: 0, total: lines.length });
-  if (tail < lines.length) state.emissions.push({ step: state.n, keys: keys.slice(tail), start: tail, total: lines.length });
+  const headSeen = sent.from.slice(0, head).filter((i) => i >= 0);
+  const tailSeen = sent.from.slice(tail).filter((i) => i >= 0);
+  if (headSeen.length > 0) {
+    const end = Math.max(...headSeen) + 1;
+    state.emissions.push({ step, label, keys: keysWhere(new Set(headSeen)).slice(0, end), start: 0, total: lines.length });
+  }
+  if (tailSeen.length > 0) {
+    const begin = Math.min(...tailSeen);
+    state.emissions.push({ step, label, keys: keysWhere(new Set(tailSeen)).slice(begin), start: begin, total: lines.length });
+  }
 }
 
 /** Record `text` as sent to the model, unchanged. */
-export function rememberText(state: RuntimeState, text: string, visibleBytes?: number): void {
-  remember(state, splitLines(text).lines, visibleBytes);
+export function rememberText(state: RuntimeState, text: string, visibleBytes?: number, label?: string): void {
+  const { lines } = splitLines(text);
+  remember(state, lines, identity(lines), visibleBytes, label);
+}
+
+/** What the runtime knows about the request that produced an output. */
+export interface RequestInfo {
+  /** How later stubs name this output (see `requestLabel`). */
+  label?: string;
+  /** The request was a search: the Grep tool, or rg / grep / ag / git grep. */
+  search?: boolean;
+}
+
+const SEARCH_PROGRAM = /^(?:(?:\S+=\S*\s+)*)(?:rg|grep|egrep|fgrep|ag|ack|git\s+(?:-C\s+\S+\s+)?grep)(?:\s|$)/;
+
+/**
+ * Whether a shell command is a search: some `&&` / `;` / `||` step starts a
+ * pipeline with rg, grep, ag, ack or git grep. A grep that filters another
+ * program's output (`go build | grep error`) is not: its lines are that
+ * program's, diagnostics included.
+ */
+export function isSearchCommand(command: string): boolean {
+  return command.split(/&&|\|\||;|\n/).some((step) => {
+    const first = step.split(/(?<!\|)\|(?!\|)/)[0].trim().replace(/^\(+/, "").replace(/^(?:cd\s+\S+\s*)$/, "");
+    return SEARCH_PROGRAM.test(first);
+  });
 }
 
 /**
@@ -124,12 +160,12 @@ export function rememberText(state: RuntimeState, text: string, visibleBytes?: n
  */
 export function transformText(
   text: string, state: RuntimeState, cfg: RuntimeConfig, store: Store, sig: string, holdout = false,
-  visibleBytes?: number,
+  visibleBytes?: number, info: RequestInfo = {},
 ): TextOutcome {
   const bytesIn = byteLength(text);
   const { lines, trailingNewline } = splitLines(text);
   const passThrough = (): TextOutcome => {
-    remember(state, lines, visibleBytes);
+    remember(state, lines, identity(lines), visibleBytes, info.label);
     addStats(state, "pass", bytesIn, bytesIn);
     return { bytesIn, bytesOut: bytesIn };
   };
@@ -137,22 +173,31 @@ export function transformText(
   if (bytesIn > MAX_TRANSFORM_BYTES) return passThrough();
 
   let current = lines;
+  /** For each line of `current`, the line of `lines` it is (-1: a marker Ix wrote). */
+  let from = lines.map((_, i) => i);
   const kinds: string[] = [];
 
   // Never dedup search results (which lines match is the answer) or output
   // that reports a failure (a repeated failure must read as a failure).
-  if (cfg.dedup && state.emissions.length > 0 && !looksLikeSearch(lines) && !hasFailure(lines)) {
+  if (cfg.dedup && state.emissions.length > 0 && !info.search && !looksLikeSearch(lines) && !hasFailure(lines)) {
     const probe = dedupLines(current, state.emissions, { minRunLines: cfg.minRunLines, outputId: POINTER });
     if (probe.collapsedLines > 0) {
       current = probe.lines;
+      from = probe.from;
       kinds.push("dedup");
     }
   }
 
   let compactKind: string | undefined;
   if (cfg.compact) {
-    const c = compactOutput(current, { minBytes: 2000, longBytes: cfg.longBytes });
-    if (c) { current = c.lines; compactKind = c.kind; kinds.push(c.kind); }
+    const c = compactOutput(current, { minBytes: 2000, longBytes: cfg.longBytes, search: info.search });
+    if (c) {
+      const before = from;
+      current = c.lines;
+      from = c.from.map((k) => (k < 0 ? -1 : before[k]));
+      compactKind = c.kind;
+      kinds.push(c.kind);
+    }
   }
   if (kinds.length === 0) return passThrough();
 
@@ -163,6 +208,7 @@ export function transformText(
   current = current.map((l) => l.replace(POINTER, where));
   if (compactKind) {
     current = [...current, `[ix: ${compactKind} output compacted, ${bytesIn} -> ${byteLength(current.join("\n"))} bytes; full output: ${where}]`];
+    from = [...from, -1];
   }
 
   const out = joinLines(current, trailingNewline);
@@ -171,11 +217,11 @@ export function transformText(
   const kind = kinds.join("+");
   if (holdout) {
     // Measured, not applied: the model gets the original.
-    remember(state, lines, visibleBytes);
+    remember(state, lines, identity(lines), visibleBytes, info.label);
     addStats(state, `holdout:${kind}`, bytesIn, bytesOut);
     return { kind, bytesIn, bytesOut };
   }
-  remember(state, lines, visibleBytes, sentMask(lines, current));
+  remember(state, lines, { lines: current, from }, visibleBytes, info.label);
   addStats(state, kind, bytesIn, bytesOut);
   // Asking for the same thing again right after gets the full text.
   state.lastStub = { sig, n: state.n };
@@ -189,6 +235,7 @@ export function transformText(
  */
 export function transformRead(
   key: string, content: string, state: RuntimeState, cfg: RuntimeConfig, store: Store, sig: string, holdout = false,
+  label?: string,
 ): TextOutcome {
   const bytesIn = byteLength(content);
   const sha = createHash("sha256").update(content).digest("hex").slice(0, 16);
@@ -204,14 +251,15 @@ export function transformRead(
       return { bytesIn, bytesOut: bytesIn };
     }
     // The stub cites the read that sent the text; that read stays the reference.
-    const text = `[ix: unchanged since you read it at step ${prior.n} of this session (same file, same range, same content); full text: ${where}, or read it again]`;
+    const text = `[ix: unchanged since you last read it in this session (same file, same range, same content); full text: ${where}, or read it again]`;
     const bytesOut = byteLength(text);
     addStats(state, "reread", bytesIn, bytesOut);
     state.lastStub = { sig, n: state.n };
     return { text, kind: "reread", bytesIn, bytesOut };
   }
   state.reads[key] = { sha, n: state.n };
-  remember(state, splitLines(content).lines);
+  const read = splitLines(content).lines;
+  remember(state, read, identity(read), undefined, label);
   addStats(state, "pass", bytesIn, bytesIn);
   return { bytesIn, bytesOut: bytesIn };
 }

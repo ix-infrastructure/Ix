@@ -1,5 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,11 +9,12 @@ import { compactOutput, compactSearch, compactTestLog, looksLikeSearch } from ".
 import { runtimeConfig } from "../config.js";
 import { dedupLines, lineKeys } from "../dedup.js";
 import type { Emission } from "../dedup.js";
-import { CODEX_VISIBLE_BYTES, isShowCommand, MAX_TRANSFORM_BYTES, transformText } from "../engine.js";
+import { CODEX_VISIBLE_BYTES, isSearchCommand, isShowCommand, MAX_TRANSFORM_BYTES, transformText } from "../engine.js";
 import type { Store } from "../engine.js";
 import { processExecOutput, signalStatus } from "../exec.js";
 import { handleClaudeRuntimeEvent } from "../hook.js";
 import { emptyState } from "../state.js";
+import { normalizeLine } from "../text.js";
 
 /**
  * One test per finding of the review of #1200: each failure mode where the
@@ -301,4 +303,131 @@ describe.skipIf(process.platform === "win32")("ix x exit statuses", () => {
     expect(signalStatus("SIGSEGV")).toBe(139);
     expect(signalStatus("SIGPIPE")).toBe(141);
   });
+});
+
+// --- review round 3 ----------------------------------------------------------
+
+describe("round 3: compiler and linter output is never compacted as search results", () => {
+  const go = ["# example.com/app/internal/server",
+    ...Array.from({ length: 30 }, (_, i) => `./internal/server/handler.go:${10 + i * 3}:${2 + (i % 7)}: undefined: helperFunction${i} in call to processRequest`),
+    ...Array.from({ length: 10 }, (_, i) => `./internal/server/routes.go:${20 + i}:5: cannot use v${i} (variable of type int) as string value in argument to register`)];
+
+  it("keeps every go build error when the request was not a search", () => {
+    const o = transformText(`${go.join("\n")}\n`, emptyState(), cfg, store(), "go");
+    expect(o.kind).not.toBe("search");
+    for (let i = 0; i < 30; i++) expect(o.text ?? go.join("\n")).toContain(`helperFunction${i} `);
+  });
+
+  it("decides search from the request: a grep filtering a build is not one", () => {
+    expect(isSearchCommand("rg -n foo src")).toBe(true);
+    expect(isSearchCommand("cd repo && git grep -n foo")).toBe(true);
+    expect(isSearchCommand("LC_ALL=C grep -rn foo . | head -50")).toBe(true);
+    expect(isSearchCommand("go build ./... 2>&1 | grep undefined")).toBe(false);
+    expect(isSearchCommand("npm test")).toBe(false);
+  });
+
+  it("never folds a line that reports an error into a count, even in a search", () => {
+    const es = Array.from({ length: 20 }, (_, i) => `/repo/src/app.js:${i + 1}:10: 'var${i}' is assigned a value but never used. [Error/no-unused-vars]`);
+    const r = compactSearch(es);
+    expect(r === undefined || r.lines.filter((l) => l.includes("[Error/")).length === 20).toBe(true);
+  });
+});
+
+describe("round 3: Codex visibility counts the bytes of Ix's own markers", () => {
+  it("never stubs text from the middle Codex cut, even when stubs filled the head", () => {
+    const where = "/Users/someone/.ix/runtime/out/0123456789ab.txt (or: ix show 0123456789ab)";
+    const st: Store = { save: () => where };
+    const s = emptyState();
+    const old = (g: number) => Array.from({ length: 12 }, (_, i) => `old block ${g} line ${i} xxxxxxxxxxxxxxxxxxxx`);
+    const neu = (g: number) => Array.from({ length: 8 }, (_, i) => `new ${g}.${i} yyyyyyyyyyyyyyyyy`);
+    for (let g = 0; g < 60; g++) { s.n++; transformText(`${old(g).join("\n")}\n`, s, cfg, st, `o${g}`, false, CODEX_VISIBLE_BYTES); }
+    s.n++;
+    const big: string[] = [];
+    for (let g = 0; g < 60; g++) big.push(...neu(g), ...old(g));
+    const sent = transformText(`${big.join("\n")}\n`, s, cfg, st, "big", false, CODEX_VISIBLE_BYTES).text!;
+    expect(Buffer.byteLength(sent)).toBeGreaterThan(CODEX_VISIBLE_BYTES);
+    const head = Buffer.from(sent).subarray(0, CODEX_VISIBLE_BYTES / 2).toString();
+    const lastVisible = Math.max(...[...head.matchAll(/new (\d+)\.7/g)].map((m) => Number(m[1])));
+    s.n++;
+    const again = transformText(["header", ...neu(lastVisible + 2), "trailer"].join("\n"), s, cfg, st, "x", false, CODEX_VISIBLE_BYTES);
+    expect(again.text ?? "").not.toContain("identical to");
+  });
+});
+
+describe("round 3: what was sent is tracked, not reconstructed", () => {
+  it("cites the copy of a repeated block the model saw, not the one compacted away", () => {
+    const banner = Array.from({ length: 10 }, (_, i) => `  shared setup step ${i}: configuring environment variable SETTING_${i}`);
+    const log = ["> monorepo@1.0.0 test", "> turbo run test", "", "PASS packages/a/src/a.test.ts",
+      ...Array.from({ length: 6 }, (_, i) => `  filler a ${i}`), ...banner,
+      ...Array.from({ length: 55 }, (_, i) => `  ✓ package a test case number ${i} works (${i} ms)`), ...banner,
+      "PASS packages/b/src/b.test.ts", ...Array.from({ length: 9 }, (_, i) => `  ✓ package b case ${i}`),
+      "Test Files  2 passed (2)", "     Tests  64 passed (64)", "  Duration  1.2s", "", "done"];
+    const s = emptyState(); s.n = 1;
+    const first = transformText(`${log.join("\n")}\n`, s, cfg, store(), "a");
+    expect(first.kind).toBe("test");
+    const keys = s.emissions[0].keys;
+    expect(keys.slice(10, 20).every((k) => k === "~")).toBe(true);
+    s.n = 2;
+    const later = transformText(["Some other command output:", ...banner, "end of config dump here"].join("\n"), s, cfg, store(), "b");
+    if (later.text !== undefined) expect(later.text).not.toMatch(/identical to lines 11-20 /);
+  });
+});
+
+describe("round 3: decoration is only what a tool adds", () => {
+  it("keeps timestamps, record fields and id columns as text", () => {
+    expect(normalizeLine("[10:00:03] msg")).toBe("[10:00:03] msg");
+    expect(normalizeLine("user:1001:email")).toBe("user:1001:email");
+    expect(normalizeLine("101\tname")).toBe("101\tname");
+    expect(normalizeLine("    12\tconst x")).toBe("const x");
+    expect(normalizeLine("src/my-file.ts-13-ctx")).toBe("ctx");
+  });
+
+  it("does not call a newer log tail identical to an older one", () => {
+    const log = (h: number) => Array.from({ length: 12 }, (_, i) => `[${h}:${String(i).padStart(2, "0")}:03] worker heartbeat ok queue_depth=0`);
+    const s = emptyState();
+    s.n = 1; transformText(log(10).join("\n"), s, cfg, store(), "a");
+    s.n = 2;
+    expect(transformText(["tail -n 12 worker.log (later):", ...log(14)].join("\n"), s, cfg, store(), "b").text).toBeUndefined();
+    const rows = (base: number) => ["id\tname\tbalance", ...Array.from({ length: 10 }, (_, i) => `${base + i}\tcustomer_${i}\tbalance_ok`)];
+    const t = emptyState();
+    t.n = 1; transformText(rows(1).join("\n"), t, cfg, store(), "a");
+    t.n = 2;
+    expect(transformText(["query 2:", ...rows(500)].join("\n"), t, cfg, store(), "b").text).toBeUndefined();
+  });
+});
+
+describe("round 3: asking again never records what Claude Code cut", () => {
+  it("does not stub lines past Claude Code's preview", () => {
+    const e = env();
+    const ev = (command: string, stdout: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+      hook_event_name: "PostToolUse", session_id: "s1", cwd: "/tmp", tool_name: "Bash", tool_input: { command },
+      tool_response: { stdout, stderr: "", interrupted: false, ...extra },
+    });
+    const file = Array.from({ length: 60 }, (_, i) => `function handler_${i}() { return compute_value_${i}(input); }`);
+    handleClaudeRuntimeEvent(ev("sed -n 1,60p app.js", `${file.join("\n")}\n`), { host: "claude", env: e });
+    const grown = [...file, ...Array.from({ length: 30 }, (_, i) => `extra_${i}`)];
+    expect(handleClaudeRuntimeEvent(ev("cat app.log", `${grown.join("\n")}\n`), { host: "claude", env: e })).toBeDefined();
+    const big = [...grown, ...Array.from({ length: 600 }, (_, i) => `later log line ${i} with payload abcdefghijklmnop`)];
+    const bigText = `${big.join("\n")}\n`;
+    handleClaudeRuntimeEvent(ev("cat app.log", bigText.slice(0, 30000), { persistedOutputPath: "/tmp/x.txt" }), { host: "claude", env: e });
+    expect(handleClaudeRuntimeEvent(ev("sed -n 300,320p app.log", `${big.slice(299, 320).join("\n")}\n`), { host: "claude", env: e })).toBeUndefined();
+  });
+});
+
+describe.skipIf(process.platform === "win32")("round 3: a repeated signal keeps the output", () => {
+  it("prints the partial output when a second SIGTERM arrives during the grace period", async () => {
+    const main = path.join(__dirname, "..", "..", "main.ts");
+    const child = spawn(process.execPath, ["--import", "tsx", main, "x", "--session", "twice", "--", "trap '' TERM; echo start; sleep 30"], {
+      env: { ...env(), PATH: process.env.PATH, SHELL: "/bin/sh" }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    await new Promise((r) => setTimeout(r, 2500));
+    child.kill("SIGTERM");
+    await new Promise((r) => setTimeout(r, 300));
+    child.kill("SIGTERM");
+    const status = await new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+    expect(out).toContain("start");
+    expect(status).toBe(143);
+  }, 20000);
 });
