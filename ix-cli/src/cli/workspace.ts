@@ -9,6 +9,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { loadConfig, type WorkspaceConfig } from "./config-store.js";
 import { canonicalWorkspacePath, isPathInside } from "./path-containment.js";
 
@@ -116,6 +117,30 @@ export function resolveWorkspaceRoot(explicitRoot?: string, cwd = process.cwd())
  * stderr is discarded: outside a repo git writes "fatal: not a git repository"
  * to it, and this is a probe, not a failure the user needs to see.
  */
+/**
+ * A stable identity of the git repository at `dir`: sha256 (hex) of its sorted
+ * root-commit SHAs. Every clone and worktree of a repository has the same
+ * roots, unrelated repositories have different ones, so the stitcher can tell
+ * "another repository" from "another checkout of this one" -- two worktrees
+ * each register the same gRPC services, and without this they link to each
+ * other as if they were peers.
+ *
+ * Undefined outside a repository and before its first commit. A shallow clone
+ * reports its shallow boundary as a root, so it gets its own key: it links to
+ * full checkouts of itself as it did before this key existed, never worse.
+ */
+export function repositoryKey(dir: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-list", "--max-parents=0", "HEAD"], {
+      cwd: dir,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const roots = [...new Set(out.split(/\s+/).filter((s) => /^[0-9a-f]{40,64}$/.test(s)))].sort();
+    return roots.length > 0 ? createHash("sha256").update(roots.join("\n")).digest("hex") : undefined;
+  } catch { return undefined; }
+}
+
 export function gitRootFor(cwd: string): string | undefined {
   try {
     // -c: never run a core.fsmonitor command the repository's config names.
