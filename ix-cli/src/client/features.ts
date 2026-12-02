@@ -47,6 +47,7 @@ export type BackendFeature =
   | "bulkDeletes"
   | "batchNodes"
   | "degree"
+  | "expandMany"
   | "databaseHealth"
   | "stitch"
   | "workspaceSystem"
@@ -109,6 +110,15 @@ export const BACKEND_FEATURES: Readonly<Record<BackendFeature, BackendFeatureSpe
     missingStatuses: [404, 405],
     fallback: "rank scores every candidate by expanding it",
     fallbackAt: "src/cli/commands/rank.ts",
+  },
+  expandMany: {
+    label: "batched expands",
+    surface: "POST /v1/expand/many",
+    // Not in a tagged Ix-memory release yet (capability `expand_many`).
+    since: null,
+    missingStatuses: [404, 405],
+    fallback: "`ix context` expands each member, file and walk seed on its own",
+    fallbackAt: "src/cli/explain/expand-many.ts",
   },
   databaseHealth: {
     label: "database state in health",

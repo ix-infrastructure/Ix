@@ -6,7 +6,7 @@ import { httpStatusOf, isIxHttpError, IxHttpError, jsonCode } from "./http-error
 import { Limiter, RequestMemo } from "./request-memo.js";
 import { routeMissing } from "./features.js";
 import { CORRELATION_ID_HEADER, debugRequest, nextCorrelationId } from "./correlation.js";
-import { contextResponse, entityResponse, expandResponse, searchResponse } from "./contract.js";
+import { contextResponse, entityResponse, expandManyResponse, expandResponse, searchResponse } from "./contract.js";
 import type {
   StructuredContext,
   GraphNode,
@@ -25,6 +25,7 @@ import type {
   PatchCommitResult,
   CapabilitiesResponse,
   DegreeResponse,
+  ExpandManyResponse,
   CreateNoteRequest,
   Note,
   NoteSearchResult,
@@ -350,6 +351,29 @@ export class IxClient {
       hops: opts?.hops ?? 1,
       // Only when asked for, so every existing caller sends the body it did.
       ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+    }));
+  }
+
+  /**
+   * `expand` for many nodes with one set of arguments, in one request
+   * (`POST /v1/expand/many`, Ix-memory `expand_many`). Each result is what
+   * `expand(id, opts)` returns for its `nodeId`; ids past the backend's
+   * per-request cap come back in `omittedIds`. A backend without the route
+   * answers 404 or 405 (`routeMissing("expandMany", err)`). `projection` is off
+   * unless asked for: no caller reads it, and it costs the backend a pass per
+   * file origin.
+   */
+  async expandMany(
+    ids: string[],
+    opts: { direction?: string; predicates?: string[]; hops?: number; limit?: number; projection?: boolean },
+  ): Promise<ExpandManyResponse> {
+    return expandManyResponse(await this.post<unknown>("/v1/expand/many", {
+      nodeIds: ids,
+      direction: opts.direction ?? "both",
+      predicates: opts.predicates,
+      hops: opts.hops ?? 1,
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      projection: opts.projection ?? false,
     }));
   }
 

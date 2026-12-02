@@ -453,6 +453,58 @@ paths:
                   nodes: { type: array, items: { $ref: "#/components/schemas/GraphNode" } }
                   edges: { type: array, items: { $ref: "#/components/schemas/GraphEdge" } }
 
+  /v1/expand/many:
+    post:
+      tags: [entities]
+      summary: Expand many nodes with one set of arguments
+      description: >-
+        `/v1/expand` for many origins at one revision (Ix-memory capability
+        `expand_many`). Each result is what `/v1/expand` with the same
+        arguments returns for its `nodeId`; `limit` applies per origin. Duplicate
+        ids are answered once, in first-seen order. The backend answers at most
+        `maxIds` ids (200, and fewer when `limit` is high) and lists the rest in
+        `omittedIds`, unanswered. A backend without the route answers 404 or
+        405; the CLI then expands each id on its own.
+      operationId: expandMany
+      x-ix-capability: expand_many
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nodeIds]
+              properties:
+                nodeIds: { type: array, items: { type: string } }
+                direction: { type: string, default: both }
+                predicates: { type: array, items: { type: string } }
+                hops: { type: integer, default: 1 }
+                limit: { type: integer, description: "Edges per origin; the backend's /v1/expand default when absent" }
+                asOfRev: { type: integer }
+                branchId: { type: string }
+                induced: { type: boolean, default: true }
+                projection: { type: boolean, default: true }
+      responses:
+        "200":
+          description: One expand per answered id
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rev: { type: integer }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        nodeId: { type: string }
+                        nodes: { type: array, items: { $ref: "#/components/schemas/GraphNode" } }
+                        edges: { type: array, items: { $ref: "#/components/schemas/GraphEdge" } }
+                        truncated: { type: boolean }
+                  omittedIds: { type: array, items: { type: string } }
+                  maxIds: { type: integer }
+
   /v1/degree:
     post:
       tags: [entities]
