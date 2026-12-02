@@ -8,6 +8,7 @@ import { isFileStale } from "../stale.js";
 import { buildDependencyTree } from "../commands/depends.js";
 import { getSystemPath } from "../hierarchy.js";
 import type { CommitRef } from "./history.js";
+import { degreeCounts } from "./degree-counts.js";
 import { isTestPath, type RelatedRef } from "./related-files.js";
 import { hint, suggestedCommand } from "../next-step.js";
 import { CALLABLE_KINDS, TYPE_KINDS, type GraphKind, type KindSet } from "../graph-model.js";
@@ -359,11 +360,19 @@ async function rankMembersByUse(client: IxClient, members: EntityLocation[]): Pr
 
   const pool = structural.slice(0, MEMBER_USE_POOL);
   const measured: EntityLocation[] = new Array(pool.length);
+  // One count for the whole pool first: a member nothing calls, references or
+  // imports has no users -- exactly what its expand would have found -- so
+  // only the members something uses are expanded to see who and from where.
+  const counts = await degreeCounts(client, pool.map((m) => m.id), { direction: "in", predicates: USE_PREDICATES });
   let next = 0;
   const worker = async () => {
     while (next < pool.length) {
       const index = next++;
       const member = pool[index];
+      if (counts.get(member.id) === 0) {
+        measured[index] = { ...member, usedBy: 0, usedFromFiles: 0 };
+        continue;
+      }
       try {
         const result = await client.expand(member.id, {
           direction: "in", predicates: USE_PREDICATES, limit: MEMBER_USE_CAP,
