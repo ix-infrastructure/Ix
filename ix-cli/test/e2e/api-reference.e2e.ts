@@ -6,6 +6,10 @@
 // own not-found; only "no such route" (405, or a 404 that looks like the
 // answer to an unknown path) fails. See api-probe.ts.
 //
+// A route marked `x-ix-capability: <feature>` is newer than some backends the
+// CLI supports: it is probed only when the backend lists that feature in
+// /v1/capabilities, and must then be routed like any other.
+//
 // Some documented routes write (reset, patch, savings): the probe runs against
 // the throwaway e2e database, which every scenario resets anyway, and waits
 // for any async reset it started before the next file runs.
@@ -70,8 +74,12 @@ describe("docs/api/openapi.yaml against the pinned backend", () => {
       unknown.set(method, answer);
     }
 
+    const caps = await send("get", "/v1/capabilities");
+    const features = new Set<string>(caps.status === 200 ? ((JSON.parse(caps.body) as { features?: string[] }).features ?? []) : []);
+
     const missing: string[] = [];
     for (const probe of probes) {
+      if (probe.capability && !features.has(probe.capability)) continue;
       const answer = await send(probe.method, probe.url, probe.body);
       await settle(answer);
       const why = missingRoute(probe, answer, unknown.get(probe.method)!);

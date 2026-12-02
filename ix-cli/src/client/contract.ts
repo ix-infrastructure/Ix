@@ -2,8 +2,8 @@
 
 /**
  * Structural checks on the backend responses the resolver is built on:
- * `/v1/search`, `/v1/expand` (and `/v1/expand-by-name`), `/v1/entity/{id}` and
- * `/v1/context`.
+ * `/v1/search`, `/v1/expand` (and `/v1/expand-by-name`, `/v1/expand/many`),
+ * `/v1/entity/{id}` and `/v1/context`.
  *
  * The backend ships separately from the CLI and people run mixed versions. A
  * body of the wrong shape used to travel untouched to a renderer and fail there
@@ -21,7 +21,7 @@
  * cost would land on every CLI start.
  */
 
-import type { ExpandResponse, EntityResponse, GraphNode, StructuredContext } from "./types.js";
+import type { ExpandManyResponse, ExpandResponse, EntityResponse, GraphNode, StructuredContext } from "./types.js";
 
 /** The `code` a `BackendContractError` carries, and the error record's code. */
 export const BACKEND_CONTRACT_ERROR = "backend_contract_error";
@@ -126,6 +126,23 @@ export function expandResponse(body: unknown, route = "POST /v1/expand"): Expand
   check.nodes(obj.nodes, "nodes");
   check.edges(obj.edges, "edges");
   return body as ExpandResponse;
+}
+
+/**
+ * `POST /v1/expand/many`: a `results` array, each result an expand body with
+ * the string `nodeId` it answers, and an `omittedIds` array of strings.
+ */
+export function expandManyResponse(body: unknown, route = "POST /v1/expand/many"): ExpandManyResponse {
+  const check = new Check(route);
+  const obj = check.object(body, "body");
+  check.array(obj.results, "results").forEach((r, i) => {
+    const result = check.object(r, `results[${i}]`);
+    check.string(result.nodeId, `results[${i}].nodeId`);
+    check.nodes(result.nodes, `results[${i}].nodes`);
+    check.edges(result.edges, `results[${i}].edges`);
+  });
+  check.array(obj.omittedIds, "omittedIds").forEach((id, i) => check.string(id, `omittedIds[${i}]`));
+  return body as ExpandManyResponse;
 }
 
 /**

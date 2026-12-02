@@ -34,6 +34,12 @@ export interface Probe {
   url: string;
   /** JSON body for methods that carry one. */
   body?: string;
+  /**
+   * The `/v1/capabilities` feature that serves this route (the operation's
+   * `x-ix-capability`), for a route newer than some backends this CLI talks
+   * to. Probed only on a backend that advertises it.
+   */
+  capability?: string;
 }
 
 interface Parameter {
@@ -61,13 +67,18 @@ export function buildProbes(doc: { paths?: Record<string, Record<string, unknown
   for (const [path, item] of Object.entries(doc.paths ?? {})) {
     const shared = (item.parameters as Parameter[] | undefined) ?? [];
     for (const method of HTTP_METHODS) {
-      const op = item[method] as { parameters?: Parameter[] } | undefined;
+      const op = item[method] as { parameters?: Parameter[]; "x-ix-capability"?: unknown } | undefined;
       if (!op) continue;
       const query = [...shared, ...(op.parameters ?? [])]
         .filter((p) => p.in === "query" && p.required && p.name)
         .map((p) => `${encodeURIComponent(p.name!)}=${encodeURIComponent(sampleValue(p))}`);
       const url = path.replace(/\{[^}]+\}/g, PROBE_ID) + (query.length ? `?${query.join("&")}` : "");
-      probes.push({ method, path, url, ...(method === "post" || method === "put" || method === "patch" ? { body: "{}" } : {}) });
+      const capability = typeof op["x-ix-capability"] === "string" ? op["x-ix-capability"] : undefined;
+      probes.push({
+        method, path, url,
+        ...(method === "post" || method === "put" || method === "patch" ? { body: "{}" } : {}),
+        ...(capability ? { capability } : {}),
+      });
     }
   }
   return probes;

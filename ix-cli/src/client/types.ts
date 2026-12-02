@@ -245,6 +245,19 @@ export interface DegreeResponse {
   truncated: boolean;
 }
 
+/**
+ * `POST /v1/expand/many` (Ix-memory `expand_many`): `/v1/expand` for many
+ * origins with one set of arguments, at one revision. Each result is what
+ * `/v1/expand` returns for its `nodeId`. The backend answers at most `maxIds`
+ * distinct ids per request; the rest come back in `omittedIds`, unanswered.
+ */
+export interface ExpandManyResponse {
+  rev: number;
+  results: Array<ExpandResponse & { nodeId: string; truncated?: boolean }>;
+  omittedIds: string[];
+  maxIds?: number;
+}
+
 export interface PatchSource {
   // uri is the provenance source URI. In the client-agnostic backend design it
   // is a workspace-relative path (POSIX separators), not an absolute host path.

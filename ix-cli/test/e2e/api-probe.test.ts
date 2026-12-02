@@ -52,6 +52,18 @@ describe("buildProbes", () => {
   });
 });
 
+describe("buildProbes x-ix-capability", () => {
+  it("carries the capability a newer route is served under, and nothing for the rest", () => {
+    const probes = buildProbes({
+      paths: {
+        "/v1/expand/many": { post: { "x-ix-capability": "expand_many" } },
+        "/v1/expand": { post: {} },
+      },
+    });
+    expect(probes.map((p) => p.capability)).toEqual(["expand_many", undefined]);
+  });
+});
+
 describe("PROBE_ID", () => {
   // The client only polls lowercase-UUID op ids (api.ts), and a backend that
   // matches an id segment as a UUID would 404 any other string before the

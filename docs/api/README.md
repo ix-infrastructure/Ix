@@ -482,6 +482,26 @@ Expand a node's neighborhood.
 
 Same as expand, but by entity name.
 
+#### POST `/v1/expand/many`
+
+`/v1/expand` for many nodes with one set of arguments, in one request at one
+revision (Ix-memory capability `expand_many`). Each result is what
+`/v1/expand` with the same arguments returns for its `nodeId`, and `limit`
+applies per node. `ix context` reads its member usage, member callees,
+neighbouring files and related-file walks through it. The CLI sends
+`projection: false`, since it never reads the file projection. On a backend
+without the route (404/405) it expands each node on its own, as before, and
+does not ask that backend again for 10 minutes; any other failure, and any id
+the answer leaves out, is expanded on its own too.
+
+**Request body** — the fields of `/v1/expand`, with `nodeIds` (string[],
+required) for `nodeId`, plus `limit`, `induced` and `projection`.
+
+**Response** — `{ rev, results: [{ nodeId, nodes, edges, truncated, … }],
+omittedIds: string[], maxIds }`. Duplicate ids are answered once. At most
+`maxIds` ids are answered (200, fewer at a high `limit`); the rest are listed in
+`omittedIds`, and the CLI asks for them in a further request.
+
 #### POST `/v1/degree`
 
 One-hop neighbour counts for many nodes in one request (backend v1.0.33 and
