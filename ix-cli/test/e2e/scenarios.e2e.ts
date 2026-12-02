@@ -607,3 +607,38 @@ describe("gRPC services across repositories", () => {
     expect(await linked(serverHealth, clientHealth), "shared infrastructure protos are never linked").toBe(false);
   });
 });
+
+describe("impact on a .proto: the same service in other repositories", () => {
+  it("names the other repository's copy and what changed with it there", async () => {
+    const svc = ['syntax = "proto3";', "package ix.e2e.peer.v1;", "service Ledger {", "  rpc Expire(Req) returns (Res);", "}",
+      "message Req { string id = 1; }", "message Res { int32 n = 1; }", ""].join("\n");
+    const mk = (name: string, files: Record<string, string>): string => {
+      const dir = join(mkdtempSync(join(tmpdir(), "ix-e2e-src-")), name);
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(dir, rel, ".."), { recursive: true });
+        writeFileSync(join(dir, rel), text);
+      }
+      return dir;
+    };
+    const server = checkout(mk("ledger-server", { "proto/ledger.proto": svc, "server.go": "package main\n\nfunc main() {}\n" }));
+    const clientCo = checkout(mk("ledger-client", {
+      "shared/proto/ledger.proto": svc, "src/LedgerClient.ts": "export const a = 1;\n", "src/BudgetStore.ts": "export const b = 1;\n",
+    }));
+    // One machine, one IX_HOME: both workspaces registered side by side.
+    const client: Checkout = { dir: clientCo.dir, ixHome: server.ixHome };
+    for (const n of [1, 2]) {
+      edit(client, "shared/proto/ledger.proto", (t) => `${t}// rev ${n}\n`);
+      edit(client, "src/LedgerClient.ts", (t) => `${t}// rev ${n}\n`);
+      git(client.dir, "commit", "-qam", `ledger change ${n}`);
+    }
+    map(env, server);
+    map(env, client);
+    const out = JSON.parse(ix(env, server, ["impact", "proto/ledger.proto", "--format", "json"]).stdout) as {
+      otherRepos?: Array<{ via: string; path: string; root?: string; changesWith?: Array<{ path: string; commits: number }> }>;
+    };
+    const peer = out.otherRepos?.find((p) => p.path === "shared/proto/ledger.proto");
+    expect(peer?.via).toBe("proto:ix.e2e.peer.v1.Ledger");
+    expect(peer?.root).toBe(client.dir);
+    expect(peer?.changesWith).toEqual(expect.arrayContaining([{ path: "src/LedgerClient.ts", commits: 2 }]));
+  });
+});

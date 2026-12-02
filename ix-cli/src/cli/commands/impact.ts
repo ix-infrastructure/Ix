@@ -11,6 +11,9 @@ import { checkGraphHealth, graphHealthJson, graphHealthLlmFields, graphHealthPro
 import { bucketByHierarchy, getSystemPath, formatSystemPath, hasMapData, type BucketMember, type SystemPath } from "../hierarchy.js";
 import { inferRiskSemantics, humanizeLabel, type ImpactFacts, type RiskSemantics } from "../impact/risk-semantics.js";
 import { impactCochange } from "../cochange.js";
+import { loadConfig } from "../config-store.js";
+import { protoPeers, type RepoPeer } from "../xrepo-impact.js";
+import { loadIngestionModules } from "./ingestion-loader.js";
 import { captureJson, lineSpan, printJson, relativePath, rowLocation, sliceEdgeResults, stripNulls, type Slice } from "../format.js";
 import { currentCaller, type Relation } from "../next-step.js";
 import { llmLine, llmShortId } from "../llm.js";
@@ -392,6 +395,10 @@ async function containerImpact(
   ]);
 
   const members = containsResult.nodes;
+  // A .proto's services in other repositories (stitched), and what changes
+  // with them there. Started now, read last.
+  const otherRepos = target.kind.toLowerCase() === "file" && /\.proto$/i.test(target.path ?? "")
+    ? repoPeers(client, members, Math.min(limit, 10)) : Promise.resolve([] as RepoPeer[]);
   const directImporters = importersResult.nodes;
   const directDependents = dependentsResult.nodes;
 
@@ -498,6 +505,7 @@ async function containerImpact(
   };
   const risk = withheldOnDegraded(inferRiskSemantics(riskFacts), graph);
   const changesWith = await cochange;
+  const peers = await otherRepos;
 
   if (isJson) {
     printJson(
@@ -535,6 +543,11 @@ async function containerImpact(
         // Files that changed together with this one in its history: where a
         // change often has to follow that no call or import leads to.
         changesWith: changesWith?.map((p) => ({ path: p.path, commits: p.commits })),
+        // The same services in other repositories, and what changes with them there.
+        otherRepos: peers.length > 0 ? peers.map((p) => stripNulls({
+          via: p.via, path: p.path, workspaceId: p.workspaceId, root: p.root,
+          changesWith: p.changesWith?.map((c) => ({ path: c.path, commits: c.commits })),
+        })) : undefined,
         decisions: decisions.length > 0 ? decisions : undefined,
         tasks: tasks.length > 0 ? tasks : undefined,
         bugs: bugs.length > 0 ? bugs : undefined,
@@ -566,6 +579,10 @@ async function containerImpact(
         ["path", headerPath !== undefined && m.path === headerPath ? undefined : m.path], ["lines", lineSpan(m)],
       ])),
       ...(changesWith ?? []).map((p) => llmLine("changes_with", [["path", p.path], ["commits", p.commits]])),
+      ...peers.flatMap((p) => [
+        llmLine("other_repo", [["via", p.via], ["path", p.path], ["root", p.root]]),
+        ...(p.changesWith ?? []).map((c) => llmLine("other_repo_changes_with", [["root", p.root], ["path", c.path], ["commits", c.commits]])),
+      ]),
       ...impactTailLlm(risk, decisions, tasks, bugs),
     ];
     for (const line of lines) console.log(line);
@@ -596,12 +613,34 @@ async function containerImpact(
       for (const p of changesWith) console.log(`  ${p.path} ${chalk.dim(`(${p.commits})`)}`);
     }
 
+    if (peers.length > 0) {
+      console.log(`\n${chalk.bold("In other repositories")} ${chalk.dim("(the same gRPC services)")}`);
+      for (const p of peers) {
+        console.log(`  ${p.root ? `${p.root}/` : ""}${p.path} ${chalk.dim(p.via)}`);
+        for (const c of p.changesWith ?? []) console.log(`    usually changes with ${c.path} ${chalk.dim(`(${c.commits})`)}`);
+      }
+    }
+
     // 7. Decisions / Tasks / Bugs
     renderDecisionsTasksBugs(decisions, tasks, bugs);
 
     if (diagnostics.length > 0) {
       renderNote(`Diagnostics: ${diagnostics.join("; ")}`);
     }
+  }
+}
+
+/** {@link protoPeers} with this CLI's client, config and ingest ids. Never throws. */
+async function repoPeers(client: IxClient, members: any[], limit: number): Promise<RepoPeer[]> {
+  try {
+    const [, patchBuilder] = await loadIngestionModules();
+    return await protoPeers(members, {
+      expand: (id, opts) => client.expand(id, opts),
+      workspaces: () => loadConfig().workspaces ?? [],
+      symbolNodeId: (ws, path, qk) => (patchBuilder as unknown as { symbolNodeId: (a: string, b: string, c: string) => string }).symbolNodeId(ws, path, qk),
+    }, limit);
+  } catch {
+    return [];
   }
 }
 
