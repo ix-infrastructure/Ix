@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { cochangePartners, type CochangePartner } from "./cochange.js";
 import { PROTO_STITCH_PREFIX } from "./stitch-proto.js";
+import { repositoryKey } from "./workspace.js";
 
 /**
  * The other repositories a `.proto` file's services reach, and what changes
@@ -39,6 +40,8 @@ export interface PeerDeps {
   symbolNodeId(workspaceId: string, path: string, qualifiedKey: string): string;
   /** Co-change partners of a file on disk; cochangePartners unless a test says otherwise. */
   cochange?(file: string, limit: number): Promise<CochangePartner[] | undefined>;
+  /** A checkout's repository identity; repositoryKey unless a test says otherwise. */
+  repoKey?(root: string): string | undefined;
 }
 
 const MAX_SERVICES = 20;
@@ -62,14 +65,28 @@ export async function protoPeers(members: NodeLike[], deps: PeerDeps, limit = 10
     }
   }
   const workspaces = deps.workspaces();
+  // Ids are derived from (workspace, path, name): the workspace whose id
+  // reproduces a node's is the one that ingested it.
+  const locate = (node: NodeLike) => {
+    const path = node.provenance?.sourceUri ?? node.provenance?.source_uri;
+    return path && node.name ? workspaces.find((w) => deps.symbolNodeId(w.workspace_id, path, node.name!) === node.id) : undefined;
+  };
+  // Another checkout of this same repository (a worktree, a clone) declares
+  // the same services and, on a backend that ignores the stitch's repoKey, is
+  // linked like a peer. It is not another repository: leave it out.
+  const repoKey = deps.repoKey ?? repositoryKey;
+  const ownKeys = new Set(services.map(locate).flatMap((w) => {
+    const key = w ? repoKey(w.root_path) : undefined;
+    return key ? [key] : [];
+  }));
   const cochange = deps.cochange ?? (async (file: string, n: number) => (await cochangePartners(file, { limit: n }))?.partners);
   const out = await Promise.all([...peers.values()].map(async ({ node, via }): Promise<RepoPeer | undefined> => {
     const path = node.provenance?.sourceUri ?? node.provenance?.source_uri;
     if (!path || !node.name) return undefined;
-    // Ids are derived from (workspace, path, name): the workspace whose id
-    // reproduces the peer's is the one that ingested it.
-    const ws = workspaces.find((w) => deps.symbolNodeId(w.workspace_id, path, node.name!) === node.id);
+    const ws = locate(node);
     if (!ws) return { via, path };
+    const key = ownKeys.size > 0 ? repoKey(ws.root_path) : undefined;
+    if (key && ownKeys.has(key)) return undefined;
     const file = join(ws.root_path, path);
     const changesWith = existsSync(file) ? await cochange(file, limit) : undefined;
     return { via, path, workspaceId: ws.workspace_id, root: ws.root_path, ...(changesWith && changesWith.length > 0 ? { changesWith } : {}) };

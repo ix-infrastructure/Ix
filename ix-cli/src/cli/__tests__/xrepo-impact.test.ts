@@ -44,4 +44,20 @@ describe("protoPeers", () => {
     expect(asked).toBe(0);
     expect(await protoPeers([{ id: "s", kind: "interface" }], deps(async () => { throw new Error("down"); }))).toEqual([]);
   });
+
+  it("leaves out another checkout of the same repository", async () => {
+    // A worktree of kOS declares the same services as kOS; an older backend
+    // stitches the two. Same root commits: not another repository.
+    const own = { id: id("wt", "shared/proto/graphstore.proto", "GraphWriter"), kind: "interface", name: "GraphWriter",
+      provenance: { sourceUri: "shared/proto/graphstore.proto" } };
+    const withKeys = (keys: Record<string, string>): PeerDeps => ({
+      ...deps(async (sid) => ({ nodes: [peer], edges: [{ src: sid, dst: peer.id, attrs: { stitched: true, pkg: "proto:ix.gs.v1.GraphWriter" } }] })),
+      workspaces: () => [{ workspace_id: "wt", root_path: "/wt" }, { workspace_id: "kos", root_path: root }],
+      repoKey: (r) => keys[r],
+    });
+    expect(await protoPeers([own], withKeys({ "/wt": "k1", [root]: "k1" }))).toEqual([]);
+    expect((await protoPeers([own], withKeys({ "/wt": "k1", [root]: "k2" }))).map((p) => p.workspaceId)).toEqual(["kos"]);
+    // Unknown identity on either side: listed, as before.
+    expect((await protoPeers([own], withKeys({ [root]: "k1" }))).map((p) => p.workspaceId)).toEqual(["kos"]);
+  });
 });
