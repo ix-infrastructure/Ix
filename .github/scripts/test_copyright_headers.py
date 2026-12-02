@@ -636,6 +636,21 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_header_text_inside_rust_byte_raw_string_with_multiple_hashes_is_not_a_comment(self):
+        text = ('const VALUE: &[u8] = br##"embedded " quote\n'
+                + "// " + HEADER + "\n"
+                + 'still raw text"##;\nfn main() {}\n')
+        path = self.write("src/byte-raw-string.rs", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_header_text_inside_ruby_heredoc_is_not_a_comment(self):
         text = ("banner = <<~TEXT\n# " + HEADER + "\n"
                 + 'embedded " quote and # text\nTEXT\nputs "done"\n')
@@ -651,6 +666,34 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_header_text_inside_plain_quoted_ruby_heredoc_is_not_a_comment(self):
+        text = ("banner = <<'TEXT'\n# " + HEADER + "\n"
+                + 'embedded " quote and # text\nTEXT\nputs "done"\n')
+        path = self.write("src/plain-heredoc.rb", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_plain_ruby_heredoc_is_not_a_comment(self):
+        text = ("banner = <<TEXT\n# " + HEADER + "\n"
+                + 'embedded " quote and # text\nTEXT\nputs "done"\n')
+        path = self.write("src/plain-heredoc-unquoted.rb", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_header_text_inside_powershell_here_string_is_not_a_comment(self):
         text = ('$banner = @"\nembedded " quote\n# ' + HEADER + '\nstill literal\n"@\n'
                 + 'Write-Output "done"\n')
@@ -661,6 +704,34 @@ class RepoTest(unittest.TestCase):
         proc = self.assert_fails()
         self.assertIn("copyright line that is not", proc.stdout)
         self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_single_quoted_powershell_here_string_is_not_a_comment(self):
+        text = ("$banner = @'\nembedded ' quote\n# " + HEADER + "\nstill literal\n'@\n"
+                + "Write-Output 'done'\n")
+        path = self.write("src/single-here-string.ps1", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_after_shell_single_quote_with_backslash_is_still_a_comment(self):
+        prefix = "".join("# preface %d\n" % number for number in range(6))
+        text = prefix + "value='literal \\\'\n" + SH_HEADER + "\nprintf 'done\\n'\n"
+        path = self.write("src/single-quote-backslash.sh", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
 
         fixed = self.run_check("--fix")
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)

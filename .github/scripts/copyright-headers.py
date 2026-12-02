@@ -235,6 +235,12 @@ def line_contexts(lines, ext):
                         index += 1
                     else:
                         index += 1
+                elif ext in SHELL_HEREDOC_EXTS and quote == chr(39):
+                    # In shell single quotes, backslash is literal and cannot
+                    # escape the closing single quote.
+                    if candidate[index] == quote:
+                        quote = None
+                    index += 1
                 else:
                     if candidate[index] == chr(92):
                         index += 2
@@ -300,15 +306,23 @@ def line_contexts(lines, ext):
                 if candidate[index] == "#":
                     break
                 if ext in RUBY_HEREDOC_EXTS and candidate.startswith("<<", index):
+                    previous = candidate[index - 1] if index else ""
+                    # A bare <<IDENT is ambiguous with Ruby's shift operator;
+                    # require a token boundary unless -/~ makes it explicit.
                     ruby_heredoc = re.match(
-                        r"<<([~-])(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z_]\w*))",
+                        r"<<([~-]?)(?:'([^']*)'|\"([^\"]*)\"|`([^`]*)`|([A-Za-z_]\w*))",
                         candidate[index:],
                     )
-                    if ruby_heredoc:
+                    if ruby_heredoc and (
+                        ruby_heredoc.group(1)
+                        or not previous
+                        or previous.isspace()
+                        or previous in "=([{,;"
+                    ):
                         delimiter = next(
                             value for value in ruby_heredoc.groups()[1:] if value is not None
                         )
-                        ruby_heredocs.append((delimiter, True))
+                        ruby_heredocs.append((delimiter, bool(ruby_heredoc.group(1))))
                         index += ruby_heredoc.end()
                         continue
                 if ext in SHELL_HEREDOC_EXTS:
