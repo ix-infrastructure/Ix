@@ -9,6 +9,7 @@ import { buildDependencyTree } from "../commands/depends.js";
 import { getSystemPath } from "../hierarchy.js";
 import type { CommitRef } from "./history.js";
 import { degreeCounts } from "./degree-counts.js";
+import { expandEach, type Expanded } from "./expand-many.js";
 import { isTestPath, type RelatedRef } from "./related-files.js";
 import { hint, suggestedCommand } from "../next-step.js";
 import { CALLABLE_KINDS, TYPE_KINDS, type GraphKind, type KindSet } from "../graph-model.js";
@@ -295,57 +296,60 @@ function structuralMemberOrder(members: EntityLocation[]): EntityLocation[] {
 }
 
 /**
- * What the files around the target define.
+ * What the files around the target define, before ranking: per neighbouring
+ * file, the members whose use is measured (`undefined` when the file could not
+ * be read, which then contributes no members).
  *
  * One `CONTAINS` expand per neighbouring file, for at most
- * `MAX_NEIGHBOUR_FILES` of them, keeping `MAX_NEIGHBOUR_MEMBERS` each in
+ * `MAX_NEIGHBOUR_FILES` of them, keeping `NEIGHBOUR_USE_POOL` each in
  * structural order. Bounded on purpose: this is the hop that turns "the answer
- * is in config.ts" into "resolveWorkspaceRoot, config.ts:322".
+ * is in config.ts" into "resolveWorkspaceRoot, config.ts:322". The files'
+ * expands go out together (one batched request where the backend has one),
+ * then their leading containers' together.
  */
-async function collectNeighbourMembers(
+async function neighbourMemberPools(
   client: IxClient, neighbours: EntityLocation[], targetId: string,
-): Promise<EntityLocation[]> {
+): Promise<Array<EntityLocation[] | undefined>> {
   const files = neighbours
     .filter(ref => ref.kind === "file" && ref.id !== targetId)
     .slice(0, MAX_NEIGHBOUR_FILES);
-  // Each file ranks its own members, so the files are independent and run
-  // together; `found` stays in file order however they finish. The requests
-  // they make are bounded by the query client's in-flight cap.
-  const found: EntityLocation[][] = await Promise.all(files.map(async (file) => {
+  const contains = { direction: "out", predicates: ["CONTAINS"] };
+  const membersOf = (result: Expanded, ownerId: string): EntityLocation[] | undefined => {
+    if (!result.ok) return undefined;
     try {
-      const result = await client.expand(file.id, { direction: "out", predicates: ["CONTAINS"] });
-      const direct = structuralMemberOrder((result.nodes ?? [])
-        .filter((n: any) => n?.id && n.id !== file.id)
+      return structuralMemberOrder((result.value.nodes ?? [])
+        .filter((n: any) => n?.id && n.id !== ownerId)
         .map(toLocation));
-      // A class's methods hang off the class, not the file: `api.ts` contains
-      // `IxClient`, and `reset`, `resetCode` and `deleteWorkspace` -- three of
-      // one task's four answers -- hang off that. One level down, for the
-      // leading container only.
-      // Type kinds only: a file's nested module is not one more hop.
-      const container = direct.find(m => TYPE_KINDS.has(m.kind));
-      let nested: EntityLocation[] = [];
-      if (container) {
-        try {
-          const inner = await client.expand(container.id, { direction: "out", predicates: ["CONTAINS"] });
-          nested = structuralMemberOrder((inner.nodes ?? [])
-            .filter((n: any) => n?.id && n.id !== container.id)
-            .map(toLocation));
-        } catch {
-          nested = [];
-        }
-      }
-      const candidates = [...direct, ...nested].slice(0, NEIGHBOUR_USE_POOL);
-      // Ranked by measured use, like the target's own members: by size alone
-      // `config.ts` offered `saveConfig` (48 lines, 5 users) ahead of
-      // `resolveWorkspaceRoot` (20 lines, 12 users, and the answer).
-      return (await rankMembersByUse(client, candidates)).slice(0, MAX_NEIGHBOUR_MEMBERS);
     } catch {
-      return [];  // one unreadable neighbour must not lose the others
+      return undefined;
     }
-  }));
-  // One member from each file before a second from any: the evidence budget cut
-  // the tail, and four members of the first import crowded out every other
-  // file's -- including the one holding the answer.
+  };
+  const direct = (await expandEach(client, files.map((f) => f.id), contains, files.length))
+    .map((result, i) => membersOf(result, files[i].id));
+  // A class's methods hang off the class, not the file: `api.ts` contains
+  // `IxClient`, and `reset`, `resetCode` and `deleteWorkspace` -- three of
+  // one task's four answers -- hang off that. One level down, for the
+  // leading container only.
+  // Type kinds only: a file's nested module is not one more hop.
+  const containers = direct.map((members) => members?.find(m => TYPE_KINDS.has(m.kind)));
+  const containerIds = containers.flatMap((c) => (c ? [c.id] : []));
+  const inner = await expandEach(client, containerIds, contains, containerIds.length);
+  const nestedById = new Map(containerIds.map((id, i) => [id, membersOf(inner[i], id) ?? []]));
+  return direct.map((members, i) => {
+    if (!members) return undefined;
+    const container = containers[i];
+    const nested = container ? nestedById.get(container.id) ?? [] : [];
+    return [...members, ...nested].slice(0, NEIGHBOUR_USE_POOL);
+  });
+}
+
+/**
+ * The neighbouring files' ranked members, interleaved: one member from each
+ * file before a second from any. The evidence budget cut the tail, and four
+ * members of the first import crowded out every other file's -- including the
+ * one holding the answer.
+ */
+function interleaveNeighbourMembers(found: EntityLocation[][]): EntityLocation[] {
   const interleaved: EntityLocation[] = [];
   for (let rank = 0; rank < MAX_NEIGHBOUR_MEMBERS; rank++) {
     for (const members of found) {
@@ -355,52 +359,57 @@ async function collectNeighbourMembers(
   return interleaved;
 }
 
-async function rankMembersByUse(client: IxClient, members: EntityLocation[]): Promise<EntityLocation[]> {
-  const structural = structuralMemberOrder(members);
+/**
+ * Each pool ranked by measured use (see `structuralMemberOrder` for the order
+ * a pool starts from): the target's own members and each neighbouring file's
+ * candidates, measured together. Ranked by use, not size: by size alone
+ * `config.ts` offered `saveConfig` (48 lines, 5 users) ahead of
+ * `resolveWorkspaceRoot` (20 lines, 12 users, and the answer).
+ */
+async function rankMemberPools(client: IxClient, pools: EntityLocation[][]): Promise<EntityLocation[][]> {
+  const structural = pools.map(structuralMemberOrder);
+  const probed = structural.map((members) => members.slice(0, MEMBER_USE_POOL));
 
-  const pool = structural.slice(0, MEMBER_USE_POOL);
-  const measured: EntityLocation[] = new Array(pool.length);
-  // One count for the whole pool first: a member nothing calls, references or
+  // One count for every pool first: a member nothing calls, references or
   // imports has no users -- exactly what its expand would have found -- so
-  // only the members something uses are expanded to see who and from where.
-  const counts = await degreeCounts(client, pool.map((m) => m.id), { direction: "in", predicates: USE_PREDICATES });
-  let next = 0;
-  const worker = async () => {
-    while (next < pool.length) {
-      const index = next++;
-      const member = pool[index];
-      if (counts.get(member.id) === 0) {
-        measured[index] = { ...member, usedBy: 0, usedFromFiles: 0 };
-        continue;
+  // only the members something uses are expanded to see who and from where,
+  // and those in one batched request where the backend has one.
+  const counts = await degreeCounts(client, probed.flat().map((m) => m.id), { direction: "in", predicates: USE_PREDICATES });
+  const used = [...new Set(probed.flat().filter((m) => counts.get(m.id) !== 0).map((m) => m.id))];
+  const expanded = await expandEach(client, used, {
+    direction: "in", predicates: USE_PREDICATES, limit: MEMBER_USE_CAP,
+  }, MEMBER_USE_CONCURRENCY);
+  const usage = new Map(used.map((id, i) => [id, expanded[i]]));
+
+  const measure = (member: EntityLocation): EntityLocation => {
+    if (counts.get(member.id) === 0) return { ...member, usedBy: 0, usedFromFiles: 0 };
+    const result = usage.get(member.id);
+    // Unmeasured, not zero: it keeps its structural place below.
+    if (!result?.ok) return member;
+    try {
+      const users = new Map<string, string | undefined>();
+      for (const n of result.value.nodes ?? []) {
+        if (n?.id && n.id !== member.id) users.set(n.id, relativePath(n.provenance?.sourceUri ?? n.provenance?.source_uri));
       }
-      try {
-        const result = await client.expand(member.id, {
-          direction: "in", predicates: USE_PREDICATES, limit: MEMBER_USE_CAP,
-        });
-        const users = new Map<string, string | undefined>();
-        for (const n of result.nodes ?? []) {
-          if (n?.id && n.id !== member.id) users.set(n.id, relativePath(n.provenance?.sourceUri ?? n.provenance?.source_uri));
-        }
-        const files = new Set([...users.values()].filter((p) => p && p !== member.path));
-        // At the cap the count is where the probe stopped, not how many there are.
-        const capped = (result.nodes ?? []).length >= MEMBER_USE_CAP || (result.edges ?? []).length >= MEMBER_USE_CAP;
-        measured[index] = { ...member, usedBy: users.size, usedFromFiles: files.size, ...(capped ? { usedByCapped: true } : {}) };
-      } catch {
-        // Unmeasured, not zero: it keeps its structural place below.
-        measured[index] = member;
-      }
+      const files = new Set([...users.values()].filter((p) => p && p !== member.path));
+      // At the cap the count is where the probe stopped, not how many there are.
+      const capped = (result.value.nodes ?? []).length >= MEMBER_USE_CAP || (result.value.edges ?? []).length >= MEMBER_USE_CAP;
+      return { ...member, usedBy: users.size, usedFromFiles: files.size, ...(capped ? { usedByCapped: true } : {}) };
+    } catch {
+      return member;
     }
   };
-  await Promise.all(Array.from({ length: Math.min(MEMBER_USE_CONCURRENCY, pool.length) }, worker));
 
-  const ranked = measured
-    .map((m, index) => ({ m, index }))
-    .sort((a, b) =>
-      (b.m.usedFromFiles ?? -1) - (a.m.usedFromFiles ?? -1) ||
-      (b.m.usedBy ?? -1) - (a.m.usedBy ?? -1) ||
-      a.index - b.index)
-    .map(({ m }) => m);
-  return [...ranked, ...structural.slice(MEMBER_USE_POOL)];
+  return probed.map((pool, p) => {
+    const ranked = pool.map(measure)
+      .map((m, index) => ({ m, index }))
+      .sort((a, b) =>
+        (b.m.usedFromFiles ?? -1) - (a.m.usedFromFiles ?? -1) ||
+        (b.m.usedBy ?? -1) - (a.m.usedBy ?? -1) ||
+        a.index - b.index)
+      .map(({ m }) => m);
+    return [...ranked, ...structural[p].slice(MEMBER_USE_POOL)];
+  });
 }
 
 function uniqueById(nodes: any[] | undefined): any[] {
@@ -486,23 +495,18 @@ async function collectMemberCallees(
     return path !== undefined && path === target.path && line !== undefined &&
       line >= target.lineStart && line <= target.lineEnd;
   };
-  const found: any[][] = new Array(pool.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < pool.length) {
-      const index = next++;
-      try {
-        const result = await client.expand(pool[index].id, {
-          direction: "out", predicates: ["CALLS"], limit: MEMBER_CALLEE_CAP,
-        });
-        found[index] = uniqueById(result.nodes).filter((n: any) =>
-          n.id !== target.id && !memberIds.has(n.id) && !inside(n));
-      } catch {
-        found[index] = [];  // one unreadable member must not lose the others
-      }
+  const expanded = await expandEach(client, pool.map((m) => m.id), {
+    direction: "out", predicates: ["CALLS"], limit: MEMBER_CALLEE_CAP,
+  }, MEMBER_USE_CONCURRENCY);
+  const found: any[][] = expanded.map((result) => {
+    if (!result.ok) return [];  // one unreadable member must not lose the others
+    try {
+      return uniqueById(result.value.nodes).filter((n: any) =>
+        n.id !== target.id && !memberIds.has(n.id) && !inside(n));
+    } catch {
+      return [];
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(MEMBER_USE_CONCURRENCY, pool.length) }, worker));
+  });
 
   const edges: Array<{ src: string; dst: string; predicate: "CALLS" }> = [];
   const callees = new Map<string, any>();
@@ -743,18 +747,26 @@ export async function collectFacts(
   // The second round of reads. Each step needs only the first round, not the
   // others, so they run together: this used to be three or four round trips
   // one after another, plus one per neighbouring file.
-  const [container, memberRefs, neighbourRefs, callList, memberCallees] = await Promise.all([
+  //
+  // Members: `ix context` ranks them by use; `ix explain` keeps graph order.
+  // One level into the files around the target -- imports first, then the
+  // files that import it -- ranked the same way, in the same requests as the
+  // target's own members. `ix explain` describes one entity and does not need
+  // it, so it is not paid for there.
+  const ranking: Promise<{ memberRefs: EntityLocation[]; neighbourRefs?: EntityLocation[] }> = forExplain
+    ? Promise.resolve({ memberRefs: memberLocations })
+    : neighbourMemberPools(client, [...importRefs, ...walkSeeds.dependents], targetId)
+        .catch((): Array<EntityLocation[] | undefined> => [])
+        .then(async (pools) => {
+          const readable = pools.filter((p): p is EntityLocation[] => p !== undefined);
+          const [own, ...neighbours] = await rankMemberPools(client, [memberLocations, ...readable]);
+          let k = 0;
+          const found = pools.map((p) => (p === undefined ? [] : neighbours[k++].slice(0, MAX_NEIGHBOUR_MEMBERS)));
+          return { memberRefs: own, neighbourRefs: interleaveNeighbourMembers(found) };
+        });
+  const [container, { memberRefs, neighbourRefs }, callList, memberCallees] = await Promise.all([
     containsEdge ? lookUpContainer(client, containsEdge.src) : Promise.resolve(undefined),
-    // Members. `ix context` ranks them by use; `ix explain` keeps graph order.
-    forExplain
-      ? Promise.resolve(memberLocations)
-      : rankMembersByUse(client, memberLocations),
-    // One level into the files around the target -- imports first, then the
-    // files that import it. `ix explain` describes one entity and does not need
-    // it, so it is not paid for there.
-    forExplain
-      ? Promise.resolve(undefined)
-      : collectNeighbourMembers(client, [...importRefs, ...walkSeeds.dependents], targetId),
+    ranking,
     forExplain && calleeEdges.length > 0 && calleeEdges.length <= 20
       ? resolveCallList(client, calleeEdges)
       : Promise.resolve(undefined),

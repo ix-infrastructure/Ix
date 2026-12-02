@@ -3,6 +3,7 @@
 import type { IxClient } from "../../client/api.js";
 import { relativePath } from "../format.js";
 import { degreeCounts } from "./degree-counts.js";
+import { expandEach, type ExpandArgs } from "./expand-many.js";
 import type { EntityLocation } from "./facts.js";
 
 /**
@@ -94,7 +95,7 @@ export function isTestPath(path: string): boolean {
 }
 
 export async function collectRelatedFiles(
-  client: Pick<IxClient, "expand"> & Partial<Pick<IxClient, "degree" | "endpoint">>,
+  client: Pick<IxClient, "expand"> & Partial<Pick<IxClient, "degree" | "endpoint" | "expandMany">>,
   target: { id: string; kind: string },
   facts: {
     path?: string;
@@ -141,8 +142,7 @@ export async function collectRelatedFiles(
         .slice(0, MAX_NEIGHBOUR_SEEDS)
         .map((ref) => ref.id),
     ];
-    const containers = await mapLimit(near, (id) =>
-      client.expand(id, { direction: "in", predicates: ["CONTAINS"], hops: 2 }).catch(() => EMPTY));
+    const containers = await expandOrEmpty(client, near, CONTAINERS);
     for (const result of containers) {
       for (const node of result.nodes as GraphNodeLike[]) {
         if (node.kind === "file" && !seeds.includes(node.id)) {
@@ -158,8 +158,7 @@ export async function collectRelatedFiles(
     if (!adjacency.has(a)) adjacency.set(a, new Set());
     adjacency.get(a)!.add(b);
   };
-  const walks = await mapLimit(seeds, (id) =>
-    client.expand(id, { direction: "both", predicates: WALK_PREDICATES, hops: 2 }).catch(() => EMPTY));
+  const walks = await expandOrEmpty(client, seeds, { direction: "both", predicates: WALK_PREDICATES, hops: 2 });
   for (const walk of walks) {
     for (const node of walk.nodes as GraphNodeLike[]) nodes.set(node.id, node);
     for (const edge of walk.edges as GraphEdgeLike[]) {
@@ -237,10 +236,10 @@ export async function collectRelatedFiles(
   // the penalty entirely: `format.ts`, imported by thirty commands, ranked as
   // if nothing imported it. Its node is one CONTAINS step above whatever was
   // reached in it.
-  await mapLimit(pool, async ([path, c]) => {
-    if (fileNodes.has(path) || !c.best) return;
-    const up = await client.expand(c.best.id, { direction: "in", predicates: ["CONTAINS"], hops: 2 }).catch(() => EMPTY);
-    const file = (up.nodes as GraphNodeLike[]).find((n) => n.kind === "file");
+  const unplaced = pool.filter(([path, c]) => !fileNodes.has(path) && c.best);
+  const ups = await expandOrEmpty(client, unplaced.map(([, c]) => c.best!.id), CONTAINERS);
+  unplaced.forEach(([path], i) => {
+    const file = (ups[i].nodes as GraphNodeLike[]).find((n) => n.kind === "file");
     if (file) fileNodes.set(path, file);
   });
   // Then every file's import degree in ONE request (POST /v1/degree, distinct
@@ -292,6 +291,22 @@ export async function collectRelatedFiles(
 }
 
 const EMPTY = { nodes: [] as unknown[], edges: [] as unknown[] };
+
+/** The files holding a node: up to two CONTAINS steps above it. */
+const CONTAINERS: ExpandArgs = { direction: "in", predicates: ["CONTAINS"], hops: 2 };
+
+/**
+ * Every id's expand, in order, together (one batched request where the
+ * backend has one, else `CONCURRENCY` at a time); an id whose expand failed
+ * reads as empty.
+ */
+async function expandOrEmpty(
+  client: Parameters<typeof expandEach>[0],
+  ids: string[],
+  args: ExpandArgs,
+): Promise<Array<{ nodes: unknown[]; edges: unknown[] }>> {
+  return (await expandEach(client, ids, args, CONCURRENCY)).map((r) => (r.ok ? r.value : EMPTY));
+}
 
 async function mapLimit<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
