@@ -13,7 +13,8 @@
 // crashed map, an unreachable database) fails the run either way.
 
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -553,5 +554,56 @@ describe("impact: what a file changes with", () => {
       changesWith?: Array<{ path: string; commits: number }>;
     };
     expect(out.changesWith).toEqual(expect.arrayContaining([{ path: "web/src/math.ts", commits: 2 }]));
+// W8.1: a gRPC service shared by two repositories -- the server's, and a
+// client that vendors its .proto -- is one service. Each repository is mapped
+// on its own (a solo ingest, so the stitcher runs); the second map's stitch
+// joins on `proto:<package>.<Service>` and links the two declarations, in both
+// directions, while a vendored grpc.health proto links nothing.
+describe("gRPC services across repositories", () => {
+  const proto = (rpcs: string[]) => [
+    'syntax = "proto3";', "package ix.e2e.graphstore.v1;", "",
+    "service GraphWriter {", ...rpcs.map((r) => `  rpc ${r}(${r}Request) returns (${r}Response);`), "}",
+    ...rpcs.flatMap((r) => [`message ${r}Request { string path = 1; }`, `message ${r}Response { repeated string paths = 1; }`]), "",
+  ].join("\n");
+  const health = ['syntax = "proto3";', "package grpc.health.v1;", "service Health {", "  rpc Check(Req) returns (Res);", "}",
+    "message Req { string service = 1; }", "message Res { int32 status = 1; }", ""].join("\n");
+  const repo = (name: string, files: Record<string, string>): string => {
+    const dir = join(mkdtempSync(join(tmpdir(), "ix-e2e-src-")), name);
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(join(dir, rel, ".."), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+    return dir;
+  };
+
+  it("links each repository's declaration of a service to the other's", async () => {
+    const server = checkout(repo("gateway", {
+      "go/proto/graphstore.proto": proto(["Write", "LookupSourcePaths"]),
+      "go/proto/health.proto": health,
+      "go/server/server.go": "package server\n\nfunc Serve() int { return 1 }\n",
+    }));
+    const client = checkout(repo("platform", {
+      "shared/proto/graphstore.proto": proto(["Write"]),
+      "shared/proto/health.proto": health,
+      "src/client.ts": "export function connect(): number { return 1; }\n",
+    }));
+    map(env, server);
+    map(env, client);
+
+    const [, patchBuilder] = await loadIngestionModules();
+    const nodeId = (patchBuilder as unknown as { symbolNodeId: (ws: string, path: string, qk: string) => string }).symbolNodeId;
+    const serverSvc = nodeId(workspaceId(server), "go/proto/graphstore.proto", "GraphWriter");
+    const clientSvc = nodeId(workspaceId(client), "shared/proto/graphstore.proto", "GraphWriter");
+    const ixClient = new IxClient(env.endpoint);
+    const linked = async (from: string, to: string): Promise<boolean> => {
+      const out = await ixClient.expand(from, { direction: "both", predicates: ["IMPORTS"] });
+      return out.edges.some((e) => (e.src === from && e.dst === to) || (e.src === to && e.dst === from));
+    };
+    expect(await linked(serverSvc, clientSvc), "server's service -> client's copy").toBe(true);
+    expect(await linked(clientSvc, serverSvc), "client's copy -> server's service").toBe(true);
+
+    const serverHealth = nodeId(workspaceId(server), "go/proto/health.proto", "Health");
+    const clientHealth = nodeId(workspaceId(client), "shared/proto/health.proto", "Health");
+    expect(await linked(serverHealth, clientHealth), "shared infrastructure protos are never linked").toBe(false);
   });
 });

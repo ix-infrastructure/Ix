@@ -79,6 +79,7 @@ import { createClient } from "../../client/factory.js";
 import { mapLimit } from "../../client/request-memo.js";
 import { createLimiter, type Limiter } from "../tree-walk.js";
 import { describeUnavailableGrammars, readGrammarStatus, unavailableGrammarFiles, type UnavailableGrammarFiles } from "../grammar-status.js";
+import { protoServices, type ProtoService } from "../stitch-proto.js";
 // ---------------------------------------------------------------------------
 // File discovery
 // ---------------------------------------------------------------------------
@@ -2527,6 +2528,9 @@ export async function ingestFiles(
   // {filePath, local entity name, public name} -> add an export entry by public name.
   const stitchExportAliases: Array<{ filePath: string; local: string; pub: string }> = [];
   const stitchExportAliasSeen = new Set<string>();
+  // gRPC services by fully qualified name (stitch-proto.ts): every copy of a
+  // service's .proto, in any repository, is the same service.
+  const stitchProto = new Map<string, ProtoService>();
   const specToPkg = (spec: string | undefined): string | null => {
     if (!spec || spec.startsWith('.') || spec.startsWith('/')) return null;
     if (spec.startsWith('@')) { const parts = spec.split('/'); return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null; }
@@ -2535,6 +2539,7 @@ export async function ingestFiles(
   const collectStitch = (parsedFiles: Array<{ filePath: string; entities?: Array<{ name: string; kind: string; container?: string }>; relationships?: Array<{ predicate: string; srcName?: string; dstName?: string; importRaw?: string }>; importBindings?: Array<{ pkg: string; local: string; imported: string }>; exportPublicNames?: Array<{ local: string; public: string; source?: string }> }>): void => {
     for (const p of parsedFiles) {
       stitchFiles.push(p.filePath);
+      for (const svc of protoServices(p)) if (!stitchProto.has(`${svc.name}\u0000${svc.filePath}`)) stitchProto.set(`${svc.name}\u0000${svc.filePath}`, svc);
       for (const e of (p.entities ?? [])) {
         const qk = e.container ? `${e.container}.${e.name}` : e.name;
         stitchDefs.set(e.name, { qk, filePath: p.filePath });
@@ -5466,6 +5471,13 @@ export async function ingestFiles(
         const provides = entry
           ? readPackageNames(workspaceRoot).map(name => ({ name, entryNodeId: fileNodeId(workspaceId, entry), entryUri: entry }))
           : [];
+        // A gRPC service is provided and consumed by every repository that
+        // declares it: the join links each copy to every other's.
+        for (const svc of stitchProto.values()) {
+          const nodeId = symbolNodeId(workspaceId, svc.filePath, svc.qk);
+          provides.push({ name: svc.name, entryNodeId: nodeId, entryUri: svc.filePath });
+          stitchConsumes.push({ name: svc.name, consumerNodeId: nodeId });
+        }
         // Provider public export aliases: advertise default/`as`-exported symbols by
         // the name consumers import them as (`export { impl as format }` -> "format";
         // `export default function debug` -> "default"), pointing at the same node.
