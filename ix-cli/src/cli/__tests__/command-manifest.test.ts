@@ -115,7 +115,7 @@ System:
   view                  Open visualizer
   reset                 Reset map
   savings               Show token savings
-  cost [policy]         Agent spend from local transcripts
+  cost [audit|policy]   Agent spend from local transcripts
   upgrade               Update ix
 `;
 

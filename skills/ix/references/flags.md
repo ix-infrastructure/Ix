@@ -381,7 +381,7 @@ Build a bounded, deterministic context bundle for a symbol, file, or entity (or 
 
 Coding-agent spend from the Claude Code and Codex transcripts on this machine, at list prices. Reads `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) and `~/.codex/sessions` (or `$CODEX_HOME/sessions`); no network, no backend.
 
-Subcommands: `policy`.
+Subcommands: `audit`, `policy`.
 
 | Flag | Value | Default | Effect |
 |---|---|---|---|
@@ -391,6 +391,15 @@ Subcommands: `policy`.
 | `--harness` | `claude\|codex\|all` | `all` | Which transcripts to read |
 | `--codex-prices` | `<list>` | `1,0.05,8` | Codex prices per million tokens as `input,cached,output`. The default is relative units, not dollars, and Codex is never added to Claude's dollars |
 | `--json` | — | off | Print the numbers as JSON: tokens, dollars, counts and model names, never anything said in a session |
+
+#### `ix cost audit`
+
+What the user's own setup puts into every session, and what carrying it costs per 30 days. Claude Code (main conversations, at list prices): the auto-memory index, the skill listing (only skills the model may invoke; `disable-model-invocation: true` costs nothing per request), MCP server instructions, the deferred-tool and subagent listings and the git status snapshot, from the transcripts; the CLAUDE.md files of each session's working directory and its parents, the user's, and their `@imports`, measured on disk; and the rest of a session's first request (Claude Code's system prompt and tool definitions). Each is written to the cache when it appears and after each compaction, at the session's write price, and read on every request after. Codex (relative units): the base instructions, AGENTS.md, the skills list, multi-agent and collaboration instructions, the environment context. Largest first, each with a trim suggestion; sizes and paths only, never the content, and no file is changed.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--days` | `<n>` | `30` | Days of history to read |
+| `--json` | — | off | Print the items as JSON: labels, paths, sessions, tokens, cost per month and the suggestion |
 
 #### `ix cost policy`
 

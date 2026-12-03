@@ -37,6 +37,10 @@ export function registerInstallCommand(program: Command): void {
         "",
         "Needs an Ix source checkout (the skill and its installer ship with the repo).",
         "MCP registration stays in `ix mcp install`.",
+        "",
+        "Afterwards, if a replay of your most recent Claude Code transcripts says a",
+        "prompt-cache setting would have saved money, it says so and names the command",
+        "that sets it (`ix cost policy --apply`). It never changes the setting itself.",
       ].join("\n"),
     )
     .action(async (ids: string[], opts: InstallCommandOptions) => {
@@ -68,6 +72,13 @@ export function registerInstallCommand(program: Command): void {
         );
       } finally {
         terminal?.close();
+      }
+      // After the install itself: whether a prompt-cache setting would have
+      // saved money, from the most recent transcripts only, and the command
+      // that sets it. Never applied here; silent when there is nothing to say.
+      if (process.exitCode === 0 && !opts.json) {
+        const { policyHint } = await import("../cost/hint.js");
+        for (const line of await policyHint(process.env, Date.now())) process.stderr.write(`${line}\n`);
       }
     });
 }

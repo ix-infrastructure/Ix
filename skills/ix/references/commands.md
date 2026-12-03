@@ -158,6 +158,7 @@ Reading a graph command's savings needs the backend up: the numbers come from
 |---|---|---|
 | What coding agents spent, from this machine's transcripts | `ix cost` | `ix cost --days 7 --harness claude` |
 | Prompt-cache lifetime for Claude Code | `ix cost policy` | `ix cost policy --apply` |
+| What CLAUDE.md, memory, skills and MCP servers add to every session | `ix cost audit` | `ix cost audit --days 7` |
 
 `ix cost` needs no backend: it reads the Claude Code (`~/.claude/projects`) and
 Codex (`~/.codex/sessions`) transcripts on this machine and prices them at list
@@ -173,6 +174,12 @@ subagents (5-minute on every plan) would have been. `--apply` writes the
 recommended ones to `settings.json` after a backup, confirming each. Sessions on
 a 1-hour cache the user configured are labelled `1h (configured)`, not a
 subscription, and the report shows what the setting saves on them.
+`ix cost audit` lists what the user's own setup puts into every session --
+CLAUDE.md files and their imports, the auto-memory index, the skill listing,
+MCP server instructions, Codex's AGENTS.md and instructions -- with tokens and
+cost per month and a trim suggestion for each, largest first; it changes
+nothing. `ix install` ends with the policy's recommendation, if there is one,
+from the most recent 200 transcripts, and the command that applies it.
 `--json` carries numbers only, never transcript content.
 
 ## Notes & Sessions
