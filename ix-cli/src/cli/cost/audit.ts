@@ -4,7 +4,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { requestRates, scanClaude, type ClaudeSession, type InjectionObserver, type TranscriptFile } from "./claude.js";
-import { type CodexFile } from "./codex.js";
+import { eventKey, itemKey, type CodexFile } from "./codex.js";
 import { obj, readLines, type Json } from "./json.js";
 import type { CodexPrices } from "./price.js";
 
@@ -17,9 +17,10 @@ import type { CodexPrices } from "./price.js";
  * server instructions, the deferred-tool and subagent listings, a git status
  * snapshot) and, in older versions, as "Contents of <path>" sections of a
  * system reminder. Each is attributed to its source. A source of T tokens
- * costs, in a session, a cache write of T when it first appears and again
- * after each compaction (at the session's write price), plus a cache read of
- * T on every request from then on. What the first request carried beyond
+ * costs, in a session, a cache write of T on the request that first carries
+ * it and on the first request after each compaction (at the session's write
+ * price), and a cache read of T on every other request from then on; only
+ * requests inside the window count. What the first request carried beyond
  * that -- Claude Code's own system prompt and tool definitions -- is reported
  * as one item. Claude Code reads the CLAUDE.md files of the working directory
  * and its parents, and the user's, into every session without recording them
@@ -28,8 +29,11 @@ import type { CodexPrices } from "./price.js";
  *
  * Codex sends its base instructions and its tagged blocks (AGENTS.md, the
  * skills list, multi-agent and collaboration instructions, the environment
- * context) at the start of a session: uncached on its first request and after
- * each compaction, cached on every other.
+ * context) into the conversation, at its start and again when they change.
+ * Each copy is uncached input on the first request that carries it and
+ * cached on every later one; a compaction keeps the latest copy of each,
+ * uncached again on the next request. A block a rollout copied from an
+ * earlier one (a resumed or forked session) is not sent anew.
  *
  * Only sizes and paths are kept, never the text.
  */
@@ -75,6 +79,9 @@ interface Source {
   chars: number;
   /** Requests the conversation had made when it first appeared. */
   readonly at: number;
+  /** For a listing sent as deltas: the compactions seen when its current sum began, and that sum. */
+  epoch?: number;
+  current?: number;
 }
 
 interface SourceTotals {
@@ -117,16 +124,36 @@ class Injections implements InjectionObserver {
   readonly bySession = new Map<ClaudeSession, Map<string, Source>>();
   /** Per skill name, its longest listing line. */
   readonly skillLines = new Map<string, number>();
+  /** Compactions seen, per session. */
+  private readonly compactions = new Map<ClaudeSession, number>();
 
+  compaction(session: ClaudeSession): void {
+    this.compactions.set(session, (this.compactions.get(session) ?? 0) + 1);
+  }
+
+  /**
+   * Record `chars` of a source. A source sent whole keeps its largest size. A
+   * listing sent as deltas (`accumulate`) is the sum of its deltas since the
+   * last compaction, after which Claude Code sends the whole list again; it
+   * keeps the largest such sum.
+   */
   private add(session: ClaudeSession, key: string, source: Omit<Source, "chars" | "at">, chars: number, at: number, accumulate = false): void {
     let sources = this.bySession.get(session);
     if (!sources) {
       sources = new Map();
       this.bySession.set(session, sources);
     }
+    const epoch = this.compactions.get(session) ?? 0;
     const had = sources.get(key);
-    if (!had) sources.set(key, { ...source, chars, at });
-    else had.chars = accumulate ? had.chars + chars : Math.max(had.chars, chars);
+    if (!had) {
+      sources.set(key, { ...source, chars, at, ...(accumulate ? { epoch, current: chars } : {}) });
+    } else if (accumulate) {
+      had.current = had.epoch === epoch ? (had.current ?? 0) + chars : chars;
+      had.epoch = epoch;
+      had.chars = Math.max(had.chars, had.current);
+    } else {
+      had.chars = Math.max(had.chars, chars);
+    }
   }
 
   attachment(session: ClaudeSession, a: Json, at: number): void {
@@ -197,10 +224,10 @@ class Injections implements InjectionObserver {
 
 const IMPORT = /(?:^|\s)@(~\/[^\s`'")]+|\/[^\s`'")]+|\.{1,2}\/[^\s`'")]+|[\w.-]+(?:\/[\w.-]+)*\.\w+)/g;
 
-function fileChars(path: string): number | undefined {
+function fileText(path: string): string | undefined {
   try {
     if (!statSync(path).isFile()) return undefined;
-    return readFileSync(path, "utf8").length;
+    return readFileSync(path, "utf8");
   } catch {
     return undefined;
   }
@@ -217,18 +244,13 @@ export function startupInstructions(cwd: string, userDir: string): { path: strin
   const seen = new Set<string>();
   const add = (path: string, imported: boolean, depth: number): void => {
     if (seen.has(path)) return;
-    const chars = fileChars(path);
-    if (chars === undefined) return;
+    const text = fileText(path);
+    if (text === undefined) return;
     seen.add(path);
-    out.push({ path, chars, imported });
+    out.push({ path, chars: text.length, imported });
     if (depth >= 4) return;
-    let text: string;
-    try {
-      text = readFileSync(path, "utf8").replace(/```[\s\S]*?```|`[^`\n]*`/g, "");
-    } catch {
-      return;
-    }
-    for (const m of text.matchAll(IMPORT)) {
+    // An @ in code is not an import.
+    for (const m of text.replace(/```[\s\S]*?```|`[^`\n]*`/g, "").matchAll(IMPORT)) {
       const target = m[1].startsWith("~/") ? join(homedir(), m[1].slice(2)) : resolve(dirname(path), m[1]);
       add(target, true, depth + 1);
     }
@@ -276,16 +298,25 @@ export async function auditClaude(files: readonly TranscriptFile[], sinceMs: num
     const first = requests.find((r) => r.counted)!;
     const rates = requestRates(first);
     const write = rates ? (requests.some((r) => !r.copy && r.tokens.write1h > 0) ? rates.write1h : rates.write5m) : 0;
-    /** What T tokens cost in this session from request `at` on. */
+    // From each request on, how many counted requests write the cache afresh
+    // (the first after a compaction) and how many read it.
+    const writesFrom = new Array<number>(requests.length + 1).fill(0);
+    const readsFrom = new Array<number>(requests.length + 1).fill(0);
+    for (let i = requests.length - 1; i >= 0; i--) {
+      const r = requests[i];
+      writesFrom[i] = writesFrom[i + 1] + (r.counted && r.afterCompaction ? 1 : 0);
+      readsFrom[i] = readsFrom[i + 1] + (r.counted && !r.afterCompaction ? 1 : 0);
+    }
+    /**
+     * What T tokens first carried by request `at` cost in this session: a
+     * write on that request, a read on each later one, a write again on the
+     * first after each compaction. Only counted requests (inside the window,
+     * not copied from another session) are charged.
+     */
     const cost = (tokens: number, at: number): number => {
-      if (!rates) return 0;
-      let reads = 0;
-      let writes = 1;
-      requests.forEach((r, i) => {
-        if (i < at || !r.counted) return;
-        reads += 1;
-        if (r.afterCompaction) writes += 1;
-      });
+      if (!rates || at >= requests.length) return 0;
+      const writes = (requests[at].counted ? 1 : 0) + writesFrom[at + 1];
+      const reads = readsFrom[at + 1];
       return (tokens * (writes * write + reads * rates.cacheRead)) / 1e6;
     };
 
@@ -353,57 +384,104 @@ const CODEX_BLOCKS: readonly { readonly test: RegExp; readonly key: string; read
 
 const BASE_SUGGESTION = "Codex's own base instructions: fixed by Codex and the model.";
 
-/** Audit the Codex rollouts in `files` with a request in the window, in `prices` per million tokens. */
+type CodexStep =
+  | { readonly step: "block"; readonly key: string; readonly chars: number; readonly fresh: boolean }
+  | { readonly step: "record" | "event"; readonly counted: boolean }
+  | { readonly step: "compact" };
+
+/** One rollout as a sequence: the blocks it carries, the requests it makes, its compactions. */
+async function codexSteps(path: string, sinceMs: number, seen: { blocks: Set<string>; responses: Set<string>; events: Set<string> }): Promise<CodexStep[]> {
+  const steps: CodexStep[] = [];
+  let lastTotal: string | undefined;
+  for await (const line of readLines(path)) {
+    let o: Json | undefined;
+    try {
+      o = obj(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    if (!o) continue;
+    if (o.type === "compacted") {
+      steps.push({ step: "compact" });
+      continue;
+    }
+    const p = obj(o.payload);
+    if (!p) continue;
+    const t = typeof o.timestamp === "string" ? Date.parse(o.timestamp) : Number.NaN;
+    const inWindow = t >= sinceMs;
+    if (o.type === "session_meta") {
+      const text = obj(p.base_instructions)?.text ?? p.base_instructions;
+      if (typeof text !== "string") continue;
+      // A resumed or forked rollout repeats the session_meta of the one it came from.
+      const key = typeof p.id === "string" ? `session_meta:${p.id}` : undefined;
+      const fresh = key === undefined || !seen.blocks.has(key);
+      if (key !== undefined) seen.blocks.add(key);
+      steps.push({ step: "block", key: "base", chars: text.length, fresh });
+    } else if (o.type === "token_usage_record") {
+      const rid = typeof p.response_id === "string" ? p.response_id : "";
+      const fresh = !rid || !seen.responses.has(rid);
+      if (rid) seen.responses.add(rid);
+      steps.push({ step: "record", counted: fresh && inWindow });
+    } else if (o.type === "event_msg" && p.type === "token_count") {
+      const info = obj(p.info);
+      if (!info || !obj(info.last_token_usage)) continue;
+      const total = JSON.stringify(info.total_token_usage ?? null);
+      if (total !== "null" && total === lastTotal) continue;
+      lastTotal = total;
+      const key = eventKey(info, t);
+      const fresh = !seen.events.has(key);
+      seen.events.add(key);
+      steps.push({ step: "event", counted: fresh && inWindow });
+    } else if (o.type === "response_item" && p.type === "message" && (p.role === "developer" || p.role === "user")) {
+      const id = itemKey(p);
+      const fresh = id === undefined || !seen.blocks.has(id);
+      if (id !== undefined) seen.blocks.add(id);
+      for (const raw of Array.isArray(p.content) ? p.content : []) {
+        const text = obj(raw)?.text;
+        if (typeof text !== "string") continue;
+        const block = CODEX_BLOCKS.find((b) => b.test.test(text));
+        const key = block ? block.key : p.role === "developer" ? "developer" : undefined;
+        if (key) steps.push({ step: "block", key, chars: text.length, fresh });
+      }
+    }
+  }
+  return steps;
+}
+
+/** Audit the Codex rollouts in `files` (oldest first) with a request in the window, in `prices` per million tokens. */
 export async function auditCodex(files: readonly CodexFile[], sinceMs: number, days: number, prices: CodexPrices): Promise<CodexAudit> {
   const totals = new Map<string, { label: string; suggestion: string; sessions: number; tokens: number; cost: number }>();
+  const seen = { blocks: new Set<string>(), responses: new Set<string>(), events: new Set<string>() };
   let sessions = 0;
   for (const f of files) {
-    const chars = new Map<string, number>();
-    let records = 0;
-    let events = 0;
-    let compactions = 0;
-    let lastTotal: string | undefined;
-    for await (const line of readLines(f.path)) {
-      let o: Json | undefined;
-      try {
-        o = obj(JSON.parse(line));
-      } catch {
-        continue;
-      }
-      const p = obj(o?.payload);
-      if (!o || !p) {
-        if (o?.type === "compacted") compactions += 1;
-        continue;
-      }
-      const t = typeof o.timestamp === "string" ? Date.parse(o.timestamp) : Number.NaN;
-      if (o.type === "session_meta") {
-        const text = obj(p.base_instructions)?.text ?? p.base_instructions;
-        if (typeof text === "string") chars.set("base", (chars.get("base") ?? 0) + text.length);
-      } else if (o.type === "compacted") {
-        compactions += 1;
-      } else if (o.type === "token_usage_record" && t >= sinceMs) {
-        records += 1;
-      } else if (o.type === "event_msg" && p.type === "token_count" && obj(p.info) && t >= sinceMs) {
-        const total = JSON.stringify(obj(p.info)!.total_token_usage ?? null);
-        if (total === "null" || total !== lastTotal) events += 1;
-        lastTotal = total;
-      } else if (o.type === "response_item" && p.type === "message" && (p.role === "developer" || p.role === "user")) {
-        for (const raw of Array.isArray(p.content) ? p.content : []) {
-          const text = obj(raw)?.text;
-          if (typeof text !== "string") continue;
-          const block = CODEX_BLOCKS.find((b) => b.test.test(text));
-          if (block) chars.set(block.key, (chars.get(block.key) ?? 0) + text.length);
-          else if (p.role === "developer") chars.set("developer", (chars.get("developer") ?? 0) + text.length);
+    const steps = await codexSteps(f.path, sinceMs, seen);
+    // Requests come from token_usage_record where the rollout has them, else from token_count events.
+    const requestStep = steps.some((s) => s.step === "record") ? "record" : "event";
+    if (!steps.some((s) => s.step === requestStep && s.counted)) continue;
+    sessions += 1;
+    /** The copies of each block in the context now; `unsent` until a request carries them. */
+    const live = new Map<string, { chars: number; unsent: boolean }[]>();
+    const cost = new Map<string, number>();
+    const peak = new Map<string, number>();
+    for (const s of steps) {
+      if (s.step === "block") {
+        const copies = live.get(s.key) ?? [];
+        copies.push({ chars: s.chars, unsent: s.fresh });
+        live.set(s.key, copies);
+        peak.set(s.key, Math.max(peak.get(s.key) ?? 0, copies.reduce((n, c) => n + c.chars, 0)));
+      } else if (s.step === "compact") {
+        // The compacted context starts over with the latest copy of each block, sent anew.
+        for (const [key, copies] of live) live.set(key, [{ chars: copies[copies.length - 1].chars, unsent: true }]);
+      } else if (s.step === requestStep) {
+        for (const [key, copies] of live) {
+          for (const c of copies) {
+            if (s.counted) cost.set(key, (cost.get(key) ?? 0) + ((c.chars / 4) * (c.unsent ? prices.input : prices.cached)) / 1e6);
+            c.unsent = false;
+          }
         }
       }
     }
-    const requests = records > 0 ? records : events;
-    if (requests === 0) continue;
-    sessions += 1;
-    const uncached = Math.min(requests, 1 + compactions);
-    for (const [key, n] of chars) {
-      const tokens = n / 4;
-      const cost = (tokens * (uncached * prices.input + (requests - uncached) * prices.cached)) / 1e6;
+    for (const [key, chars] of peak) {
       const block = CODEX_BLOCKS.find((b) => b.key === key);
       const label = block?.label ?? (key === "base" ? "Codex base instructions" : "other developer instructions");
       const suggestion = block?.suggestion ?? (key === "base" ? BASE_SUGGESTION : "Instructions Codex adds as developer messages.");
@@ -413,8 +491,8 @@ export async function auditCodex(files: readonly CodexFile[], sinceMs: number, d
         totals.set(key, t);
       }
       t.sessions += 1;
-      t.tokens += tokens;
-      t.cost += cost;
+      t.tokens += chars / 4;
+      t.cost += cost.get(key) ?? 0;
     }
   }
   const items: AuditItem[] = [...totals.values()].map((t) => ({

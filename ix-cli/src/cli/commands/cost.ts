@@ -25,6 +25,7 @@ import {
 } from "../cost/claude.js";
 import { auditClaude, auditCodex, type AuditItem, type ClaudeAudit, type CodexAudit } from "../cost/audit.js";
 import { analyzeCodex, codexHome, findCodexRollouts, scanCodex, type CodexAnalysis } from "../cost/codex.js";
+import { DAY_MS, grouped, usd } from "../cost/format.js";
 import { costPolicyStatePath, readCacheSettings, recordPerTokenApply, settingsProvider, SUBAGENT_ENV } from "../cost/settings.js";
 import { parseCodexPrices, PROVIDER_NAMES, RELATIVE_CODEX_PRICES, type CodexPrices } from "../cost/price.js";
 import { policyReport, supportsPromptCacheTtl, type CacheSettings, type PolicyGroup, type PolicyReport, type Recommendation } from "../cost/replay.js";
@@ -59,8 +60,6 @@ export interface CostReport {
   codex?: CodexAnalysis & { readonly rollouts: number };
 }
 
-const DAY_MS = 86_400_000;
-
 export async function buildCostReport(opts: CostOptions, env: NodeJS.ProcessEnv = process.env, now = Date.now()): Promise<CostReport> {
   const sinceMs = now - opts.days * DAY_MS;
   const readClaude = async (): Promise<CostReport["claude"]> => {
@@ -83,15 +82,6 @@ export async function buildCostReport(opts: CostOptions, env: NodeJS.ProcessEnv 
 }
 
 // ── Formatting ──────────────────────────────────────────────────────────────
-
-function grouped(n: number): string {
-  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
-
-function usd(n: number): string {
-  const abs = Math.abs(n);
-  return `${n < 0 ? "-" : ""}$${abs >= 100 ? grouped(abs) : abs.toFixed(2)}`;
-}
 
 function units(n: number): string {
   return n >= 100 ? grouped(n) : n.toFixed(2);

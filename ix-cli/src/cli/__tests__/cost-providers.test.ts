@@ -20,7 +20,10 @@ describe("Bedrock and Vertex model ids", () => {
     ["publishers/anthropic/models/claude-opus-4-8@20260101", "", "claude-opus-4-8", "vertex"],
     ["claude-opus-5-5", "msg_vrtx_01abc", "claude-opus-5-5", "vertex"],
     ["claude-opus-5-5", "msg_bdrk_01abc", "claude-opus-5-5", "bedrock"],
-    ["claude-opus-5-5", "msg_01abc", "claude-opus-5-5", undefined],
+    ["claude-opus-5-5", "msg_01abc", "claude-opus-5-5", "anthropic"],
+    ["claude-opus-5-5", "", "claude-opus-5-5", undefined],
+    ["us-gov.anthropic.claude-opus-5-5-v1:0", "", "claude-opus-5-5", "bedrock"],
+    ["arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.anthropic.claude-opus-5-5-v1:0", "", "claude-opus-5-5", "bedrock"],
   ])("%s (%s) is %s on %s", (model, id, normalized, provider) => {
     expect(normalizeModel(model)).toBe(normalized);
     expect(providerOf(model, id)).toBe(provider);
@@ -62,6 +65,14 @@ describe("ix cost on Bedrock and Vertex", () => {
     const env = { CLAUDE_CONFIG_DIR: s.root, CLAUDE_CODE_USE_BEDROCK: "1" };
     expect((await buildCostReport({ days: 30, harness: "claude" }, env, NOW)).claude!.totals[0].provider).toBe("bedrock");
     expect((await buildCostReport({ days: 30, harness: "claude" }, { CLAUDE_CONFIG_DIR: s.root }, NOW)).claude!.totals[0].provider).toBe("anthropic");
+  });
+
+  it("never lets the settings override what the transcript proves", async () => {
+    s = scratch();
+    // Anthropic's own message ids: the session ran on Anthropic's API, whatever the settings say now.
+    s.write("projects/-w/s1.jsonl", [assistant({ id: "msg_01abc", t: 0, write: 1_000, out: 10 })]);
+    const env = { CLAUDE_CONFIG_DIR: s.root, CLAUDE_CODE_USE_BEDROCK: "1" };
+    expect((await buildCostReport({ days: 30, harness: "claude" }, env, NOW)).claude!.totals[0].provider).toBe("anthropic");
   });
 });
 

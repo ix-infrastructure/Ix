@@ -38,9 +38,10 @@ export function registerInstallCommand(program: Command): void {
         "Needs an Ix source checkout (the skill and its installer ship with the repo).",
         "MCP registration stays in `ix mcp install`.",
         "",
-        "Afterwards, if a replay of your most recent Claude Code transcripts says a",
-        "prompt-cache setting would have saved money, it says so and names the command",
-        "that sets it (`ix cost policy --apply`). It never changes the setting itself.",
+        "After an install that ran for real (not a dry run), if a replay of your most",
+        "recent Claude Code transcripts says a prompt-cache setting would have saved",
+        "money, it says so and names the command that sets it (`ix cost policy --apply`).",
+        "It never changes the setting itself.",
       ].join("\n"),
     )
     .action(async (ids: string[], opts: InstallCommandOptions) => {
@@ -57,6 +58,7 @@ export function registerInstallCommand(program: Command): void {
       }
       const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY) && !opts.yes;
       const terminal = interactive ? menu.terminalAsk() : null;
+      let applied = false;
       try {
         const { renderBanner } = await import("../banner.js");
         process.exitCode = await menu.runInstallMenu(
@@ -68,15 +70,19 @@ export function registerInstallCommand(program: Command): void {
             out: (text) => process.stdout.write(text),
             err: (text) => process.stderr.write(text.endsWith("\n") ? text : `${text}\n`),
             banner: renderBanner,
+            applied: () => {
+              applied = true;
+            },
           },
         );
       } finally {
         terminal?.close();
       }
-      // After the install itself: whether a prompt-cache setting would have
-      // saved money, from the most recent transcripts only, and the command
-      // that sets it. Never applied here; silent when there is nothing to say.
-      if (process.exitCode === 0 && !opts.json) {
+      // After an install that ran for real (not a dry run, not "nothing
+      // selected"): whether a prompt-cache setting would have saved money,
+      // from the most recent transcripts only, and the command that sets it.
+      // Never applied here; silent when there is nothing to say.
+      if (applied && process.exitCode === 0 && !opts.json) {
         const { policyHint } = await import("../cost/hint.js");
         for (const line of await policyHint(process.env, Date.now())) process.stderr.write(`${line}\n`);
       }

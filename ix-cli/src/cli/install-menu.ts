@@ -73,6 +73,8 @@ export interface InstallMenuDeps {
   /** stderr. */
   err: (text: string) => void;
   banner: () => string | null;
+  /** Called once the engine has run for real (not a dry run) and succeeded: something may have been written. */
+  applied?: () => void;
 }
 
 const SCRIPT_LABEL = "bash scripts/install-skill.sh";
@@ -205,6 +207,7 @@ function passThrough(deps: InstallMenuDeps, args: string[]): number {
   const run = deps.engine(args);
   if (run.stdout) deps.out(run.stdout);
   if (run.stderr) deps.err(run.stderr);
+  if (run.status === 0 && !args.includes("--dry-run")) deps.applied?.();
   return run.status;
 }
 

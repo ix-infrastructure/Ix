@@ -64,7 +64,7 @@ const CLAUDE_PRICES: Readonly<Record<string, ModelPrice>> = {
 /**
  * The model id a price is listed under: lower case, without a date snapshot
  * (`-20251001`), a context suffix (`[1m]`), or a cloud provider's wrapping:
- * Amazon Bedrock's `us.`/`eu.`/`apac.`/`global.anthropic.…-v1:0` and the ARN
+ * Amazon Bedrock's `us.`/`us-gov.`/`eu.`/`apac.`/`global.anthropic.…-v1:0` and the ARN
  * of a foundation model or inference profile around it, Vertex AI's
  * `…@20251101` and `publishers/anthropic/models/…`.
  */
@@ -74,7 +74,7 @@ export function normalizeModel(model: string): string {
     .toLowerCase()
     .replace(/^.*\//, "") // an ARN or a resource path: the id is its last part
     .replace(/\[[^\]]*\]$/, "")
-    .replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "")
+    .replace(/^(?:[a-z]{2,6}(?:-[a-z]+)?\.)?anthropic\./, "")
     .replace(/@.*$/, "")
     .replace(/-v\d+(?::\d+)?$/, "")
     .replace(/-\d{8}$/, "");
@@ -86,16 +86,19 @@ export type Provider = "anthropic" | "bedrock" | "vertex";
 export const PROVIDER_NAMES: Readonly<Record<Provider, string>> = { anthropic: "Anthropic", bedrock: "Bedrock", vertex: "Vertex AI" };
 
 /**
- * The provider a request's model id or message id gives away, if any:
- * Bedrock's ids (`anthropic.` with a region prefix, a `-v1:0` version, a
- * `bedrock` ARN) and message ids (`msg_bdrk_`), Vertex's `@` dates,
- * `publishers/anthropic/` paths and message ids (`msg_vrtx_`). Current
- * models on Vertex use the bare id, so a plain id says nothing.
+ * The provider a request's model id or message id proves, if any: Bedrock's
+ * ids (`anthropic.` with a region prefix, a `-v1:0` version, a `bedrock` ARN)
+ * and message ids (`msg_bdrk_`), Vertex's `@` dates, `publishers/anthropic/`
+ * paths and message ids (`msg_vrtx_`), and Anthropic's own message ids
+ * (`msg_01…`, unprefixed). Current models on Vertex use the bare model id, so
+ * a plain model id proves nothing on its own; then the message id decides.
+ * Undefined when neither does: only then may the settings say.
  */
 export function providerOf(model: string, messageId = ""): Provider | undefined {
   const m = model.trim().toLowerCase();
-  if (/^arn:aws[\w-]*:bedrock:|^(?:[a-z]{2,6}\.)?anthropic\.|-v\d+:\d+$/.test(m) || messageId.startsWith("msg_bdrk_")) return "bedrock";
+  if (/^arn:aws[\w-]*:bedrock:|^(?:[a-z]{2,6}(?:-[a-z]+)?\.)?anthropic\.|-v\d+:\d+$/.test(m) || messageId.startsWith("msg_bdrk_")) return "bedrock";
   if (m.includes("@") || m.startsWith("publishers/") || m.includes("/publishers/anthropic/") || messageId.startsWith("msg_vrtx_")) return "vertex";
+  if (/^msg_[0-9A-Za-z]/.test(messageId)) return "anthropic";
   return undefined;
 }
 

@@ -35,12 +35,7 @@ export function costPolicyStatePath(home: string = ixHome()): string {
  * still explains a session's 1-hour writes once the setting is gone.
  */
 export function readCacheSettings(settingsPath: string, env: NodeJS.ProcessEnv, statePath: string): CacheSettings {
-  const settings = readJsonObject(settingsPath) ?? {};
-  const settingsEnv = obj(settings.env) ?? {};
-  const variable = (name: string): string | undefined => {
-    const v = env[name] ?? settingsEnv[name];
-    return typeof v === "string" ? v.trim() : undefined;
-  };
+  const { settings, variable } = claudeSettings(settingsPath, env);
   let main: string | undefined;
   const ttl = variable("CLAUDE_CODE_PROMPT_CACHE_TTL");
   if (ttl !== undefined) main = ttl === "1h" ? "CLAUDE_CODE_PROMPT_CACHE_TTL" : undefined;
@@ -52,8 +47,28 @@ export function readCacheSettings(settingsPath: string, env: NodeJS.ProcessEnv, 
   else if (settings.subagentPromptCacheTtl === "1h") subagents = "settings.json";
   const applied = obj(readJsonObject(statePath)?.promptCacheTtl);
   const at = applied?.billing === "per-token" && typeof applied.appliedAt === "string" ? Date.parse(applied.appliedAt) : Number.NaN;
-  const provider = settingsProvider(settingsPath, env);
+  const provider = providerFrom(variable);
   return { main, subagents, ...(Number.isFinite(at) ? { appliedPerTokenAt: at } : {}), ...(provider ? { provider } : {}) };
+}
+
+/**
+ * Claude Code's settings file, parsed once, and the value a variable has for
+ * it: this environment's, else the one its `env` block sets.
+ */
+function claudeSettings(settingsPath: string, env: NodeJS.ProcessEnv): { settings: Json; variable: (name: string) => string | undefined } {
+  const settings = readJsonObject(settingsPath) ?? {};
+  const settingsEnv = obj(settings.env) ?? {};
+  const variable = (name: string): string | undefined => {
+    const v = env[name] ?? settingsEnv[name];
+    return typeof v === "string" ? v.trim() : undefined;
+  };
+  return { settings, variable };
+}
+
+function providerFrom(variable: (name: string) => string | undefined): Provider | undefined {
+  if (TRUTHY.test(variable("CLAUDE_CODE_USE_BEDROCK") ?? "")) return "bedrock";
+  if (TRUTHY.test(variable("CLAUDE_CODE_USE_VERTEX") ?? "")) return "vertex";
+  return undefined;
 }
 
 /**
@@ -62,14 +77,7 @@ export function readCacheSettings(settingsPath: string, env: NodeJS.ProcessEnv, 
  * Undefined for neither (Anthropic's API).
  */
 export function settingsProvider(settingsPath: string, env: NodeJS.ProcessEnv): Provider | undefined {
-  const settingsEnv = obj(readJsonObject(settingsPath)?.env) ?? {};
-  const on = (name: string) => {
-    const v = env[name] ?? settingsEnv[name];
-    return typeof v === "string" && TRUTHY.test(v.trim());
-  };
-  if (on("CLAUDE_CODE_USE_BEDROCK")) return "bedrock";
-  if (on("CLAUDE_CODE_USE_VERTEX")) return "vertex";
-  return undefined;
+  return providerFrom(claudeSettings(settingsPath, env).variable);
 }
 
 /** Record that `promptCacheTtl` was set for a per-token user, so their 1-hour sessions are not taken for a subscription later. */

@@ -134,14 +134,14 @@ interface Seen {
  * own usage, which another session can match exactly (the same prompt, the
  * same short answer), so its time is part of its key.
  */
-function eventKey(info: Json, t: number): string {
+export function eventKey(info: Json, t: number): string {
   const last = JSON.stringify(info.last_token_usage ?? null);
   const total = JSON.stringify(info.total_token_usage ?? null);
   return total === last ? `${t}|${last}` : `${last}|${total}`;
 }
 
 /** A response item's identity: its id, or for a tool call or output without one, its call id. */
-function itemKey(p: Json): string | undefined {
+export function itemKey(p: Json): string | undefined {
   if (typeof p.id === "string") return `${String(p.type)}:${p.id}`;
   if (typeof p.call_id === "string") return `${String(p.type)}:call:${p.call_id}`;
   return undefined;

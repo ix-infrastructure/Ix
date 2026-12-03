@@ -94,7 +94,7 @@ before it exits: `ix map` re-ingests the workspace, and so does `ix ingest` when
 | `ix docker status` / `logs` | Shows container health, or tails the backend's logs |
 | `ix view` | Opens the [Compass](/guides/compass/) visualizer |
 | `ix mcp` | Runs the [MCP server](/integrations/mcp/). `ix mcp install` registers it with your clients |
-| `ix install` | Installs the [agent skill](/integrations/agent-skill/) into the agents on this machine, through a menu on a terminal. Needs an Ix checkout. Afterwards it names a prompt-cache setting that would have saved money, if one would (see `ix cost policy`); it never applies it |
+| `ix install` | Installs the [agent skill](/integrations/agent-skill/) into the agents on this machine, through a menu on a terminal. Needs an Ix checkout. After an install that wrote the skill, it names a prompt-cache setting that would have saved money, if one would (see `ix cost policy`); it never applies it |
 | `ix config show` / `get` / `set` | Reads and writes [configuration](/reference/configuration/) |
 | `ix config prune` | Removes registered workspaces whose directory no longer exists (`--dry-run` lists them) |
 | `ix savings` | Reports tokens saved against reading files directly. `--detail` breaks it down by command |

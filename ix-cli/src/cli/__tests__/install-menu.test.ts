@@ -184,6 +184,33 @@ describe("rows come from the engine's preview", () => {
   });
 });
 
+describe("applied: whether the engine ran for real", () => {
+  const report = { dryRun: true, hosts: [{ id: "claude", action: "would-install", dest: "/nowhere", detectedVia: "dir" }] };
+  const fake: SkillEngine = (args): EngineResult =>
+    args.includes("--dry-run") ? { status: 0, stdout: JSON.stringify(report), stderr: "" } : { status: 0, stdout: "installed\n", stderr: "" };
+
+  it.each([
+    ["nothing selected", ["none"], {}, false],
+    ["a dry run chosen in the menu", ["", "d"], {}, false],
+    ["declining the confirmation", ["", "a", "n"], {}, false],
+    ["a confirmed install", ["", "a", "y"], {}, true],
+  ])("%s", async (_name, answers, o, expected) => {
+    let applied = false;
+    const h = harness(fake, answers, { applied: () => void (applied = true) });
+    expect(await runInstallMenu(opts(o), h.deps)).toBe(0);
+    expect(applied).toBe(expected);
+  });
+
+  it("off a terminal: --yes applies, --yes --dry-run does not", async () => {
+    for (const [dryRun, expected] of [[false, true], [true, false]] as const) {
+      let applied = false;
+      const h = harness(fake, [], { interactive: false, applied: () => void (applied = true) });
+      expect(await runInstallMenu(opts({ yes: true, dryRun }), h.deps)).toBe(0);
+      expect(applied).toBe(expected);
+    }
+  });
+});
+
 describe("--help", () => {
   it("exits 0 with no toolchain on PATH and never runs the engine", () => {
     const program = new Command();

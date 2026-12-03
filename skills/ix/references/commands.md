@@ -179,8 +179,10 @@ subscription, and the report shows what the setting saves on them.
 CLAUDE.md files and their imports, the auto-memory index, the skill listing,
 MCP server instructions, Codex's AGENTS.md and instructions -- with tokens and
 cost per month and a trim suggestion for each, largest first; it changes
-nothing. `ix install` ends with the policy's recommendation, if there is one,
-from the most recent 200 transcripts, and the command that applies it.
+nothing. An `ix install` that wrote the skill ends with the policy's
+recommendation, if there is one, from the 200 most recent main conversations
+(with their subagents and the conversations they resumed), and the command
+that applies it.
 `--json` carries numbers only, never transcript content.
 
 ## Notes & Sessions

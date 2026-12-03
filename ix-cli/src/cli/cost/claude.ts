@@ -216,6 +216,8 @@ export interface InjectionObserver {
   attachment(session: ClaudeSession, attachment: Json, requestsBefore: number): void;
   /** The text of a `<system-reminder>` in a user message. */
   reminder(session: ClaudeSession, text: string, requestsBefore: number): void;
+  /** A compaction: what the harness sends after it starts the conversation's context over. */
+  compaction?(session: ClaudeSession): void;
 }
 
 const REMINDER = /<system-reminder>([\s\S]*?)<\/system-reminder>/g;
@@ -436,6 +438,7 @@ async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: Clau
     } else if (o.type === "system" && o.subtype === "compact_boundary") {
       th.compacted = true;
       th.pending = emptyAppended();
+      observer?.compaction?.(th.session);
     } else if (o.type === "attachment" && observer) {
       const attachment = obj(o.attachment);
       if (attachment) observer.attachment(th.session, attachment, th.session.requests.length);
