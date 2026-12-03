@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Ix Infrastructure Inc.
+
 # Version stamps must never write through symlinked paths or hardlinks.
 
 set -eu
@@ -6,6 +8,10 @@ set -eu
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 INSTALLER="$SCRIPT_DIR/install.sh"
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ix-stamp-guard.XXXXXX")
+# macOS TMPDIR sits under /var -> /private/var. The installer refuses any
+# IX_HOME beneath a system symlink, so resolve the fixture root to the path the
+# guard will actually see.
+ROOT=$(CDPATH='' cd "$ROOT" && pwd -P)
 trap 'rm -rf "$ROOT"' EXIT HUP INT TERM
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }

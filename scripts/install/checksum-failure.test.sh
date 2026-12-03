@@ -8,6 +8,9 @@
 set -eu
 
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ix-checksum-failure.XXXXXX")"
+# macOS TMPDIR sits under /var -> /private/var; resolve the fixture root so the
+# installer guard sees the physical path.
+ROOT=$(CDPATH='' cd "$ROOT" && pwd -P)
 SCRIPT_DIR="$(CDPATH='' cd "$(dirname "$0")" && pwd)"
 INSTALLER="$SCRIPT_DIR/install.sh"
 FAKE_BIN="$ROOT/fake-bin"
