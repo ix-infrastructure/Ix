@@ -2,7 +2,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { constants, readFileSync } from "node:fs";
-import { lstat, open, readdir } from "node:fs/promises";
+import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Ajv from "ajv";
