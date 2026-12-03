@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,7 @@ import {
   compactBoundary,
   NOW,
   scratch,
+  text,
   user,
   type Scratch,
 } from "./helpers/cost-fixtures.js";
@@ -141,6 +142,89 @@ describe("ix cost audit, Claude Code", () => {
     expect(listing.perMonth).toBeCloseTo(((len / 4) * 2 * 5) / 1e6, 12);
   });
 
+  it("charges each delta of a listing from the request that carried it", async () => {
+    s = scratch();
+    const cwd = join(s.root, "repo");
+    const [first, later] = ["mcp__docs__search", "mcp__docs__fetch_page_contents"];
+    s.write("projects/-repo/s1.jsonl", [
+      attachment({ type: "deferred_tools_delta", addedLines: [first] }, 0, cwd),
+      assistant({ id: "l0", t: 1, w5: 30_000, out: 10 }),
+      attachment({ type: "deferred_tools_delta", addedLines: [later] }, 2, cwd),
+      assistant({ id: "l1", t: 3, read: 30_000, w5: 100, out: 10 }),
+      assistant({ id: "l2", t: 4, read: 30_100, w5: 100, out: 10 }),
+    ]);
+    const a = await buildAudit(30, { CLAUDE_CONFIG_DIR: s.root, CODEX_HOME: join(s.root, "none") }, NOW);
+    const listing = a.claude.items.find((i) => i.kind === "tools")!;
+    const t1 = (first.length + 1) / 4;
+    const t2 = (later.length + 1) / 4;
+    // The first: written by l0, read by l1 and l2. The later one: written by l1, read by l2.
+    expect(listing.perMonth).toBeCloseTo((t1 * (5 + 2 * 0.2) + t2 * (5 + 0.2)) / 1e6, 12);
+    expect(listing.tokens).toBe(t1 + t2);
+  });
+
+  it("charges a source sent again at its new size from its own request, and leaves it out of the first request's remainder", async () => {
+    s = scratch();
+    const cwd = join(s.root, "repo");
+    const listing = (chars: number) => `- big: ${"b".repeat(chars - 7)}`;
+    s.write("projects/-repo/s1.jsonl", [
+      attachment({ type: "skill_listing", skillCount: 1, content: listing(400) }, 0, cwd),
+      assistant({ id: "k0", t: 1, w5: 30_000, out: 10 }),
+      assistant({ id: "k1", t: 2, read: 30_000, w5: 100, out: 10 }),
+      attachment({ type: "skill_listing", skillCount: 1, content: listing(800) }, 3, cwd),
+      assistant({ id: "k2", t: 4, read: 30_100, w5: 200, out: 10 }),
+      assistant({ id: "k3", t: 5, read: 30_300, w5: 100, out: 10 }),
+    ]);
+    const a = await buildAudit(30, { CLAUDE_CONFIG_DIR: s.root, CODEX_HOME: join(s.root, "none") }, NOW);
+    const skills = a.claude.items.find((i) => i.kind === "skills")!;
+    // 100 tokens written by k0 and read by k1; 200 written by k2 and read by k3.
+    expect(skills.perMonth).toBeCloseTo((100 * (5 + 0.2) + 200 * (5 + 0.2)) / 1e6, 12);
+    expect(skills.tokens).toBe(200);
+    // The first request carried the 100-token listing, not the later 200.
+    expect(a.claude.items.find((i) => i.kind === "built-in")!.tokens).toBe(30_000 - 100);
+  });
+
+  it("matches a CLAUDE.md on disk to the transcript's copy through a symbolic link", async () => {
+    s = scratch();
+    const real = join(s.root, "repo");
+    mkdirSync(real, { recursive: true });
+    writeFileSync(join(real, "CLAUDE.md"), "r".repeat(400));
+    symlinkSync(real, join(s.root, "link"));
+    s.write("projects/-repo/s1.jsonl", [
+      attachment({ type: "instructions", files: [{ path: join(s.root, "link", "CLAUDE.md"), type: "Project", content: "r".repeat(400) }] }, 0, real),
+      JSON.stringify({ ...JSON.parse(assistant({ id: "y0", t: 1, w5: 30_000, out: 10 })), cwd: real }),
+    ]);
+    const a = await buildAudit(30, { CLAUDE_CONFIG_DIR: s.root, CODEX_HOME: join(s.root, "none") }, NOW);
+    // One item, the transcript's: not a second one from disk under the other path.
+    expect(a.claude.items.filter((i) => i.label.startsWith("CLAUDE.md")).map((i) => i.label)).toEqual(["CLAUDE.md (project)"]);
+  });
+
+  it("ends a legacy Contents-of section where the reminder moves on to other context", async () => {
+    s = scratch();
+    const cwd = join(s.root, "repo");
+    const reminder = [
+      "<system-reminder>",
+      "As you answer the user's questions, you can use the following context:",
+      "# claudeMd",
+      "Codebase and user instructions are shown below.",
+      "",
+      "Contents of /w/app/CLAUDE.md (project instructions, checked into the codebase):",
+      "",
+      `# Rules\n${"c".repeat(791)}`,
+      "# currentDate",
+      `Today's date is 2026-11-20.${"x".repeat(2_000)}`,
+      "",
+      "      IMPORTANT: this context may or may not be relevant to your tasks.",
+      "</system-reminder>",
+    ].join("\n");
+    s.write("projects/-repo/s1.jsonl", [
+      JSON.stringify({ ...JSON.parse(user([text(reminder), text("hi")], 0)), cwd }),
+      assistant({ id: "z0", t: 1, w5: 30_000, out: 10 }),
+    ]);
+    const a = await buildAudit(30, { CLAUDE_CONFIG_DIR: s.root, CODEX_HOME: join(s.root, "none") }, NOW);
+    // The file's 800 characters, not the date and the note after it.
+    expect(a.claude.items.find((i) => i.path === "/w/app/CLAUDE.md")!.tokens).toBe(800 / 4);
+  });
+
   it("finds the CLAUDE.md files of the directory and its parents, the user's, and their imports", () => {
     s = scratch();
     const user = join(s.root, "claude-home");
@@ -216,7 +300,8 @@ describe("ix cost audit, Codex copies and compactions", () => {
     // Copy one (100 tokens): uncached on r1, cached on r2 and r3. Copy two (200):
     // uncached on r3. After the compaction only the latest copy, uncached on r4.
     expect(item.perMonth).toBeCloseTo((100 * (1 + 2 * 0.05) + 200 * 1 + 200 * 1) / 1e6, 12);
-    expect(item.tokens).toBe(300);
+    // Tokens are one copy's size (the larger); the cost above covers every copy.
+    expect(item.tokens).toBe(200);
   });
 
   it("does not charge a resumed rollout again for what it copied from the earlier one", async () => {
@@ -271,7 +356,7 @@ describe("ix install's prompt-cache hint", () => {
     expect(await policyHint({ CLAUDE_CONFIG_DIR: s.root }, NOW, join(s.root, "ix-home"), 2)).toEqual([]);
   });
 
-  it("caps main conversations, not transcripts: keeps their subagents and the conversations they resumed", () => {
+  it("caps main conversations, not transcripts: keeps their subagents and the conversations they resumed", async () => {
     s = scratch();
     const withSession = (line: string, sessionId: string) => JSON.stringify({ ...JSON.parse(line), sessionId });
     const hour = 3_600_000;
@@ -284,7 +369,7 @@ describe("ix install's prompt-cache hint", () => {
     ]);
     for (const n of [1, 2, 3]) s.write(`projects/-w/child/subagents/agent-${n}.jsonl`, [assistant({ id: `a${n}`, t: n, w5: 1_000, out: 1, sidechain: true })], NOW - 1_000 * n);
     const all = findClaudeTranscripts(join(s.root, "projects"), { sinceMs: NOW - 30 * 86_400_000 });
-    const picked = hintTranscripts(all, 1);
+    const picked = await hintTranscripts(all, 1);
     const names = picked.files.map((f) => f.path.slice(s.root.length));
     // The newest main conversation, the one it was resumed from, and all three of its subagents.
     expect(names).toEqual([
@@ -295,6 +380,15 @@ describe("ix install's prompt-cache hint", () => {
       "/projects/-w/child/subagents/agent-1.jsonl",
     ]);
     expect(picked).toMatchObject({ main: 1, resumed: 1, subagents: 3 });
+
+    // A chain: the parent was itself resumed from an earlier conversation.
+    s.write("projects/-w/grand.jsonl", [withSession(assistant({ id: "g0", t: 0, w5: 1_000, out: 1 }), "grand")], NOW - 6 * hour);
+    s.write("projects/-w/parent.jsonl", [
+      withSession(assistant({ id: "g0", t: 0, w5: 1_000, out: 1 }), "grand"),
+      withSession(assistant({ id: "p0", t: 0, w5: 1_000, out: 1 }), "parent"),
+    ], NOW - 4 * hour);
+    const chained = await hintTranscripts(findClaudeTranscripts(join(s.root, "projects"), { sinceMs: NOW - 30 * 86_400_000 }), 1);
+    expect(chained).toMatchObject({ main: 1, resumed: 2, subagents: 3 });
   });
 });
 

@@ -34,6 +34,21 @@ describe("Bedrock and Vertex model ids", () => {
     const arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4";
     expect(providerOf(arn)).toBe("bedrock");
     expect(claudeRates(arn)).toBeUndefined();
+    // Which profile it is stays readable, and two profiles stay apart.
+    expect(normalizeModel(arn)).toBe("application-inference-profile us-east-1 …9012 a1b2c3d4");
+    expect(normalizeModel(arn.replace("us-east-1", "eu-west-1"))).not.toBe(normalizeModel(arn));
+  });
+
+  it("reports two application inference profiles as two rows", async () => {
+    s = scratch();
+    const arn = (id: string) => `arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/${id}`;
+    s.write("projects/-w/s1.jsonl", [assistant({ id: "msg_bdrk_1", t: 0, model: arn("aaaa"), write: 1_000, out: 10 })]);
+    s.write("projects/-w/s2.jsonl", [assistant({ id: "msg_bdrk_2", t: 0, model: arn("bbbb"), write: 1_000, out: 10 })]);
+    const report = await buildCostReport({ days: 30, harness: "claude" }, { CLAUDE_CONFIG_DIR: s.root }, NOW);
+    expect(report.claude!.totals.map((t) => t.model).sort()).toEqual([
+      "application-inference-profile us-east-1 …9012 aaaa",
+      "application-inference-profile us-east-1 …9012 bbbb",
+    ]);
   });
 });
 

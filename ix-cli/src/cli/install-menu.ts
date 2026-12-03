@@ -73,7 +73,7 @@ export interface InstallMenuDeps {
   /** stderr. */
   err: (text: string) => void;
   banner: () => string | null;
-  /** Called once the engine has run for real (not a dry run) and succeeded: something may have been written. */
+  /** Called once the engine has run for real and reports that it installed the skill somewhere. */
   applied?: () => void;
 }
 
@@ -207,8 +207,19 @@ function passThrough(deps: InstallMenuDeps, args: string[]): number {
   const run = deps.engine(args);
   if (run.stdout) deps.out(run.stdout);
   if (run.stderr) deps.err(run.stderr);
-  if (run.status === 0 && !args.includes("--dry-run")) deps.applied?.();
+  if (!args.includes("--dry-run") && installedAny(run, args.includes("--json"))) deps.applied?.();
   return run.status;
+}
+
+/**
+ * Whether a real run of the engine installed the skill for at least one
+ * harness: an `installed` host in its `--json` report, or an `Installed [id]:`
+ * line in its plain output. A run that skipped or refused every host wrote
+ * nothing.
+ */
+export function installedAny(run: EngineResult, json: boolean): boolean {
+  if (json) return parseSkillReport(run.stdout)?.hosts.some((h) => h.action === "installed") ?? false;
+  return /^Installed \[[^\]]+\]: /m.test(run.stdout);
 }
 
 /** A `--dry-run --json` run of the engine, parsed; reports its own failure. */

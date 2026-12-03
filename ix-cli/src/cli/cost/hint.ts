@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { closeSync, openSync, readSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { claudeConfigDir, findClaudeTranscripts, scanClaude, type TranscriptFile } from "./claude.js";
 import { DAY_MS, usd } from "./format.js";
@@ -21,21 +21,24 @@ export const HINT_DAYS = 30;
 export const HINT_TRANSCRIPTS = 200;
 
 const HEAD_BYTES = 256 * 1024;
+/** Files whose heads are read at once. */
+const HEAD_READS = 8;
 
 /**
  * The sessions a main conversation was resumed from: a resumed conversation
  * starts with the history it copied, each line under its original session id.
  * Read from the head of the file only.
  */
-function resumedFrom(file: TranscriptFile): string[] {
+async function resumedFrom(file: TranscriptFile): Promise<string[]> {
   let head: string;
   try {
-    const fd = openSync(file.path, "r");
+    const fh = await open(file.path, "r");
     try {
       const buf = Buffer.alloc(HEAD_BYTES);
-      head = buf.subarray(0, readSync(fd, buf, 0, HEAD_BYTES, 0)).toString("utf8");
+      const { bytesRead } = await fh.read(buf, 0, HEAD_BYTES, 0);
+      head = buf.subarray(0, bytesRead).toString("utf8");
     } finally {
-      closeSync(fd);
+      await fh.close();
     }
   } catch {
     return [];
@@ -46,20 +49,29 @@ function resumedFrom(file: TranscriptFile): string[] {
 }
 
 /** The `limit` most recent main conversations, the ones they were resumed from, and all their subagents. */
-export function hintTranscripts(all: readonly TranscriptFile[], limit: number): { files: TranscriptFile[]; main: number; resumed: number; subagents: number } {
+export async function hintTranscripts(all: readonly TranscriptFile[], limit: number): Promise<{ files: TranscriptFile[]; main: number; resumed: number; subagents: number }> {
   const mains = all.filter((f) => f.scope === "main");
   const byPath = new Map(mains.map((f) => [f.path, f]));
   const chosen = new Set([...mains].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit));
   const main = chosen.size;
-  const queue = [...chosen];
-  for (let f = queue.shift(); f; f = queue.shift()) {
-    for (const id of resumedFrom(f)) {
-      const parent = byPath.get(join(dirname(f.path), `${id}.jsonl`));
-      if (parent && !chosen.has(parent)) {
-        chosen.add(parent);
-        queue.push(parent);
-      }
+  // Breadth first, a few heads at a time: a parent found is read in the next round.
+  let round = [...chosen];
+  while (round.length > 0) {
+    const next: TranscriptFile[] = [];
+    for (let i = 0; i < round.length; i += HEAD_READS) {
+      const batch = round.slice(i, i + HEAD_READS);
+      const parents = await Promise.all(batch.map(resumedFrom));
+      batch.forEach((f, j) => {
+        for (const id of parents[j]) {
+          const parent = byPath.get(join(dirname(f.path), `${id}.jsonl`));
+          if (parent && !chosen.has(parent)) {
+            chosen.add(parent);
+            next.push(parent);
+          }
+        }
+      });
     }
+    round = next;
   }
   const sessions = new Set([...chosen].map((f) => `${dirname(f.path)}|${f.sessionId}`));
   const subs = all.filter((f) => f.scope === "subagent" && sessions.has(`${dirname(dirname(dirname(f.path)))}|${f.sessionId}`));
@@ -71,12 +83,14 @@ export function hintTranscripts(all: readonly TranscriptFile[], limit: number): 
 export async function policyHint(env: NodeJS.ProcessEnv, now: number, ixHomeDir?: string, limit = HINT_TRANSCRIPTS): Promise<string[]> {
   try {
     const sinceMs = now - HINT_DAYS * DAY_MS;
+    // Nothing to recommend when both settings are already 1 hour: no scan.
+    const settings = readCacheSettings(join(claudeConfigDir(env), "settings.json"), env, costPolicyStatePath(ixHomeDir));
+    if (settings.main && settings.subagents) return [];
     const all = findClaudeTranscripts(join(claudeConfigDir(env), "projects"), { sinceMs });
     if (all.length === 0) return [];
-    const picked = hintTranscripts(all, limit);
+    const picked = await hintTranscripts(all, limit);
     const scan = await scanClaude(picked.files, sinceMs);
-    const settingsPath = join(claudeConfigDir(env), "settings.json");
-    const report = policyReport(scan, readCacheSettings(settingsPath, env, costPolicyStatePath(ixHomeDir)));
+    const report = policyReport(scan, settings);
     const lines: string[] = [];
     const say = (key: string, rec: Recommendation, who: string) => {
       if (!rec.recommend || rec.configured || !rec.basis) return;

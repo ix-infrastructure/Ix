@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { requestRates, scanClaude, type ClaudeSession, type InjectionObserver, type TranscriptFile } from "./claude.js";
@@ -16,11 +16,14 @@ import type { CodexPrices } from "./price.js";
  * files and their imports, the auto-memory index, the skill listing, MCP
  * server instructions, the deferred-tool and subagent listings, a git status
  * snapshot) and, in older versions, as "Contents of <path>" sections of a
- * system reminder. Each is attributed to its source. A source of T tokens
- * costs, in a session, a cache write of T on the request that first carries
- * it and on the first request after each compaction (at the session's write
- * price), and a cache read of T on every other request from then on; only
- * requests inside the window count. What the first request carried beyond
+ * system reminder. Each is attributed to its source. Each send of a source
+ * of T tokens costs, in a session, a cache write of T on the request that
+ * first carries it and on the first request after each compaction (at the
+ * session's write price), and a cache read of T on every other request while
+ * it is carried; only requests inside the window count. A source sent whole
+ * again replaces the earlier send from its own request on; the deferred-tool
+ * and subagent listings come as deltas, each carried until the next
+ * compaction, after which the listing is sent again. What the first request carried beyond
  * that -- Claude Code's own system prompt and tool definitions -- is reported
  * as one item. Claude Code reads the CLAUDE.md files of the working directory
  * and its parents, and the user's, into every session without recording them
@@ -72,16 +75,27 @@ function display(path: string): string {
   return path.startsWith(home) ? `~${path.slice(home.length)}` : path;
 }
 
+/** One time a source was sent: its size, and the request that first carried it. */
+interface Appearance {
+  /** Requests the conversation had made when it was sent: the index of the first request that carries it. */
+  readonly at: number;
+  chars: number;
+  /** Compactions before it was sent. */
+  readonly epoch: number;
+}
+
 interface Source {
   readonly kind: string;
   readonly label: string;
   readonly path?: string;
-  chars: number;
-  /** Requests the conversation had made when it first appeared. */
-  readonly at: number;
-  /** For a listing sent as deltas: the compactions seen when its current sum began, and that sum. */
-  epoch?: number;
-  current?: number;
+  /**
+   * `whole`: each send is the whole source, replacing the one before from its
+   * request on. `delta`: each send adds lines to a listing; a compaction
+   * drops them all (Claude Code then sends the whole listing again, as a
+   * delta of its own).
+   */
+  readonly mode: "whole" | "delta";
+  readonly appearances: Appearance[];
 }
 
 interface SourceTotals {
@@ -119,41 +133,44 @@ function fileSource(path: string, type: string | undefined, nested: boolean): { 
 
 const CONTENTS_OF = /Contents of (\S+?)(?: \([^)\n]*\))?:\n/g;
 
+/**
+ * Where the reminder moves on from the files to something else: the context
+ * sections that followed them (`# currentDate`, `# gitStatus`, ...) and the
+ * closing note on that context.
+ */
+const AFTER_FILES = /\n# (?:currentDate|gitStatus|important-instruction-reminders|claudeMd|userEmail)\b|\n[ \t]*IMPORTANT: this context may or may not be relevant/;
+
 /** Collects what each session's harness injected, by source. */
 class Injections implements InjectionObserver {
   readonly bySession = new Map<ClaudeSession, Map<string, Source>>();
   /** Per skill name, its longest listing line. */
   readonly skillLines = new Map<string, number>();
-  /** Compactions seen, per session. */
-  private readonly compactions = new Map<ClaudeSession, number>();
+  /** Per session, the requests it had made at each compaction. */
+  readonly compactions = new Map<ClaudeSession, number[]>();
 
   compaction(session: ClaudeSession): void {
-    this.compactions.set(session, (this.compactions.get(session) ?? 0) + 1);
+    const list = this.compactions.get(session) ?? [];
+    list.push(session.requests.length);
+    this.compactions.set(session, list);
   }
 
-  /**
-   * Record `chars` of a source. A source sent whole keeps its largest size. A
-   * listing sent as deltas (`accumulate`) is the sum of its deltas since the
-   * last compaction, after which Claude Code sends the whole list again; it
-   * keeps the largest such sum.
-   */
-  private add(session: ClaudeSession, key: string, source: Omit<Source, "chars" | "at">, chars: number, at: number, accumulate = false): void {
+  /** Record one send of a source (see `Source.mode`). */
+  private add(session: ClaudeSession, key: string, source: Omit<Source, "appearances" | "mode">, chars: number, at: number, mode: Source["mode"] = "whole"): void {
     let sources = this.bySession.get(session);
     if (!sources) {
       sources = new Map();
       this.bySession.set(session, sources);
     }
-    const epoch = this.compactions.get(session) ?? 0;
-    const had = sources.get(key);
-    if (!had) {
-      sources.set(key, { ...source, chars, at, ...(accumulate ? { epoch, current: chars } : {}) });
-    } else if (accumulate) {
-      had.current = had.epoch === epoch ? (had.current ?? 0) + chars : chars;
-      had.epoch = epoch;
-      had.chars = Math.max(had.chars, had.current);
-    } else {
-      had.chars = Math.max(had.chars, chars);
+    let src = sources.get(key);
+    if (!src) {
+      src = { ...source, mode, appearances: [] };
+      sources.set(key, src);
     }
+    const epoch = this.compactions.get(session)?.length ?? 0;
+    const last = src.appearances[src.appearances.length - 1];
+    // Sent twice before the same request, whole: the same send.
+    if (mode === "whole" && last && last.at === at && last.epoch === epoch) last.chars = Math.max(last.chars, chars);
+    else src.appearances.push({ at, chars, epoch });
   }
 
   attachment(session: ClaudeSession, a: Json, at: number): void {
@@ -197,8 +214,8 @@ class Injections implements InjectionObserver {
         const lines = Array.isArray(a.addedLines) ? a.addedLines.filter((l): l is string => typeof l === "string") : [];
         const chars = lines.reduce((n, l) => n + l.length + 1, 0);
         if (chars === 0) return;
-        if (a.type === "deferred_tools_delta") this.add(session, "tools", { kind: "tools", label: "deferred tool names" }, chars, at, true);
-        else this.add(session, "agents", { kind: "agents", label: "subagent type listing" }, chars, at, true);
+        if (a.type === "deferred_tools_delta") this.add(session, "tools", { kind: "tools", label: "deferred tool names" }, chars, at, "delta");
+        else this.add(session, "agents", { kind: "agents", label: "subagent type listing" }, chars, at, "delta");
         return;
       }
       case "session_context": {
@@ -215,14 +232,33 @@ class Injections implements InjectionObserver {
     // Older Claude Code put the instructions files into a reminder, each under "Contents of <path>:".
     const heads = [...text.matchAll(CONTENTS_OF)];
     heads.forEach((m, i) => {
-      const end = i + 1 < heads.length ? heads[i + 1].index : text.length;
+      const from = m.index + m[0].length;
+      const next = i + 1 < heads.length ? heads[i + 1].index : text.length;
+      const other = AFTER_FILES.exec(text.slice(from, next));
+      const end = other ? from + other.index : next;
       const { kind, label } = fileSource(m[1], undefined, false);
-      this.add(session, `file:${m[1]}`, { kind, label, path: m[1] }, end - (m.index + m[0].length), at);
+      this.add(session, `file:${m[1]}`, { kind, label, path: m[1] }, text.slice(from, end).trimEnd().length, at);
     });
   }
 }
 
 const IMPORT = /(?:^|\s)@(~\/[^\s`'")]+|\/[^\s`'")]+|\.{1,2}\/[^\s`'")]+|[\w.-]+(?:\/[\w.-]+)*\.\w+)/g;
+
+const realPaths = new Map<string, string>();
+
+/** The path with symbolic links resolved (`/tmp` and `/private/tmp`, a linked `~/.claude`); the path itself when it does not exist. */
+function realPath(path: string): string {
+  let real = realPaths.get(path);
+  if (real === undefined) {
+    try {
+      real = realpathSync(path);
+    } catch {
+      real = path;
+    }
+    realPaths.set(path, real);
+  }
+  return real;
+}
 
 function fileText(path: string): string | undefined {
   try {
@@ -298,48 +334,70 @@ export async function auditClaude(files: readonly TranscriptFile[], sinceMs: num
     const first = requests.find((r) => r.counted)!;
     const rates = requestRates(first);
     const write = rates ? (requests.some((r) => !r.copy && r.tokens.write1h > 0) ? rates.write1h : rates.write5m) : 0;
-    // From each request on, how many counted requests write the cache afresh
+    // Before each request, how many counted requests wrote the cache afresh
     // (the first after a compaction) and how many read it.
-    const writesFrom = new Array<number>(requests.length + 1).fill(0);
-    const readsFrom = new Array<number>(requests.length + 1).fill(0);
-    for (let i = requests.length - 1; i >= 0; i--) {
-      const r = requests[i];
-      writesFrom[i] = writesFrom[i + 1] + (r.counted && r.afterCompaction ? 1 : 0);
-      readsFrom[i] = readsFrom[i + 1] + (r.counted && !r.afterCompaction ? 1 : 0);
-    }
+    const n = requests.length;
+    const writesBefore = new Array<number>(n + 1).fill(0);
+    const readsBefore = new Array<number>(n + 1).fill(0);
+    requests.forEach((r, i) => {
+      writesBefore[i + 1] = writesBefore[i] + (r.counted && r.afterCompaction ? 1 : 0);
+      readsBefore[i + 1] = readsBefore[i] + (r.counted && !r.afterCompaction ? 1 : 0);
+    });
     /**
-     * What T tokens first carried by request `at` cost in this session: a
-     * write on that request, a read on each later one, a write again on the
-     * first after each compaction. Only counted requests (inside the window,
-     * not copied from another session) are charged.
+     * What T tokens cost while requests `from` up to `to` (exclusive) carry
+     * them: a write on the first, a read on each later one, a write again on
+     * the first after each compaction. Only counted requests (inside the
+     * window, not copied from another session) are charged.
      */
-    const cost = (tokens: number, at: number): number => {
-      if (!rates || at >= requests.length) return 0;
-      const writes = (requests[at].counted ? 1 : 0) + writesFrom[at + 1];
-      const reads = readsFrom[at + 1];
+    const cost = (tokens: number, from: number, to = n): number => {
+      const end = Math.min(to, n);
+      if (!rates || from >= end) return 0;
+      const writes = (requests[from].counted ? 1 : 0) + writesBefore[end] - writesBefore[from + 1];
+      const reads = readsBefore[end] - readsBefore[from + 1];
       return (tokens * (writes * write + reads * rates.cacheRead)) / 1e6;
     };
+    const compactions = injections.compactions.get(session) ?? [];
 
     const sources = new Map(injections.bySession.get(session) ?? []);
-    // The startup CLAUDE.md files the transcript does not record, from disk.
+    // The startup CLAUDE.md files the transcript does not record, from disk,
+    // unless the transcript has the same file under another path.
     if (session.cwd) {
       let startup = startupByCwd.get(session.cwd);
       if (!startup) {
         startup = startupInstructions(session.cwd, userDir);
         startupByCwd.set(session.cwd, startup);
       }
+      const recorded = new Set([...sources.values()].flatMap((src) => (src.path ? [realPath(src.path)] : [])));
       for (const f of startup) {
-        if (sources.has(`file:${f.path}`)) continue;
+        if (recorded.has(realPath(f.path))) continue;
         const user = f.path === join(userDir, "CLAUDE.md");
         const label = f.imported ? `${basename(f.path)} (@import)` : `${basename(f.path)} (${user ? "user" : "project"}, size on disk now)`;
-        sources.set(`file:${f.path}`, { kind: "instructions", label, path: f.path, chars: f.chars, at: 0 });
+        sources.set(`file:${f.path}`, { kind: "instructions", label, path: f.path, mode: "whole", appearances: [{ at: 0, chars: f.chars, epoch: 0 }] });
       }
     }
+    /** Tokens the sources put into the first request. */
     let atStart = 0;
     for (const [key, src] of sources) {
-      const tokens = src.chars / 4;
-      if (src.at === 0) atStart += tokens;
-      charge(key, { kind: src.kind, label: src.label, path: src.path }, tokens, cost(tokens, src.at));
+      let usd = 0;
+      let size = 0;
+      const epochChars = new Map<number, number>();
+      src.appearances.forEach((ap, i) => {
+        const tokens = ap.chars / 4;
+        // Whole: until the next send replaces it. Delta: until the next compaction drops it.
+        const to =
+          src.mode === "whole"
+            ? (src.appearances[i + 1]?.at ?? n)
+            : (compactions[ap.epoch] ?? n);
+        usd += cost(tokens, ap.at, to);
+        if (ap.at === 0 && to > 0) atStart += tokens;
+        if (src.mode === "whole") size = Math.max(size, tokens);
+        else {
+          const sum = (epochChars.get(ap.epoch) ?? 0) + ap.chars;
+          epochChars.set(ap.epoch, sum);
+          size = Math.max(size, sum / 4);
+        }
+      });
+      charge(key, { kind: src.kind, label: src.label, path: src.path }, size, usd);
     }
     // A session that starts on its own (not a resumed copy) inside the window shows what a new session carries.
     if (!requests[0].copy && requests[0].counted) {
@@ -468,7 +526,8 @@ export async function auditCodex(files: readonly CodexFile[], sinceMs: number, d
         const copies = live.get(s.key) ?? [];
         copies.push({ chars: s.chars, unsent: s.fresh });
         live.set(s.key, copies);
-        peak.set(s.key, Math.max(peak.get(s.key) ?? 0, copies.reduce((n, c) => n + c.chars, 0)));
+        // The size of one copy; the cost covers them all.
+        peak.set(s.key, Math.max(peak.get(s.key) ?? 0, s.chars));
       } else if (s.step === "compact") {
         // The compacted context starts over with the latest copy of each block, sent anew.
         for (const [key, copies] of live) live.set(key, [{ chars: copies[copies.length - 1].chars, unsent: true }]);

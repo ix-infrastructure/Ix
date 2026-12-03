@@ -69,6 +69,10 @@ const CLAUDE_PRICES: Readonly<Record<string, ModelPrice>> = {
  * `…@20251101` and `publishers/anthropic/models/…`.
  */
 export function normalizeModel(model: string): string {
+  // An application inference profile names no model: keep which profile it is
+  // (region, the account's last digits, the profile id), so two do not merge.
+  const app = /^arn:aws[\w-]*:bedrock:([^:]*):(\d*):application-inference-profile\/(.+)$/i.exec(model.trim());
+  if (app) return `application-inference-profile ${app[1]}${app[2] ? ` …${app[2].slice(-4)}` : ""} ${app[3]}`.toLowerCase();
   return model
     .trim()
     .toLowerCase()
