@@ -22,7 +22,7 @@ if ($SourceRef -notmatch '^[A-Za-z0-9._/-]+$' -or $SourceRef.Contains("..")) {
     throw "Invalid IX_SOURCE_REF: $SourceRef"
 }
 $GithubRaw = "https://raw.githubusercontent.com/$GithubOrg/$GithubRepo/$SourceRef"
-$ArchiveVerifierSha256 = "ed763527b3e0a54e1c6cb4fc45a86ac13a7fcfada7303deff98ee0c9fd3f050e"
+$ArchiveVerifierSha256 = "45566e328375972a5dd212c51b0dc49289853545e8b7cfde29920ba2d97c8fc1"
 $ArchiveVerifier = $null
 $IxHome = if ($env:IX_HOME) { $env:IX_HOME } else { "$env:USERPROFILE\.ix" }
 $IxBin = "$IxHome\bin"
