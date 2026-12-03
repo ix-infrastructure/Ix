@@ -4,7 +4,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { join } from "node:path";
 import { Command, CommanderError } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyCacheSettings, readCacheSettings, registerCostCommand, runPolicy, type PolicyDeps } from "../commands/cost.js";
+import { applyCacheSettings, registerCostCommand, runPolicy, type PolicyDeps } from "../commands/cost.js";
+import { readCacheSettings } from "../cost/settings.js";
 import { assistant, NOW, scratch, type Scratch } from "./helpers/cost-fixtures.js";
 
 let s: Scratch;

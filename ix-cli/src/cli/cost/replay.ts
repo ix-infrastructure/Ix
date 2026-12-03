@@ -2,7 +2,7 @@
 
 import { isNewer } from "../semver.js";
 import { priced, type ClaudeScan, type ClaudeSession, type Scope } from "./claude.js";
-import type { Rates } from "./price.js";
+import type { Provider, Rates } from "./price.js";
 
 /**
  * Replaying a Claude Code session's request timing under a different prompt
@@ -111,6 +111,8 @@ export interface CacheSettings {
   readonly subagents?: string;
   /** When `ix cost policy --apply` set `promptCacheTtl` for a user who was billed per token (ms since the epoch). */
   readonly appliedPerTokenAt?: number;
+  /** The provider the settings or environment choose (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`), for sessions whose ids do not say. */
+  readonly provider?: Provider;
 }
 
 /**
@@ -201,6 +203,8 @@ export interface PolicyReport {
   readonly subagents: Recommendation;
   /** The newest Claude Code version the sessions were written by. */
   readonly latestVersion?: string;
+  /** Transcripts replayed, by where they ran. */
+  readonly providers: Record<Provider, number>;
 }
 
 /** Whether Claude Code `version` reads `promptCacheTtl` and `subagentPromptCacheTtl` (2.1.242 and later; not its pre-releases). */
@@ -241,10 +245,12 @@ const GROUP_ORDER = [
  */
 export function policyReport(scan: ClaudeScan, settings: CacheSettings = {}): PolicyReport {
   const groups = new Map<string, PolicyGroup>();
+  const providers: Record<Provider, number> = { anthropic: 0, bedrock: 0, vertex: 0 };
   let latestVersion: string | undefined;
   for (const s of scan.sessions) {
     const replay = replaySession(s);
     if (replay.requests === 0) continue;
+    providers[s.provider ?? settings.provider ?? "anthropic"] += 1;
     if (s.version && (!latestVersion || isNewer(s.version, latestVersion))) latestVersion = s.version;
     const billing = billingOf(s, settings);
     const mode = s.scope === "main" ? modeOf(s.entrypoint) : undefined;
@@ -267,5 +273,6 @@ export function policyReport(scan: ClaudeScan, settings: CacheSettings = {}): Po
     main: recommendation(basis(settings.main, "main/interactive/1h-configured", "main/interactive/5m"), settings.main),
     subagents: recommendation(basis(settings.subagents, "subagent/1h-configured", "subagent/5m"), settings.subagents),
     latestVersion,
+    providers,
   };
 }

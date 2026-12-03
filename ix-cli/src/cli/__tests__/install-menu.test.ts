@@ -11,6 +11,7 @@ import { registerInstallCommand } from "../commands/install.js";
 import {
   createSkillEngine,
   engineArgs,
+  installedAny,
   locateSkillInstaller,
   parseSelection,
   parseSkillReport,
@@ -181,6 +182,52 @@ describe("rows come from the engine's preview", () => {
       .filter((l) => /^\s+\[[ x]\]\s+\d+\. /.test(l));
     expect(rows).toHaveLength(5);
     expect(rows[4]).toContain("fifth");
+  });
+});
+
+describe("applied: whether the engine ran for real", () => {
+  const report = { dryRun: true, hosts: [{ id: "claude", action: "would-install", dest: "/nowhere", detectedVia: "dir" }] };
+  const fake: SkillEngine = (args): EngineResult =>
+    args.includes("--dry-run")
+      ? { status: 0, stdout: JSON.stringify(report), stderr: "" }
+      : { status: 0, stdout: "Installed [claude]: /nowhere\n\nIx skill installed for 1 harness(es).\n", stderr: "" };
+
+  it.each([
+    ["nothing selected", ["none"], {}, false],
+    ["a dry run chosen in the menu", ["", "d"], {}, false],
+    ["declining the confirmation", ["", "a", "n"], {}, false],
+    ["a confirmed install", ["", "a", "y"], {}, true],
+  ])("%s", async (_name, answers, o, expected) => {
+    let applied = false;
+    const h = harness(fake, answers, { applied: () => void (applied = true) });
+    expect(await runInstallMenu(opts(o), h.deps)).toBe(0);
+    expect(applied).toBe(expected);
+  });
+
+  it("is not applied when the engine ran but skipped every host", () => {
+    const skipped = { status: 0, stdout: "skip: claude — no claude CLI or config at /nowhere\n\nNo agent harness found.\n", stderr: "" };
+    expect(installedAny(skipped, false)).toBe(false);
+    const json = (action: string) => ({ status: 0, stdout: JSON.stringify({ dryRun: false, hosts: [{ id: "claude", action, dest: null, detectedVia: "none" }] }), stderr: "" });
+    expect(installedAny(json("skip"), true)).toBe(false);
+    expect(installedAny(json("installed"), true)).toBe(true);
+    expect(installedAny({ status: 0, stdout: "Installed [codex]: /x\n", stderr: "" }, false)).toBe(true);
+  });
+
+  it("off a terminal: --yes with nothing to install is not applied", async () => {
+    const none: SkillEngine = () => ({ status: 0, stdout: "skip: claude — no config\n\nNo agent harness found.\n", stderr: "" });
+    let applied = false;
+    const h = harness(none, [], { interactive: false, applied: () => void (applied = true) });
+    expect(await runInstallMenu(opts({ yes: true }), h.deps)).toBe(0);
+    expect(applied).toBe(false);
+  });
+
+  it("off a terminal: --yes applies, --yes --dry-run does not", async () => {
+    for (const [dryRun, expected] of [[false, true], [true, false]] as const) {
+      let applied = false;
+      const h = harness(fake, [], { interactive: false, applied: () => void (applied = true) });
+      expect(await runInstallMenu(opts({ yes: true, dryRun }), h.deps)).toBe(0);
+      expect(applied).toBe(expected);
+    }
   });
 });
 

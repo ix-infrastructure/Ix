@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { classifyClaudeTool, TOOL_KIND_ORDER, type ToolKind } from "./classify.js";
 import { num, obj, readLines, type Json } from "./json.js";
-import { addInto, claudeDollars, claudeRates, emptyClaudeTokens, type ClaudeTokens, type Rates } from "./price.js";
+import { addInto, claudeDollars, claudeRates, emptyClaudeTokens, normalizeModel, providerOf, type ClaudeTokens, type Provider, type Rates } from "./price.js";
 
 /**
  * Claude Code transcripts, read for `ix cost`.
@@ -165,6 +165,10 @@ export interface ClaudeSession {
   readonly scope: Scope;
   entrypoint?: string;
   version?: string;
+  /** The working directory it ran in, as the transcript records it. */
+  cwd?: string;
+  /** Where it ran, when its model or message ids say (see `providerOf`). */
+  provider?: Provider;
   /** Every request in the file, in the order it was written, copies included. */
   readonly requests: ClaudeRequest[];
 }
@@ -200,6 +204,23 @@ interface Thread {
 }
 
 const INJECTED = /<(system-reminder|task-notification)>[\s\S]*?<\/\1>/g;
+
+/**
+ * Sees what the harness put into a conversation, for `ix cost audit`. Each
+ * call carries how many requests the conversation had made before it, so the
+ * audit knows which requests read it. The text stays in memory: nothing of it
+ * is reported, only sizes and the paths it names.
+ */
+export interface InjectionObserver {
+  /** An attachment line: CLAUDE.md files, the skill listing, MCP instructions, and the like. */
+  attachment(session: ClaudeSession, attachment: Json, requestsBefore: number): void;
+  /** The text of a `<system-reminder>` in a user message. */
+  reminder(session: ClaudeSession, text: string, requestsBefore: number): void;
+  /** A compaction: what the harness sends after it starts the conversation's context over. */
+  compaction?(session: ClaudeSession): void;
+}
+
+const REMINDER = /<system-reminder>([\s\S]*?)<\/system-reminder>/g;
 
 /** Characters the user typed in a text block: what is left once the harness's reminders are cut out. */
 function typedChars(text: string): number {
@@ -276,7 +297,7 @@ function usageOf(usage: Json, model: string): { tokens: ClaudeTokens; ctx: numbe
   return { tokens, ctx, parts };
 }
 
-async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: ClaudeScan, seen: Seen): Promise<void> {
+async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: ClaudeScan, seen: Seen, observer?: InjectionObserver): Promise<void> {
   const kinds = new Map<string, ToolKind>();
   const threads = new Map<boolean, Thread>();
   const thread = (sidechain: boolean): Thread => {
@@ -296,7 +317,7 @@ async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: Clau
   };
 
   for await (const line of readLines(file.path)) {
-    if (!interesting(line)) continue;
+    if (!interesting(line) && !(observer && line.includes('"type":"attachment"'))) continue;
     let o: Json | undefined;
     try {
       o = obj(JSON.parse(line));
@@ -316,6 +337,7 @@ async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: Clau
       if (model === "<synthetic>") continue;
       if (typeof o.entrypoint === "string" && !th.session.entrypoint) th.session.entrypoint = o.entrypoint;
       if (typeof o.version === "string") th.session.version = o.version;
+      if (typeof o.cwd === "string" && !th.session.cwd) th.session.cwd = o.cwd;
       let entry = th.byId.get(m.id);
       if (entry) {
         // The same message on a later line: only the output can have grown.
@@ -329,6 +351,7 @@ async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: Clau
         const fresh = !seen.messages.has(m.id);
         seen.messages.add(m.id);
         const billed = usageOf(usage, model);
+        if (!th.session.provider) th.session.provider = providerOf(model, m.id);
         const req: ClaudeRequest = {
           id: m.id,
           model,
@@ -380,6 +403,13 @@ async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: Clau
       const content = obj(o.message)?.content;
       // A meta message (a skill's body, a caveat) or the compaction summary is the harness talking.
       const harness = o.isMeta === true || o.isCompactSummary === true;
+      if (observer) {
+        const texts = typeof content === "string" ? [content] : Array.isArray(content) ? content.map((b) => obj(b)?.text) : [];
+        for (const text of texts) {
+          if (typeof text !== "string" || !text.includes("<system-reminder>")) continue;
+          for (const m of text.matchAll(REMINDER)) observer.reminder(th.session, m[1], th.session.requests.length);
+        }
+      }
       if (typeof content === "string") {
         if (!harness) th.pending.user += typedChars(content);
         continue;
@@ -408,6 +438,10 @@ async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: Clau
     } else if (o.type === "system" && o.subtype === "compact_boundary") {
       th.compacted = true;
       th.pending = emptyAppended();
+      observer?.compaction?.(th.session);
+    } else if (o.type === "attachment" && observer) {
+      const attachment = obj(o.attachment);
+      if (attachment) observer.attachment(th.session, attachment, th.session.requests.length);
     }
   }
 
@@ -422,9 +456,10 @@ async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: Clau
  * ones. An unselected file is read only for what it said first, so history a
  * selected session copied from it is not counted again; reading stops after
  * the last selected file, since nothing later can claim a request first. Only
- * requests at or after `sinceMs` are counted.
+ * requests at or after `sinceMs` are counted. `observer` (for `ix cost audit`)
+ * also sees what the harness injected.
  */
-export async function scanClaude(files: readonly TranscriptFile[], sinceMs: number): Promise<ClaudeScan> {
+export async function scanClaude(files: readonly TranscriptFile[], sinceMs: number, observer?: InjectionObserver): Promise<ClaudeScan> {
   const scan: ClaudeScan = { sessions: [], toolOutput: emptyKindTotals(), files: 0 };
   const seen: Seen = { messages: new Set(), toolResults: new Set() };
   let last = -1;
@@ -432,7 +467,7 @@ export async function scanClaude(files: readonly TranscriptFile[], sinceMs: numb
     if (f.selected) last = i;
   });
   for (const file of files.slice(0, last + 1)) {
-    await parseTranscript(file, sinceMs, scan, seen);
+    await parseTranscript(file, sinceMs, scan, seen, file.selected ? observer : undefined);
     if (file.selected) scan.files += 1;
   }
   return scan;
@@ -485,6 +520,8 @@ function writeUsd(r: ClaudeRequest, rates: Rates | undefined): number {
 
 export interface ModelTotals {
   readonly scope: Scope;
+  readonly provider: Provider;
+  /** The model's id as its price is listed (see `normalizeModel`), whatever the provider called it. */
   readonly model: string;
   /** Transcripts (a main conversation, or one subagent) with a counted request of this model. */
   sessions: number;
@@ -577,7 +614,8 @@ function attributeGrowth(growth: Growth, r: ClaudeRequest, prev: ClaudeRequest, 
   for (const [kind, chars] of tool) growth.toolTokens[kind] += (chars / 4) * scale;
 }
 
-export function analyzeClaude(scan: ClaudeScan): ClaudeAnalysis {
+/** `provider`: where a session ran when its own ids do not say (the settings' choice), Anthropic by default. */
+export function analyzeClaude(scan: ClaudeScan, provider: Provider = "anthropic"): ClaudeAnalysis {
   const rows = new Map<string, ModelTotals & { transcripts: Set<ClaudeSession> }>();
   const expiry = { total: zero(), "5m": zero(), "1h": zero() };
   const growth: Growth = {
@@ -600,10 +638,12 @@ export function analyzeClaude(scan: ClaudeScan): ClaudeAnalysis {
         let unpricedOutput = 0;
         const rowsCounted = new Set<string>();
         for (const part of cost.parts) {
-          const key = `${s.scope}\0${part.model}`;
+          const where = s.provider ?? provider;
+          const model = normalizeModel(part.model);
+          const key = `${s.scope}\0${where}\0${model}`;
           let row = rows.get(key);
           if (!row) {
-            row = { scope: s.scope, model: part.model, sessions: 0, requests: 0, tokens: emptyClaudeTokens(), usd: emptyClaudeTokens(), priced: part.rates !== undefined, transcripts: new Set() };
+            row = { scope: s.scope, provider: where, model, sessions: 0, requests: 0, tokens: emptyClaudeTokens(), usd: emptyClaudeTokens(), priced: part.rates !== undefined, transcripts: new Set() };
             rows.set(key, row);
           }
           row.transcripts.add(s);

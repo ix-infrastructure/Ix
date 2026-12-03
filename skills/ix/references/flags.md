@@ -379,9 +379,9 @@ Build a bounded, deterministic context bundle for a symbol, file, or entity (or 
 
 ### `ix cost`
 
-Coding-agent spend from the Claude Code and Codex transcripts on this machine, at list prices. Reads `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) and `~/.codex/sessions` (or `$CODEX_HOME/sessions`); no network, no backend.
+Coding-agent spend from the Claude Code and Codex transcripts on this machine, at list prices. Reads `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) and `~/.codex/sessions` (or `$CODEX_HOME/sessions`); no network, no backend. Claude Code on Amazon Bedrock or Google Vertex AI is recognised from its model ids (`us.anthropic.…-v1:0`, inference-profile ARNs, `…@<date>`), its message ids, or `CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`, priced as the Claude model it ran and labelled with the provider; the price is Anthropic's list price, since the provider's own (a regional endpoint can cost more) is not published where `ix cost` can read it.
 
-Subcommands: `policy`.
+Subcommands: `audit`, `policy`.
 
 | Flag | Value | Default | Effect |
 |---|---|---|---|
@@ -392,9 +392,18 @@ Subcommands: `policy`.
 | `--codex-prices` | `<list>` | `1,0.05,8` | Codex prices per million tokens as `input,cached,output`. The default is relative units, not dollars, and Codex is never added to Claude's dollars |
 | `--json` | — | off | Print the numbers as JSON: tokens, dollars, counts and model names, never anything said in a session |
 
+#### `ix cost audit`
+
+What the user's own setup puts into every session, and what carrying it costs per 30 days. Claude Code (main conversations, at list prices): the auto-memory index, the skill listing (only skills the model may invoke; `disable-model-invocation: true` costs nothing per request), MCP server instructions, the deferred-tool and subagent listings and the git status snapshot, from the transcripts; the CLAUDE.md files of each session's working directory and its parents, the user's, and their `@imports`, measured on disk; and the rest of a session's first request (Claude Code's system prompt and tool definitions). Each is written to the cache by the request that first carries it and by the first request after each compaction, at the session's write price, and read by every other request while it is carried; a source sent again replaces the earlier send from its own request, and each delta of the deferred-tool and subagent listings is charged from the request that carried it until the next compaction; only requests inside the window are charged. Codex (relative units): the base instructions, AGENTS.md, the skills list, multi-agent and collaboration instructions, the environment context; each copy is uncached on the first request that carries it and after a compaction, cached on the rest, and what a resumed rollout copied is not charged again. Largest first, each with a trim suggestion; sizes and paths only, never the content, and no file is changed.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--days` | `<n>` | `30` | Days of history to read |
+| `--json` | — | off | Print the items as JSON: labels, paths, sessions, tokens, cost per month and the suggestion |
+
 #### `ix cost policy`
 
-Replay the Claude Code main conversations and subagent transcripts under a 5-minute and a 1-hour prompt cache, and recommend each setting on its own: `"promptCacheTtl": "1h"` when per-token interactive main conversations would have been cheaper (a subscription already gets the 1-hour cache within plan usage, so for it the command reports the 5-minute replay instead), and `"subagentPromptCacheTtl": "1h"` when the subagents, which get the 5-minute cache on every plan, would have been. A setting is recommended only when its 1-hour replay is cheaper than both its 5-minute replay and what those transcripts recorded. A main conversation that wrote only 5-minute entries counts as per-token, so a subscription session run with `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` or `FORCE_PROMPT_CACHING_5M` lands there too. One that wrote 1-hour entries counts as a subscription unless the user asked for the 1-hour cache -- `promptCacheTtl` in `settings.json`, `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` or `ENABLE_PROMPT_CACHING_1H` in the environment or the settings' `env`, or a setting `--apply` wrote for a per-token user (recorded in `$IX_HOME/cost-policy.json`) -- in which case it is `1h (configured)`, and the report shows what the setting saves on those sessions. Options belong to the command they are typed after: `ix cost --days 7 policy --days 14` replays 14 days, and an `ix cost` filter after `policy` is an unknown option.
+Replay the Claude Code main conversations and subagent transcripts under a 5-minute and a 1-hour prompt cache, and recommend each setting on its own: `"promptCacheTtl": "1h"` when per-token interactive main conversations would have been cheaper (a subscription already gets the 1-hour cache within plan usage, so for it the command reports the 5-minute replay instead), and `"subagentPromptCacheTtl": "1h"` when the subagents, which get the 5-minute cache on every plan, would have been. A setting is recommended only when its 1-hour replay is cheaper than both its 5-minute replay and what those transcripts recorded. A main conversation that wrote only 5-minute entries counts as per-token, so a subscription session run with `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` or `FORCE_PROMPT_CACHING_5M` lands there too. One that wrote 1-hour entries counts as a subscription unless the user asked for the 1-hour cache -- `promptCacheTtl` in `settings.json`, `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` or `ENABLE_PROMPT_CACHING_1H` in the environment or the settings' `env`, or a setting `--apply` wrote for a per-token user (recorded in `$IX_HOME/cost-policy.json`) -- in which case it is `1h (configured)`, and the report shows what the setting saves on those sessions. For Bedrock and Vertex AI sessions it adds that the 1-hour cache depends on the model and region, and how to check that a run writes to it (`claude -p "hello" --output-format json`, `ephemeral_1h_input_tokens` above 0). Options belong to the command they are typed after: `ix cost --days 7 policy --days 14` replays 14 days, and an `ix cost` filter after `policy` is an unknown option.
 
 | Flag | Value | Default | Effect |
 |---|---|---|---|

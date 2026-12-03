@@ -23,9 +23,11 @@ import {
   type GrowthSource,
   type KindTotals,
 } from "../cost/claude.js";
+import { auditClaude, auditCodex, type AuditItem, type ClaudeAudit, type CodexAudit } from "../cost/audit.js";
 import { analyzeCodex, codexHome, findCodexRollouts, scanCodex, type CodexAnalysis } from "../cost/codex.js";
-import { obj, type Json } from "../cost/json.js";
-import { parseCodexPrices, RELATIVE_CODEX_PRICES, type CodexPrices } from "../cost/price.js";
+import { DAY_MS, grouped, usd } from "../cost/format.js";
+import { costPolicyStatePath, readCacheSettings, recordPerTokenApply, settingsProvider, SUBAGENT_ENV } from "../cost/settings.js";
+import { parseCodexPrices, PROVIDER_NAMES, RELATIVE_CODEX_PRICES, type CodexPrices } from "../cost/price.js";
 import { policyReport, supportsPromptCacheTtl, type CacheSettings, type PolicyGroup, type PolicyReport, type Recommendation } from "../cost/replay.js";
 
 /**
@@ -58,14 +60,13 @@ export interface CostReport {
   codex?: CodexAnalysis & { readonly rollouts: number };
 }
 
-const DAY_MS = 86_400_000;
-
 export async function buildCostReport(opts: CostOptions, env: NodeJS.ProcessEnv = process.env, now = Date.now()): Promise<CostReport> {
   const sinceMs = now - opts.days * DAY_MS;
   const readClaude = async (): Promise<CostReport["claude"]> => {
     const files = findClaudeTranscripts(join(claudeConfigDir(env), "projects"), { sinceMs, project: opts.project, session: opts.session });
     const scan = await scanClaude(files, sinceMs);
-    return { transcripts: scan.files, ...analyzeClaude(scan) };
+    const provider = settingsProvider(join(claudeConfigDir(env), "settings.json"), env) ?? "anthropic";
+    return { transcripts: scan.files, ...analyzeClaude(scan, provider) };
   };
   const readCodex = async (): Promise<CostReport["codex"]> => {
     const files = findCodexRollouts(join(codexHome(env), "sessions"), sinceMs);
@@ -81,15 +82,6 @@ export async function buildCostReport(opts: CostOptions, env: NodeJS.ProcessEnv 
 }
 
 // ── Formatting ──────────────────────────────────────────────────────────────
-
-function grouped(n: number): string {
-  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
-
-function usd(n: number): string {
-  const abs = Math.abs(n);
-  return `${n < 0 ? "-" : ""}$${abs >= 100 ? grouped(abs) : abs.toFixed(2)}`;
-}
 
 function units(n: number): string {
   return n >= 100 ? grouped(n) : n.toFixed(2);
@@ -154,7 +146,8 @@ function renderClaude(c: NonNullable<CostReport["claude"]>, out: string[]): void
   }
 
   out.push(chalk.bold("Claude Code spend by model"));
-  const label = (t: (typeof c.totals)[number]) => (t.scope === "subagent" ? `${t.model} (subagents)` : t.model);
+  const label = (t: (typeof c.totals)[number]) =>
+    `${t.model}${t.provider === "anthropic" ? "" : ` on ${PROVIDER_NAMES[t.provider]}`}${t.scope === "subagent" ? " (subagents)" : ""}`;
   out.push(...table(
     ["model", "sessions", "requests", "input", "cache read", "write 5m", "write 1h", "output", "total"],
     priced.map((t) => [
@@ -169,6 +162,10 @@ function renderClaude(c: NonNullable<CostReport["claude"]>, out: string[]): void
   for (const t of unpriced) {
     out.push(chalk.dim(`  ${label(t)} (unknown model: tokens only): ${grouped(t.requests)} requests, input ${tokens(t.tokens.input)}, ` +
       `cache read ${tokens(t.tokens.cacheRead)}, cache write ${tokens(t.tokens.write5m + t.tokens.write1h)}, output ${tokens(t.tokens.output)}`));
+  }
+  const clouds = [...new Set(c.totals.map((t) => t.provider).filter((p) => p !== "anthropic"))].map((p) => PROVIDER_NAMES[p]);
+  if (clouds.length > 0) {
+    out.push(chalk.dim(`  ${clouds.join(" and ")} rows are at Anthropic's list prices: the provider bills its own, which can differ (a regional endpoint can cost more).`));
   }
 
   out.push("", chalk.bold("Cache-expiry tax") + chalk.dim("  main conversations: a 50k+ token rewrite after a gap longer than the cache lifetime"));
@@ -280,6 +277,7 @@ export function costJson(report: CostReport): unknown {
       usd: round(c.usd),
       models: c.totals.map((t) => ({
         model: t.model,
+        provider: t.provider,
         scope: t.scope,
         priced: t.priced,
         sessions: t.sessions,
@@ -330,7 +328,6 @@ const SETTING_KEYS = ["promptCacheTtl", "subagentPromptCacheTtl"] as const;
 type SettingKey = (typeof SETTING_KEYS)[number];
 
 const HEADLESS_ENV = "CLAUDE_CODE_PROMPT_CACHE_TTL=5m";
-const SUBAGENT_ENV = "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL";
 
 export interface PolicyResult {
   readonly days: number;
@@ -351,57 +348,6 @@ export async function buildPolicy(
   return { days, sinceMs, untilMs: now, report: policyReport(scan, settings) };
 }
 
-function readJsonObject(path: string): Json | undefined {
-  try {
-    return obj(JSON.parse(readFileSync(path, "utf8")));
-  } catch {
-    return undefined;
-  }
-}
-
-const TRUTHY = /^(?:1|true|yes|on)$/i;
-
-/** Ix's own record of what `ix cost policy --apply` set, under IX_HOME. */
-export function costPolicyStatePath(home: string = ixHome()): string {
-  return join(home, "cost-policy.json");
-}
-
-/**
- * Where the user asked Claude Code for the 1-hour cache: an environment
- * variable (this environment, or the `env` block Claude Code applies from its
- * settings), else the setting itself. A variable that says `5m` wins over a
- * setting that says `1h`, as Ix's own advice for headless runs relies on.
- * Plus Ix's record of setting `promptCacheTtl` for a per-token user, which
- * still explains a session's 1-hour writes once the setting is gone.
- */
-export function readCacheSettings(settingsPath: string, env: NodeJS.ProcessEnv, statePath: string): CacheSettings {
-  const settings = readJsonObject(settingsPath) ?? {};
-  const settingsEnv = obj(settings.env) ?? {};
-  const variable = (name: string): string | undefined => {
-    const v = env[name] ?? settingsEnv[name];
-    return typeof v === "string" ? v.trim() : undefined;
-  };
-  let main: string | undefined;
-  const ttl = variable("CLAUDE_CODE_PROMPT_CACHE_TTL");
-  if (ttl !== undefined) main = ttl === "1h" ? "CLAUDE_CODE_PROMPT_CACHE_TTL" : undefined;
-  else if (TRUTHY.test(variable("ENABLE_PROMPT_CACHING_1H") ?? "")) main = "ENABLE_PROMPT_CACHING_1H";
-  else if (settings.promptCacheTtl === "1h") main = "settings.json";
-  let subagents: string | undefined;
-  const subTtl = variable(SUBAGENT_ENV);
-  if (subTtl !== undefined) subagents = subTtl === "1h" ? SUBAGENT_ENV : undefined;
-  else if (settings.subagentPromptCacheTtl === "1h") subagents = "settings.json";
-  const applied = obj(readJsonObject(statePath)?.promptCacheTtl);
-  const at = applied?.billing === "per-token" && typeof applied.appliedAt === "string" ? Date.parse(applied.appliedAt) : Number.NaN;
-  return { main, subagents, ...(Number.isFinite(at) ? { appliedPerTokenAt: at } : {}) };
-}
-
-/** Record that `promptCacheTtl` was set for a per-token user, so their 1-hour sessions are not taken for a subscription later. */
-function recordPerTokenApply(statePath: string, now: Date): void {
-  const state = readJsonObject(statePath) ?? {};
-  state.promptCacheTtl = { appliedAt: now.toISOString(), billing: "per-token" };
-  writeFileAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`);
-}
-
 function recommendationFor(report: PolicyReport, key: SettingKey): Recommendation {
   return key === "promptCacheTtl" ? report.main : report.subagents;
 }
@@ -415,6 +361,15 @@ function subscriptionTotals(report: PolicyReport): { sessions: number; replay5mU
     replay5mUsd: subs.reduce((n, g) => n + g.replay5mUsd, 0),
     replay1hUsd: subs.reduce((n, g) => n + g.replay1hUsd, 0),
   };
+}
+
+/** Claude Code's own check that a run writes to the 1-hour cache. */
+const VERIFY_1H = 'claude -p "hello" --output-format json';
+
+/** "Bedrock sessions" / "Bedrock and Vertex AI sessions" when any were replayed, else undefined. */
+function cloudSessions(report: PolicyReport): string | undefined {
+  const names = (["bedrock", "vertex"] as const).filter((p) => report.providers[p] > 0).map((p) => PROVIDER_NAMES[p]);
+  return names.length > 0 ? `${names.join(" and ")} sessions` : undefined;
 }
 
 const PER_TOKEN_NOTE =
@@ -513,6 +468,11 @@ export function renderPolicyText(p: PolicyResult, settingsPath: string): string[
   }
   if (report.latestVersion && !supportsPromptCacheTtl(report.latestVersion)) {
     out.push(chalk.yellow(`promptCacheTtl and subagentPromptCacheTtl need Claude Code 2.1.242 or later; the newest session here was written by ${report.latestVersion}.`));
+  }
+  const partner = cloudSessions(report);
+  if (partner) {
+    out.push(chalk.yellow(`${partner}: whether the 1-hour cache is offered depends on the model and the region. ` +
+      `After setting it, check that a new run writes to it: \`${VERIFY_1H}\` should show usage.cache_creation.ephemeral_1h_input_tokens above 0.`));
   }
   if (report.groups.some((g) => g.scope === "main" && g.billing === "5m")) out.push("", chalk.dim(PER_TOKEN_NOTE));
   return out;
@@ -760,6 +720,8 @@ export async function runPolicy(opts: PolicyCommandOptions, deps: PolicyDeps = D
     say(chalk.green(`Set ${changed.map((key) => `"${key}": "1h"`).join(" and ")} in ${settingsPath}`) +
       (applied.backup ? chalk.dim(` (previous file: ${applied.backup})`) : "") + ".");
     say("New Claude Code sessions pick it up." + (changed.includes("promptCacheTtl") ? ` For headless and CI runs, set ${HEADLESS_ENV}.` : ""));
+    const partner = cloudSessions(result.report);
+    if (partner) say(`${partner}: check that the 1-hour cache is offered for your model and region: \`${VERIFY_1H}\` should show ephemeral_1h_input_tokens above 0.`);
   }
   if (changed.includes("promptCacheTtl")) {
     // The sessions that follow write to the 1-hour cache because of this, not a subscription.
@@ -770,6 +732,90 @@ export async function runPolicy(opts: PolicyCommandOptions, deps: PolicyDeps = D
     }
   }
   return finish(0, applied.backup);
+}
+
+// ── ix cost audit ───────────────────────────────────────────────────────────
+
+export interface AuditResult {
+  readonly days: number;
+  readonly sinceMs: number;
+  readonly untilMs: number;
+  readonly claude: ClaudeAudit;
+  readonly codex: CodexAudit;
+  readonly codexPrices: CodexPrices;
+}
+
+export async function buildAudit(days: number, env: NodeJS.ProcessEnv = process.env, now = Date.now()): Promise<AuditResult> {
+  const sinceMs = now - days * DAY_MS;
+  const [claude, codex] = await Promise.all([
+    auditClaude(findClaudeTranscripts(join(claudeConfigDir(env), "projects"), { sinceMs }), sinceMs, days, claudeConfigDir(env)),
+    auditCodex(findCodexRollouts(join(codexHome(env), "sessions"), sinceMs), sinceMs, days, RELATIVE_CODEX_PRICES),
+  ]);
+  return { days, sinceMs, untilMs: now, claude, codex, codexPrices: RELATIVE_CODEX_PRICES };
+}
+
+const AUDIT_ROWS = 15;
+
+function auditRows(all: readonly AuditItem[], money: (n: number) => string, out: string[]): void {
+  const items = all.slice(0, AUDIT_ROWS);
+  const rows = items.map((i) => [i.label, grouped(i.sessions), tokens(i.tokens), money(i.perMonth)]);
+  const [head, ...lines] = table(["item", "sessions", "tokens each", "per month"], rows);
+  out.push(head);
+  lines.forEach((line, n) => {
+    const item = items[n];
+    out.push(line, chalk.dim(`      ${item.path ? `${item.path}: ` : ""}${item.suggestion}`));
+  });
+  const rest = all.slice(AUDIT_ROWS);
+  if (rest.length > 0) {
+    out.push(chalk.dim(`  ${rest.length} smaller items, ${money(rest.reduce((n, i) => n + i.perMonth, 0))} per month together (--json lists them).`));
+  }
+}
+
+/** Codex's relative units: small numbers keep two significant digits. */
+function smallUnits(n: number): string {
+  return n > 0 && n < 1 ? n.toPrecision(2) : units(n);
+}
+
+export function renderAuditText(a: AuditResult): string[] {
+  const out: string[] = [chalk.bold("ix cost audit") +
+    chalk.dim(`  what your own setup puts into every session, last ${a.days} days, cost per 30 days (nothing is changed)`), ""];
+  out.push(chalk.bold("Claude Code") + chalk.dim("  main conversations, at list prices"));
+  if (a.claude.sessions === 0) out.push(chalk.dim("  No Claude Code sessions in the window."));
+  else {
+    out.push(`  ${grouped(a.claude.sessions)} sessions; a new session's first request carries ${tokens(a.claude.startTokens)} tokens (median).`);
+    out.push(chalk.dim("  Each item is written to the cache when it appears and after each compaction, and read on every request after."));
+    auditRows(a.claude.items, usd, out);
+  }
+  out.push("", chalk.bold("Codex") + chalk.dim(`  relative units, not dollars: input ${a.codexPrices.input}, cached ${a.codexPrices.cached} per million tokens`));
+  if (a.codex.sessions === 0) out.push(chalk.dim("  No Codex sessions in the window."));
+  else {
+    out.push(`  ${grouped(a.codex.sessions)} sessions.`);
+    auditRows(a.codex.items, smallUnits, out);
+  }
+  return out;
+}
+
+export function auditJson(a: AuditResult): unknown {
+  const item = (i: AuditItem, money: string) => ({
+    kind: i.kind,
+    label: i.label,
+    path: i.path ?? null,
+    sessions: i.sessions,
+    tokens: Math.round(i.tokens),
+    [money]: round(i.perMonth),
+    suggestion: i.suggestion,
+  });
+  return {
+    schema: "ix-cost-audit/1",
+    window: { days: a.days, since: new Date(a.sinceMs).toISOString(), until: new Date(a.untilMs).toISOString() },
+    claude: { sessions: a.claude.sessions, startTokens: Math.round(a.claude.startTokens), items: a.claude.items.map((i) => item(i, "usdPerMonth")) },
+    codex: {
+      sessions: a.codex.sessions,
+      unit: "relative",
+      prices: { input: a.codexPrices.input, cached: a.codexPrices.cached },
+      items: a.codex.items.map((i) => item(i, "costPerMonth")),
+    },
+  };
 }
 
 // ── Registration ────────────────────────────────────────────────────────────
@@ -809,6 +855,17 @@ export function registerCostCommand(program: Command): void {
       const report = await buildCostReport(opts);
       if (opts.json) printJson(costJson(report));
       else for (const line of renderCostText(report)) console.log(line);
+    });
+
+  cmd
+    .command("audit")
+    .description("What your own setup (CLAUDE.md, memory, skills, MCP servers, Codex instructions) puts into every session, and what it costs")
+    .addOption(daysOption())
+    .addOption(jsonOption())
+    .action(async (opts: { days: number; json?: boolean }) => {
+      const result = await buildAudit(opts.days);
+      if (opts.json) printJson(auditJson(result));
+      else for (const line of renderAuditText(result)) console.log(line);
     });
 
   cmd

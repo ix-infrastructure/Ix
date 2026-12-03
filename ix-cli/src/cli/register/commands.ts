@@ -280,7 +280,7 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
   {
     names: ["cost"],
     load: async () => (await import("../commands/cost.js")).registerCostCommand,
-    help: [{ usage: "cost [policy]", summary: "Agent spend from local transcripts" }],
+    help: [{ usage: "cost [audit|policy]", summary: "Agent spend from local transcripts" }],
   },
 ];
 
