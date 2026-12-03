@@ -1,19 +1,19 @@
 # Copyright 2026 Ix Infrastructure Inc.
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Ix — Windows Installer (PowerShell)
+# -----------------------------------------------------------------------------
+# Ix - Windows Installer (PowerShell)
 #
 # Environment:
 #   $env:IX_VERSION = "0.9.0-rc.1"   Install a specific release (default: latest
 #                                    stable; required for a release candidate)
 #   $env:IX_HOME    = "C:\ix"        Install root (default: $env:USERPROFILE\.ix)
 #   $env:IX_SKIP_BACKEND = "1"       Install the CLI only, no Docker backend
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
-# ── Config ───────────────────────────────────────────────────────────────────
+# -- Config -------------------------------------------------------------------
 
 $GithubOrg = "ix-infrastructure"
 $GithubRepo = "Ix"
@@ -31,7 +31,7 @@ $Launcher = Join-Path $IxBin "ix.cmd"
 $ComposeDir = "$IxHome\backend"
 $ComposeFile = Join-Path $ComposeDir "docker-compose.yml"
 $BackendVersion = Join-Path $IxHome ".backend-version"
-$CliOwnerFile = Join-Path $IxHome ".cli-owner"
+$CliOwnerFile = Join-Path $IxHome ".ix-owner"
 $CliOwnerMarker = "Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix"
 $HealthUrl = "http://localhost:8090/v1/health"
 $NodeMinMajor = 22
@@ -81,7 +81,7 @@ $NodeMinMajor = 22
 # and a leftover zip would be renamed over the install directory on the next
 # upgrade.
 
-# ── Helpers ──────────────────────────────────────────────────────────────────
+# -- Helpers ------------------------------------------------------------------
 
 function Pause-On-Failure {
     if ($Host.Name -eq "ConsoleHost") {
@@ -142,7 +142,7 @@ function Remove-InstallerScratch {
         # reparse-point predicate is defined below and is available by the time
         # any installer error path can invoke this function.
         if (Test-IxReparsePoint $IxHome) { return }
-        foreach ($name in @(".cli-staging-$PID.zip", ".cli-staging-$PID.zip.sha256", ".cli-staging-$PID.archive-safety.mjs", ".cli-staging-pull-$PID.log", ".cli-owner-$PID.tmp")) {
+        foreach ($name in @(".cli-staging-$PID.zip", ".cli-staging-$PID.zip.sha256", ".cli-staging-$PID.archive-safety.mjs", ".cli-staging-pull-$PID.log", ".ix-owner-$PID.tmp")) {
             $p = Join-Path $IxHome $name
             if (Test-Path -LiteralPath $p -PathType Leaf) {
                 Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
@@ -447,7 +447,7 @@ function Test-Healthy([bool]$CheckCompose = $true) {
         # -UseBasicParsing, or Windows PowerShell hands the response to the IE
         # engine and stops the install on an interactive "Script Execution Risk"
         # prompt that defaults to No. It only fires once a backend is actually
-        # up and returning a body — a first install has nothing listening, the
+        # up and returning a body - a first install has nothing listening, the
         # request fails outright, and the parse never happens. So this bites on
         # re-runs and upgrades, never on the machine you first tested. The
         # response is JSON that nothing here reads; only the status matters.
@@ -525,7 +525,7 @@ function Get-BackendLatestVersion {
 # number was never the right thing to stamp it with. `ix upgrade` asks that
 # question, at a point where it can also tell which series the bundle is in.
 
-# ══════════════════════════════════════════════════════════════════════════════
+# ==============================================================================
 
 Write-Host "`nIx Installer`n"
 
@@ -534,7 +534,7 @@ $ArchiveVerifierUrl = "$GithubRaw/ix-cli/runtime/archive-safety.mjs"
 $ArchiveVerifier = Join-Path ([IO.Path]::GetTempPath()) "ix-archive-safety-$PID.mjs"
 Write-Host "Version: $Version"
 
-# ── Node ──
+# -- Node --
 Write-Host "`n-- Node.js --"
 
 $node = Get-Command node -ErrorAction SilentlyContinue
@@ -567,14 +567,14 @@ if ($node) {
     Write-Err "Node not installed. Ix requires Node $NodeMinMajor or newer: https://nodejs.org/"
 }
 
-# ── Docker ──
+# -- Docker --
 #
 # `IX_SKIP_BACKEND` is not new: install.sh has honoured it since it was written,
 # and it is the very thing install.sh *tells a Windows user to do* when it
 # declines to install Docker for them ("To install the CLI only (no backend):
 # IX_SKIP_BACKEND=1 sh install.sh"). This script never implemented it, so the
 # advice pointed at a flag that did nothing here and there was no way to install
-# the CLI against a memory layer that already exists — a remote endpoint, a
+# the CLI against a memory layer that already exists - a remote endpoint, a
 # backend on another host, or a machine where Docker is managed separately.
 #
 # Both sections are gated, not just the second: `Write-Err` exits, so an absent
@@ -599,7 +599,7 @@ if ($SkipBackend) {
     Write-Ok "Docker running"
 }
 
-# ── Backend ──
+# -- Backend --
 Write-Host "`n-- Backend --"
 $composeFile = "$ComposeDir\docker-compose.yml"
 $ComposeManaged = $true
@@ -708,7 +708,7 @@ if ($SkipBackend) {
     Write-Ok "Backend started"
 }
 
-# ── CLI ──
+# -- CLI --
 Write-Host "`n-- CLI --"
 
 $Tarball = "ix-$Version-windows-amd64.zip"
@@ -779,7 +779,7 @@ Write-Host "Extracting CLI..."
 # cli\ix-<version>-windows-amd64\compass\, while the CLI only ever looks in
 # cli\compass (COMPASS_DIR in upgrade.ts, findCompassDist in view.ts). Every
 # Windows install shipped a Compass that `ix view` could not see and fell back
-# to a network repair that is not guaranteed to work — so `ix view` was broken
+# to a network repair that is not guaranteed to work - so `ix view` was broken
 # on Windows even when the release bundled Compass correctly.
 #
 # Collapse that directory here. install.sh has always stripped it via tar, and
@@ -802,7 +802,7 @@ if (Test-Path -LiteralPath $Staging) {
 }
 [System.IO.Directory]::CreateDirectory($Staging) | Out-Null
 # -LiteralPath: -Path glob-expands, so a home directory containing [ or ] takes
-# these off the real file — measured on 5.1, `Test-Path` returns False for a
+# these off the real file - measured on 5.1, `Test-Path` returns False for a
 # file that exists and `Remove-Item` silently no-ops. The Node archive helper
 # uses the literal filesystem path, but these PowerShell operations still need
 # `-LiteralPath`. Applied to every path-taking cmdlet from the download onwards,
@@ -817,7 +817,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 Remove-Item -LiteralPath $ArchiveVerifier -Force -ErrorAction SilentlyContinue
 
-# Exactly one directory, not merely the first of several — the same rule
+# Exactly one directory, not merely the first of several - the same rule
 # soleChildDir applies in upgrade.ts. `Select-Object -First 1` would pick one
 # of several arbitrarily and could collapse the wrong tree into cli\.
 # -Force counts hidden directories, so this stays the same test install.sh
@@ -847,8 +847,8 @@ if (Test-Path -LiteralPath $Backup) {
 
 # Clear the backup path first, as swapInStagedTree does with rmQuiet(backupDir).
 # Directory::Move refuses to move onto an existing destination, so a stale
-# .cli-backup-<pid> — left by an earlier run that died mid-swap, on a pid Windows
-# has since reused — would abort the swap. Check it actually went: -ErrorAction
+# .cli-backup-<pid> - left by an earlier run that died mid-swap, on a pid Windows
+# has since reused - would abort the swap. Check it actually went: -ErrorAction
 # SilentlyContinue hides a removal that *failed* exactly as well as one that had
 # nothing to do, and a locked leftover would otherwise send the swap in blind.
 if (Test-Path -LiteralPath $Backup) { Remove-IxTree $Backup }
@@ -860,7 +860,7 @@ if (Test-Path -LiteralPath $Backup) {
 # [System.IO.Directory]::Move, not Move-Item.
 #
 # Move-Item on a directory falls back to a recursive copy-then-delete whenever
-# the rename cannot be done, and then throws *part way through* — leaving the
+# the rename cannot be done, and then throws *part way through* - leaving the
 # tree split across both paths, ix.cmd in the backup and cli\dist\cli\main.js
 # still in cli\. The restore below cannot fire in that state, because it guards
 # on `-not (Test-Path $InstallDir)` and $InstallDir still exists. So the branch
@@ -872,7 +872,7 @@ if (Test-Path -LiteralPath $Backup) {
 # .node addons mapped for the life of the process, or Defender scanning the
 # native modules the extract just wrote.
 #
-# Directory::Move is a plain rename — it either happens or the source is left
+# Directory::Move is a plain rename - it either happens or the source is left
 # untouched, and it will not move a directory *inside* an existing destination
 # the way Move-Item does. That is the atomicity swapInStagedTree gets for free
 # from fs.renameSync, and which this block only claimed to match.
@@ -903,7 +903,7 @@ try {
             # Name the surviving copy, the way upgrade.ts does when its own
             # restore fails. Without this the user cannot tell that the install
             # is gone rather than merely unchanged.
-            Write-Warn "Your previous CLI is still at $Backup — rename it to $InstallDir to restore it."
+            Write-Warn "Your previous CLI is still at $Backup - rename it to $InstallDir to restore it."
         }
     }
     try { Remove-IxTree $Staging } catch { }
@@ -918,7 +918,7 @@ Remove-Item -LiteralPath $tmp -Force
 # 0.9.0 refreshed only the bash shim and left this file pointing at a
 # `cli\ix.cmd` the upgrade had just replaced with a version-nested directory
 # (Ix#385). cmd.exe's own error names this wrapper rather than the cause, and
-# the CLI that would explain it is exactly as unreachable as the launcher — so
+# the CLI that would explain it is exactly as unreachable as the launcher - so
 # the recovery instruction has to live here. `^|` is an escaped pipe.
 @"
 @echo off
@@ -940,7 +940,7 @@ exit /b 1
 "@ | Out-File -LiteralPath $Launcher -Encoding ascii
 
 if ($CliOwned) {
-    $ownerTemp = Join-Path $IxHome ".cli-owner-$PID.tmp"
+    $ownerTemp = Join-Path $IxHome ".ix-owner-$PID.tmp"
     if (Test-IxReparsePoint $ownerTemp) {
         Write-Err "Refusing to write through a reparse-point CLI ownership marker temporary path: $ownerTemp"
     }
@@ -970,7 +970,7 @@ if ($BackendVer) {
 # Only stamp compass if a compass was actually installed. Stamping unconditionally
 # created a cli\compass directory containing nothing but a .version file, which made
 # `ix upgrade` believe compass was already current (it compares against this stamp)
-# and permanently skip the download that would have repaired it — so `ix view`
+# and permanently skip the download that would have repaired it - so `ix view`
 # stayed broken forever.
 #
 # This tests the path the CLI actually reads (COMPASS_DIR in upgrade.ts,
@@ -982,7 +982,7 @@ if ($BackendVer) {
 # The warning below is now a real failure signal, not the normal Windows path.
 #
 # The compass installed here always comes from the release tarball, never from
-# ix-compass-dist — so it must be stamped as a *release* bundle. This used to
+# ix-compass-dist - so it must be stamped as a *release* bundle. This used to
 # write the latest ix-compass-dist release number instead, which mislabelled a
 # release bundle as a dist build and clobbered the correct stamp the tarball
 # already carried, leaving `ix upgrade` ready to downgrade a newer bundled
@@ -993,7 +993,7 @@ if ($BackendVer) {
 # already-current skip path here, so the compass under cli\ always came from the
 # zip this run just unpacked and really is a release bundle.
 #
-# One line, and semver build metadata rather than key=value — see the note in
+# One line, and semver build metadata rather than key=value - see the note in
 # release.yml. Every already-shipped CLI reads this file whole and feeds it to
 # splitVersion, so a second line makes the version parse as 0 and hands an old
 # CLI a reason to replace this bundle with an older dist build.
@@ -1032,6 +1032,6 @@ if ($LASTEXITCODE -ne 0) {
     Write-Ok "CLI working: $out"
 }
 
-# ── Done ──
+# -- Done --
 Write-Host "`nIx is ready`n"
 Pause-On-Failure

@@ -36,7 +36,7 @@ GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_ORG}/${GITHUB_REPO}/${IX_
 ARCHIVE_VERIFIER_SHA256="ed763527b3e0a54e1c6cb4fc45a86ac13a7fcfada7303deff98ee0c9fd3f050e"
 
 IX_HOME="${IX_HOME:-$HOME/.ix}"
-CLI_OWNER_FILE="$IX_HOME/.cli-owner"
+CLI_OWNER_FILE="$IX_HOME/.ix-owner"
 CLI_OWNER_MARKER='Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix'
 COMPOSE_DIR="$IX_HOME/backend"
 
@@ -1434,7 +1434,7 @@ fi
 # Persist an ownership marker under IX_HOME so future upgrades/uninstalls can
 # prove the payload belongs to Ix even if the conventional launcher is moved.
 if [ "$SKIP_CLI_INSTALL" = "0" ] && [ "${CLI_OWNED:-0}" = "1" ]; then
-  CLI_OWNER_TMP=$(mktemp "$IX_HOME/.cli-owner.XXXXXX") || err "Could not create the CLI ownership marker."
+  CLI_OWNER_TMP=$(mktemp "$IX_HOME/.ix-owner.XXXXXX") || err "Could not create the CLI ownership marker."
   if ! printf '%s\n' "$CLI_OWNER_MARKER" > "$CLI_OWNER_TMP" || ! mv -f "$CLI_OWNER_TMP" "$CLI_OWNER_FILE"; then
     rm -f "$CLI_OWNER_TMP"
     err "Could not write the CLI ownership marker: $CLI_OWNER_FILE"
