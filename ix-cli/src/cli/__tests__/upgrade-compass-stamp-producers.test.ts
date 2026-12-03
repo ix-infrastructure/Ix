@@ -57,21 +57,21 @@ describe("compass .version producers agree with parseCompassStamp", () => {
       name: "install.sh",
       file: "scripts/install/install.sh",
       render: (src) => {
-        // printf '%s+release\n' "$VERSION" > ".../compass/.version"
-        const m = src.match(/printf\s+'([^']*)'\s+"\$VERSION"\s*>\s*"[^"]*compass\/\.version"/);
-        expect(m, "install.sh no longer writes the stamp with a recognisable printf").toBeTruthy();
-        return m![1]!.replace(/\\n/g, "\n").replace("%s", SAMPLE_VERSION);
+        // write_version_stamp "$IX_HOME/cli/compass/.version" "$VERSION+release"
+        const m = src.match(/write_version_stamp\s+"[^"]*compass\/\.version"\s+"([^"]*)"/);
+        expect(m, "install.sh no longer writes the stamp through write_version_stamp").toBeTruthy();
+        return m![1]!.replace(/\$VERSION/g, SAMPLE_VERSION);
       },
     },
     {
       name: "install.ps1",
       file: "scripts/install/install.ps1",
       render: (src) => {
-        // [System.IO.File]::WriteAllText($CompassStamp, "$Version+release`n")
-        const m = src.match(/WriteAllText\(\$CompassStamp,\s*"([^"]*)"\)/);
-        expect(m, "install.ps1 no longer writes the stamp with a recognisable WriteAllText").toBeTruthy();
+        // Write-IxVersionStamp $CompassStamp "$Version+release`n"
+        const m = src.match(/Write-IxVersionStamp\s+\$CompassStamp\s+"([^"]*)"/);
+        expect(m, "install.ps1 no longer writes the stamp through Write-IxVersionStamp").toBeTruthy();
         // PowerShell escapes: backtick-n is a newline; $Version interpolates.
-        return m![1]!.replace(/`n/g, "\n").replace("$Version", SAMPLE_VERSION);
+        return m![1]!.replace(/`n/g, "\n").replace(/\$Version/g, SAMPLE_VERSION);
       },
     },
   ];
