@@ -165,7 +165,8 @@ Codex (`~/.codex/sessions`) transcripts on this machine and prices them at list
 prices — spend by model and how it splits between uncached input, cache reads,
 cache writes and output; rewrites after the cache expired; what made the
 context grow; tool output by kind; and how much output was hidden thinking.
-Codex is in relative units unless `--codex-prices` is given. `ix cost policy`
+Codex is in relative units unless `--codex-prices` is given. Claude Code on
+Bedrock or Vertex AI is shown with its provider, at Anthropic's list prices. `ix cost policy`
 replays the Claude Code main conversations and subagents under a 5-minute and
 a 1-hour prompt cache and decides two settings on their own:
 `"promptCacheTtl": "1h"` for per-token users whose interactive sessions would

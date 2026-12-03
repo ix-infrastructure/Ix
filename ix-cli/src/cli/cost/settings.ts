@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ixHome } from "../ix-home.js";
 import { writeFileAtomic } from "../workspace-state.js";
 import { obj, type Json } from "./json.js";
+import type { Provider } from "./price.js";
 import type { CacheSettings } from "./replay.js";
 
 /** The variable a single run uses to choose the subagents' cache lifetime. */
@@ -51,7 +52,24 @@ export function readCacheSettings(settingsPath: string, env: NodeJS.ProcessEnv, 
   else if (settings.subagentPromptCacheTtl === "1h") subagents = "settings.json";
   const applied = obj(readJsonObject(statePath)?.promptCacheTtl);
   const at = applied?.billing === "per-token" && typeof applied.appliedAt === "string" ? Date.parse(applied.appliedAt) : Number.NaN;
-  return { main, subagents, ...(Number.isFinite(at) ? { appliedPerTokenAt: at } : {}) };
+  const provider = settingsProvider(settingsPath, env);
+  return { main, subagents, ...(Number.isFinite(at) ? { appliedPerTokenAt: at } : {}), ...(provider ? { provider } : {}) };
+}
+
+/**
+ * The provider Claude Code is set to use, from this environment over the
+ * settings' `env` block: `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX`.
+ * Undefined for neither (Anthropic's API).
+ */
+export function settingsProvider(settingsPath: string, env: NodeJS.ProcessEnv): Provider | undefined {
+  const settingsEnv = obj(readJsonObject(settingsPath)?.env) ?? {};
+  const on = (name: string) => {
+    const v = env[name] ?? settingsEnv[name];
+    return typeof v === "string" && TRUTHY.test(v.trim());
+  };
+  if (on("CLAUDE_CODE_USE_BEDROCK")) return "bedrock";
+  if (on("CLAUDE_CODE_USE_VERTEX")) return "vertex";
+  return undefined;
 }
 
 /** Record that `promptCacheTtl` was set for a per-token user, so their 1-hour sessions are not taken for a subscription later. */

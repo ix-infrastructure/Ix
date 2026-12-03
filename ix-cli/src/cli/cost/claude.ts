@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { classifyClaudeTool, TOOL_KIND_ORDER, type ToolKind } from "./classify.js";
 import { num, obj, readLines, type Json } from "./json.js";
-import { addInto, claudeDollars, claudeRates, emptyClaudeTokens, type ClaudeTokens, type Rates } from "./price.js";
+import { addInto, claudeDollars, claudeRates, emptyClaudeTokens, normalizeModel, providerOf, type ClaudeTokens, type Provider, type Rates } from "./price.js";
 
 /**
  * Claude Code transcripts, read for `ix cost`.
@@ -167,6 +167,8 @@ export interface ClaudeSession {
   version?: string;
   /** The working directory it ran in, as the transcript records it. */
   cwd?: string;
+  /** Where it ran, when its model or message ids say (see `providerOf`). */
+  provider?: Provider;
   /** Every request in the file, in the order it was written, copies included. */
   readonly requests: ClaudeRequest[];
 }
@@ -347,6 +349,7 @@ async function parseTranscript(file: TranscriptFile, sinceMs: number, scan: Clau
         const fresh = !seen.messages.has(m.id);
         seen.messages.add(m.id);
         const billed = usageOf(usage, model);
+        if (!th.session.provider) th.session.provider = providerOf(model, m.id);
         const req: ClaudeRequest = {
           id: m.id,
           model,
@@ -514,6 +517,8 @@ function writeUsd(r: ClaudeRequest, rates: Rates | undefined): number {
 
 export interface ModelTotals {
   readonly scope: Scope;
+  readonly provider: Provider;
+  /** The model's id as its price is listed (see `normalizeModel`), whatever the provider called it. */
   readonly model: string;
   /** Transcripts (a main conversation, or one subagent) with a counted request of this model. */
   sessions: number;
@@ -606,7 +611,8 @@ function attributeGrowth(growth: Growth, r: ClaudeRequest, prev: ClaudeRequest, 
   for (const [kind, chars] of tool) growth.toolTokens[kind] += (chars / 4) * scale;
 }
 
-export function analyzeClaude(scan: ClaudeScan): ClaudeAnalysis {
+/** `provider`: where a session ran when its own ids do not say (the settings' choice), Anthropic by default. */
+export function analyzeClaude(scan: ClaudeScan, provider: Provider = "anthropic"): ClaudeAnalysis {
   const rows = new Map<string, ModelTotals & { transcripts: Set<ClaudeSession> }>();
   const expiry = { total: zero(), "5m": zero(), "1h": zero() };
   const growth: Growth = {
@@ -629,10 +635,12 @@ export function analyzeClaude(scan: ClaudeScan): ClaudeAnalysis {
         let unpricedOutput = 0;
         const rowsCounted = new Set<string>();
         for (const part of cost.parts) {
-          const key = `${s.scope}\0${part.model}`;
+          const where = s.provider ?? provider;
+          const model = normalizeModel(part.model);
+          const key = `${s.scope}\0${where}\0${model}`;
           let row = rows.get(key);
           if (!row) {
-            row = { scope: s.scope, model: part.model, sessions: 0, requests: 0, tokens: emptyClaudeTokens(), usd: emptyClaudeTokens(), priced: part.rates !== undefined, transcripts: new Set() };
+            row = { scope: s.scope, provider: where, model, sessions: 0, requests: 0, tokens: emptyClaudeTokens(), usd: emptyClaudeTokens(), priced: part.rates !== undefined, transcripts: new Set() };
             rows.set(key, row);
           }
           row.transcripts.add(s);

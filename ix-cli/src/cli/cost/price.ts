@@ -63,18 +63,40 @@ const CLAUDE_PRICES: Readonly<Record<string, ModelPrice>> = {
 
 /**
  * The model id a price is listed under: lower case, without a date snapshot
- * (`-20251001`), a context suffix (`[1m]`), or a cloud provider's wrapping
- * (`us.anthropic.…-v1:0`, `…@20251101`).
+ * (`-20251001`), a context suffix (`[1m]`), or a cloud provider's wrapping:
+ * Amazon Bedrock's `us.`/`eu.`/`apac.`/`global.anthropic.…-v1:0` and the ARN
+ * of a foundation model or inference profile around it, Vertex AI's
+ * `…@20251101` and `publishers/anthropic/models/…`.
  */
 export function normalizeModel(model: string): string {
   return model
     .trim()
     .toLowerCase()
+    .replace(/^.*\//, "") // an ARN or a resource path: the id is its last part
     .replace(/\[[^\]]*\]$/, "")
     .replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "")
     .replace(/@.*$/, "")
     .replace(/-v\d+(?::\d+)?$/, "")
     .replace(/-\d{8}$/, "");
+}
+
+/** Where Claude ran: Anthropic's own API, Amazon Bedrock or Google's Vertex AI. */
+export type Provider = "anthropic" | "bedrock" | "vertex";
+
+export const PROVIDER_NAMES: Readonly<Record<Provider, string>> = { anthropic: "Anthropic", bedrock: "Bedrock", vertex: "Vertex AI" };
+
+/**
+ * The provider a request's model id or message id gives away, if any:
+ * Bedrock's ids (`anthropic.` with a region prefix, a `-v1:0` version, a
+ * `bedrock` ARN) and message ids (`msg_bdrk_`), Vertex's `@` dates,
+ * `publishers/anthropic/` paths and message ids (`msg_vrtx_`). Current
+ * models on Vertex use the bare id, so a plain id says nothing.
+ */
+export function providerOf(model: string, messageId = ""): Provider | undefined {
+  const m = model.trim().toLowerCase();
+  if (/^arn:aws[\w-]*:bedrock:|^(?:[a-z]{2,6}\.)?anthropic\.|-v\d+:\d+$/.test(m) || messageId.startsWith("msg_bdrk_")) return "bedrock";
+  if (m.includes("@") || m.startsWith("publishers/") || m.includes("/publishers/anthropic/") || messageId.startsWith("msg_vrtx_")) return "vertex";
+  return undefined;
 }
 
 /** Each model string a transcript names, looked up once: a scan asks for the same few thousands of times. */

@@ -25,8 +25,8 @@ import {
 } from "../cost/claude.js";
 import { auditClaude, auditCodex, type AuditItem, type ClaudeAudit, type CodexAudit } from "../cost/audit.js";
 import { analyzeCodex, codexHome, findCodexRollouts, scanCodex, type CodexAnalysis } from "../cost/codex.js";
-import { costPolicyStatePath, readCacheSettings, recordPerTokenApply, SUBAGENT_ENV } from "../cost/settings.js";
-import { parseCodexPrices, RELATIVE_CODEX_PRICES, type CodexPrices } from "../cost/price.js";
+import { costPolicyStatePath, readCacheSettings, recordPerTokenApply, settingsProvider, SUBAGENT_ENV } from "../cost/settings.js";
+import { parseCodexPrices, PROVIDER_NAMES, RELATIVE_CODEX_PRICES, type CodexPrices } from "../cost/price.js";
 import { policyReport, supportsPromptCacheTtl, type CacheSettings, type PolicyGroup, type PolicyReport, type Recommendation } from "../cost/replay.js";
 
 /**
@@ -66,7 +66,8 @@ export async function buildCostReport(opts: CostOptions, env: NodeJS.ProcessEnv 
   const readClaude = async (): Promise<CostReport["claude"]> => {
     const files = findClaudeTranscripts(join(claudeConfigDir(env), "projects"), { sinceMs, project: opts.project, session: opts.session });
     const scan = await scanClaude(files, sinceMs);
-    return { transcripts: scan.files, ...analyzeClaude(scan) };
+    const provider = settingsProvider(join(claudeConfigDir(env), "settings.json"), env) ?? "anthropic";
+    return { transcripts: scan.files, ...analyzeClaude(scan, provider) };
   };
   const readCodex = async (): Promise<CostReport["codex"]> => {
     const files = findCodexRollouts(join(codexHome(env), "sessions"), sinceMs);
@@ -155,7 +156,8 @@ function renderClaude(c: NonNullable<CostReport["claude"]>, out: string[]): void
   }
 
   out.push(chalk.bold("Claude Code spend by model"));
-  const label = (t: (typeof c.totals)[number]) => (t.scope === "subagent" ? `${t.model} (subagents)` : t.model);
+  const label = (t: (typeof c.totals)[number]) =>
+    `${t.model}${t.provider === "anthropic" ? "" : ` on ${PROVIDER_NAMES[t.provider]}`}${t.scope === "subagent" ? " (subagents)" : ""}`;
   out.push(...table(
     ["model", "sessions", "requests", "input", "cache read", "write 5m", "write 1h", "output", "total"],
     priced.map((t) => [
@@ -170,6 +172,10 @@ function renderClaude(c: NonNullable<CostReport["claude"]>, out: string[]): void
   for (const t of unpriced) {
     out.push(chalk.dim(`  ${label(t)} (unknown model: tokens only): ${grouped(t.requests)} requests, input ${tokens(t.tokens.input)}, ` +
       `cache read ${tokens(t.tokens.cacheRead)}, cache write ${tokens(t.tokens.write5m + t.tokens.write1h)}, output ${tokens(t.tokens.output)}`));
+  }
+  const clouds = [...new Set(c.totals.map((t) => t.provider).filter((p) => p !== "anthropic"))].map((p) => PROVIDER_NAMES[p]);
+  if (clouds.length > 0) {
+    out.push(chalk.dim(`  ${clouds.join(" and ")} rows are at Anthropic's list prices: the provider bills its own, which can differ (a regional endpoint can cost more).`));
   }
 
   out.push("", chalk.bold("Cache-expiry tax") + chalk.dim("  main conversations: a 50k+ token rewrite after a gap longer than the cache lifetime"));
@@ -281,6 +287,7 @@ export function costJson(report: CostReport): unknown {
       usd: round(c.usd),
       models: c.totals.map((t) => ({
         model: t.model,
+        provider: t.provider,
         scope: t.scope,
         priced: t.priced,
         sessions: t.sessions,
@@ -364,6 +371,15 @@ function subscriptionTotals(report: PolicyReport): { sessions: number; replay5mU
     replay5mUsd: subs.reduce((n, g) => n + g.replay5mUsd, 0),
     replay1hUsd: subs.reduce((n, g) => n + g.replay1hUsd, 0),
   };
+}
+
+/** Claude Code's own check that a run writes to the 1-hour cache. */
+const VERIFY_1H = 'claude -p "hello" --output-format json';
+
+/** "Bedrock sessions" / "Bedrock and Vertex AI sessions" when any were replayed, else undefined. */
+function cloudSessions(report: PolicyReport): string | undefined {
+  const names = (["bedrock", "vertex"] as const).filter((p) => report.providers[p] > 0).map((p) => PROVIDER_NAMES[p]);
+  return names.length > 0 ? `${names.join(" and ")} sessions` : undefined;
 }
 
 const PER_TOKEN_NOTE =
@@ -462,6 +478,11 @@ export function renderPolicyText(p: PolicyResult, settingsPath: string): string[
   }
   if (report.latestVersion && !supportsPromptCacheTtl(report.latestVersion)) {
     out.push(chalk.yellow(`promptCacheTtl and subagentPromptCacheTtl need Claude Code 2.1.242 or later; the newest session here was written by ${report.latestVersion}.`));
+  }
+  const partner = cloudSessions(report);
+  if (partner) {
+    out.push(chalk.yellow(`${partner}: whether the 1-hour cache is offered depends on the model and the region. ` +
+      `After setting it, check that a new run writes to it: \`${VERIFY_1H}\` should show usage.cache_creation.ephemeral_1h_input_tokens above 0.`));
   }
   if (report.groups.some((g) => g.scope === "main" && g.billing === "5m")) out.push("", chalk.dim(PER_TOKEN_NOTE));
   return out;
@@ -709,6 +730,8 @@ export async function runPolicy(opts: PolicyCommandOptions, deps: PolicyDeps = D
     say(chalk.green(`Set ${changed.map((key) => `"${key}": "1h"`).join(" and ")} in ${settingsPath}`) +
       (applied.backup ? chalk.dim(` (previous file: ${applied.backup})`) : "") + ".");
     say("New Claude Code sessions pick it up." + (changed.includes("promptCacheTtl") ? ` For headless and CI runs, set ${HEADLESS_ENV}.` : ""));
+    const partner = cloudSessions(result.report);
+    if (partner) say(`${partner}: check that the 1-hour cache is offered for your model and region: \`${VERIFY_1H}\` should show ephemeral_1h_input_tokens above 0.`);
   }
   if (changed.includes("promptCacheTtl")) {
     // The sessions that follow write to the 1-hour cache because of this, not a subscription.
