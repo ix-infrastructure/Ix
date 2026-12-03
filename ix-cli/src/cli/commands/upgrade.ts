@@ -2,7 +2,8 @@
 
 import { Command } from "commander";
 import { execFileSync } from "child_process";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, lstatSync, realpathSync, renameSync, readdirSync } from "fs";
+import { randomUUID } from "crypto";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, lstatSync, realpathSync, renameSync, readdirSync, rmdirSync, openSync, fstatSync, closeSync } from "fs";
 import { basename, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { homedir } from "os";
@@ -19,8 +20,15 @@ import {
   writeVersionStamp,
 } from "../backend-version.js";
 import { backendComposeArgs } from "../backend-compose.js";
-import { ixHome } from "../ix-home.js";
+import { assertNoSymlinkComponents, isPathWithin, ixHome } from "../ix-home.js";
 import { DEFAULT_ENDPOINT } from "../endpoint.js";
+import {
+  extractTarArchive,
+  extractZipArchive,
+  verifyPinnedArchiveSha256,
+  verifyTarArchive,
+  verifyZipArchive,
+} from "../../../runtime/archive-safety.mjs";
 
 // Re-exported for the existing importers of this module (tests and call sites
 // that predate backend-version.ts). recordBackendRelease is deliberately NOT
@@ -55,11 +63,31 @@ const GITHUB_ORG = "ix-infrastructure";
 const GITHUB_REPO = "Ix";
 const COMPASS_DIST_REPO = "ix-compass-dist";
 const MEMORY_LAYER_DIST_REPO = "ix-memory-layer-dist";
+const MAX_PINNED_ARCHIVE_BYTES = 512 * 1024 * 1024;
 // State paths are functions, not consts, so they follow IX_HOME as it is when
 // a command runs rather than when this module was imported -- see `ixHome()`.
 const versionCacheFile = (): string => join(ixHome(), ".version-check.json");
 const compassDir = (): string => join(ixHome(), "cli", "compass");
 const compassVersionFile = (): string => join(compassDir(), ".version");
+
+/** Read an archive through one open file descriptor into an immutable snapshot. */
+function readPinnedArchiveBytes(archivePath: string): Buffer {
+  const fd = openSync(archivePath, "r");
+  try {
+    const initialSize = fstatSync(fd).size;
+    if (!Number.isSafeInteger(initialSize) || initialSize <= 0 || initialSize > MAX_PINNED_ARCHIVE_BYTES) {
+      throw new Error(`archive size is outside the supported pinned-read limit (${MAX_PINNED_ARCHIVE_BYTES} bytes)`);
+    }
+    const bytes = readFileSync(fd);
+    const finalSize = fstatSync(fd).size;
+    if (bytes.length !== initialSize || finalSize !== initialSize) {
+      throw new Error("archive changed size while its verified byte snapshot was being read");
+    }
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 interface VersionCache {
   latest: string;
@@ -600,75 +628,20 @@ export function describeExecFailure(err: unknown): string {
 }
 
 /**
- * Extract a .zip on Windows, trying every extractor a Windows box might have.
- *
- * This used to call `unzip` alone, which is NOT present on stock Windows — it
- * only exists if the user happens to have Git Bash or MSYS. Combined with the
- * install directory being deleted before extraction, a missing `unzip` removed
- * the user's CLI and installed nothing in its place.
- *
- * Order matters: bsdtar ships with Windows 10 1803+ and reads zip archives, so
- * it is both the most likely to exist and the fastest. PowerShell is always
- * present. `unzip` stays last for MSYS shells where it may be the only one.
+ * Extract a Windows release ZIP from one bounded byte snapshot. The shared
+ * parser validates and writes each member from that same snapshot, avoiding
+ * the verifier/extractor pathname reopen and platform-specific parser drift.
  */
-function extractZipOnWindows(zipPath: string, destDir: string): void {
-  const toUnixPath = (p: string): string => {
-    try {
-      return execFileSync("cygpath", ["-u", p], { encoding: "utf-8" }).trim();
-    } catch {
-      return p;
-    }
-  };
-
-  // PowerShell single-quoted strings escape a quote by doubling it.
-  const psQuote = (p: string): string => `'${p.replace(/'/g, "''")}'`;
-
-  const attempts: Array<{ cmd: string; args: string[] }> = [
-    { cmd: "tar", args: ["-xf", zipPath, "-C", destDir] },
-    {
-      cmd: "powershell",
-      args: [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        // $ErrorActionPreference is load-bearing. Expand-Archive reports
-        // unreadable entries and per-file access denials as *non-terminating*
-        // errors, and powershell.exe still exits 0 for those — so without this
-        // a half-extracted tree reads as success and the fallback below is
-        // never tried.
-        `$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath ${psQuote(zipPath)} ` +
-          `-DestinationPath ${psQuote(destDir)} -Force`,
-      ],
-    },
-    { cmd: "unzip", args: ["-q", "-o", toUnixPath(zipPath), "-d", toUnixPath(destDir)] },
-  ];
-
-  const failures: string[] = [];
-  for (const { cmd, args } of attempts) {
-    // Start each attempt from an empty destination. A previous extractor may
-    // have left a partial tree behind, and merging a second attempt into it
-    // would produce a directory that looks complete and is not.
-    rmSync(destDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    mkdirSync(destDir, { recursive: true });
-    try {
-      // Capture stderr rather than discarding it: the aggregated message below
-      // is the only diagnostic the user ever sees, and "Command failed:
-      // powershell ..." on its own is unactionable.
-      execFileSync(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
-    } catch (err) {
-      const e = err as Error & { stderr?: Buffer | string };
-      const detail = e.stderr ? String(e.stderr).trim() : "";
-      failures.push(`${cmd}: ${detail || e.message}`);
-      continue;
-    }
-    // An extractor that exits 0 without producing anything has not succeeded.
-    if (readdirSync(destDir).length === 0) {
-      failures.push(`${cmd}: exited 0 but extracted nothing`);
-      continue;
-    }
-    return;
-  }
-  throw new Error(`no usable zip extractor found (${failures.join("; ")})`);
+function extractZipOnWindows(zipPath: string, destDir: string, expectedRoot: string, expectedSha256: string): void {
+  const archiveBytes = readPinnedArchiveBytes(zipPath);
+  verifyPinnedArchiveSha256(archiveBytes, expectedSha256);
+  verifyZipArchive(archiveBytes, expectedRoot);
+  assertNoSymlinkComponents(dirname(destDir));
+  rmSync(destDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  assertNoSymlinkComponents(destDir);
+  mkdirSync(destDir);
+  assertNoSymlinkComponents(destDir);
+  extractZipArchive(archiveBytes, destDir, expectedRoot, expectedSha256);
 }
 
 /**
@@ -681,6 +654,7 @@ function extractZipOnWindows(zipPath: string, destDir: string): void {
  */
 function rmQuiet(target: string): void {
   try {
+    assertNoSymlinkComponents(dirname(target));
     rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch {
     /* a leftover directory is reclaimed by sweepUpgradeOrphans on the next run */
@@ -775,9 +749,31 @@ const SAFE_DIR_NAME = /^[A-Za-z0-9._-]+$/;
  * Throws only when the install is still intact (or has been put back).
  */
 export function swapInStagedTree(installDir: string, stagingDir: string, backupDir: string): void {
-  rmQuiet(backupDir);
-  if (existsSync(installDir)) renameSync(installDir, backupDir);
+  assertNoSymlinkComponents(installDir);
+  assertNoSymlinkComponents(stagingDir);
+  assertNoSymlinkComponents(backupDir);
+  // A PID-derived backup path can survive a crash and collide after PID reuse.
+  // Never recursively reclaim an existing path here: it may be the only copy
+  // of a prior install or contain operator data. Callers use unique names; an
+  // unexpected collision fails closed before moving the active installation.
+  if (existsSync(backupDir)) {
+    const backupStat = lstatSync(backupDir);
+    if (backupStat.isSymbolicLink() || !backupStat.isDirectory()) {
+      throw new Error(`backup path already exists and is not a directory: ${backupDir}`);
+    }
+    if (readdirSync(backupDir).length > 0) {
+      throw new Error(`backup path already exists and is not empty: ${backupDir}`);
+    }
+    rmdirSync(backupDir);
+  }
+  if (existsSync(installDir)) {
+    assertNoSymlinkComponents(installDir);
+    assertNoSymlinkComponents(backupDir);
+    renameSync(installDir, backupDir);
+  }
   try {
+    assertNoSymlinkComponents(stagingDir);
+    assertNoSymlinkComponents(installDir);
     renameSync(stagingDir, installDir);
   } catch (err) {
     try {
@@ -825,7 +821,7 @@ export function installStagedTree(
   // The staged root moved out from under stagingDir, so on Windows the outer
   // directory survives the swap as an empty husk. Before the fix the swap
   // consumed it whole and there was nothing left to clear.
-  rmQuiet(stagingDir);
+  if (isWindows) rmQuiet(stagingDir);
 }
 
 /**
@@ -896,6 +892,34 @@ export function cygpathToUnix(windowsPath: string): string | null {
   }
 }
 
+/**
+ * Preflight the exact release archive before clearing or creating its staging
+ * destination, then invoke the platform extractor. The installer scripts and
+ * Compass repair already use the same verifier; this keeps the POSIX `ix
+ * upgrade` tar path from bypassing it.
+ */
+export async function extractReleaseArchive(
+  archivePath: string,
+  stagingDir: string,
+  isWindows: boolean,
+  expectedRoot: string,
+  expectedSha256: string,
+): Promise<void> {
+  if (isWindows) {
+    extractZipOnWindows(archivePath, stagingDir, expectedRoot, expectedSha256);
+    return;
+  }
+
+  const archiveBytes = readPinnedArchiveBytes(archivePath);
+  verifyPinnedArchiveSha256(archiveBytes, expectedSha256);
+  await verifyTarArchive(archiveBytes, expectedRoot);
+  rmQuiet(stagingDir);
+  assertNoSymlinkComponents(stagingDir);
+  mkdirSync(stagingDir);
+  assertNoSymlinkComponents(stagingDir);
+  await extractTarArchive(archiveBytes, stagingDir, expectedRoot, expectedSha256);
+}
+
 export function tarAttempts(
   tarPath: string,
   destDir: string,
@@ -920,31 +944,43 @@ export function tarAttempts(
   return attempts;
 }
 
-export function installCompassBundle(
+export async function installCompassBundle(
   tarPath: string,
   compassDir: string,
   stagingDir: string,
-  backupDir: string
-): void {
+  backupDir: string,
+  expectedSha256: string,
+): Promise<void> {
+  // Compass uses a separate tarball and extractor path from the CLI ZIP. Reject
+  // traversal, links and special filesystem objects before creating staging or
+  // invoking tar, preserving the currently installed bundle on failure.
+  const archiveBytes = readPinnedArchiveBytes(tarPath);
+  verifyPinnedArchiveSha256(archiveBytes, expectedSha256);
+  await verifyTarArchive(archiveBytes);
   let lastError: unknown = null;
   for (const attempt of tarAttempts(tarPath, stagingDir)) {
     // Each attempt gets a clean directory: a tar that fails partway still
     // leaves files behind, and the index.html check below would then be
     // answering about the wreckage of an earlier try.
     rmQuiet(stagingDir);
-    mkdirSync(stagingDir, { recursive: true });
+    assertNoSymlinkComponents(stagingDir);
+    mkdirSync(stagingDir);
+    assertNoSymlinkComponents(stagingDir);
+    const previousUmask = process.umask(0o077);
     try {
       execFileSync(
         attempt.bin,
-        ["-xzf", attempt.file, "-C", attempt.dest, "--strip-components=1"],
+        ["-xzf", "-", "-C", attempt.dest, "--strip-components=1", "-o"],
         // Capture stderr rather than discarding it: this is the step that failed
         // on Windows and it left nothing behind to diagnose.
-        { stdio: ["ignore", "ignore", "pipe"] }
+        { input: archiveBytes, stdio: ["pipe", "ignore", "pipe"] }
       );
       lastError = null;
       break;
     } catch (err) {
       lastError = err;
+    } finally {
+      process.umask(previousUmask);
     }
   }
   if (lastError) throw lastError;
@@ -959,7 +995,9 @@ export function installCompassBundle(
 
   // compassDir's parent is the install dir. It exists in every real install,
   // but not necessarily in a dev tree that only sets IX_HOME.
+  assertNoSymlinkComponents(dirname(compassDir));
   mkdirSync(dirname(compassDir), { recursive: true });
+  assertNoSymlinkComponents(dirname(compassDir));
   swapInStagedTree(compassDir, stagingDir, backupDir);
 }
 
@@ -982,7 +1020,14 @@ export function cleanupCompassSwap(compassDir: string, stagingDir: string, backu
   // backup the caller had just told the user to go and rescue. Safe on the
   // success path: installCompassBundle proves index.html is there before it
   // swaps, so this is the same test findCompassDist applies.
-  if (existsSync(join(compassDir, "index.html"))) rmQuiet(backupDir);
+  const entryPath = join(compassDir, "index.html");
+  try {
+    assertNoSymlinkComponents(entryPath);
+    if (lstatSync(entryPath).isFile()) rmQuiet(backupDir);
+  } catch {
+    // Unknown, missing or linked entry points do not prove that the new bundle
+    // is healthy. Preserve the backup for the next recovery attempt.
+  }
 }
 
 /**
@@ -1001,9 +1046,14 @@ export function cleanupCompassSwap(compassDir: string, stagingDir: string, backu
  * permanently broken `ix view`.
  */
 export function sweepUpgradeOrphans(ixHome: string, installDir: string): void {
+  const safeHome = assertNoSymlinkComponents(ixHome);
+  const safeInstallDir = assertNoSymlinkComponents(installDir);
+  if (!isPathWithin(safeHome, safeInstallDir)) {
+    throw new Error(`refusing to sweep outside IX_HOME: ${safeInstallDir}`);
+  }
   let entries: string[];
   try {
-    entries = readdirSync(ixHome);
+    entries = readdirSync(safeHome);
   } catch {
     return;
   }
@@ -1020,29 +1070,123 @@ export function sweepUpgradeOrphans(ixHome: string, installDir: string): void {
   // below then deleted the only working bundle. Preserved by cleanup, destroyed
   // by the sweep. The same reasoning applies to the CLI — a `cli/` with no entry
   // point cannot start and is not an install worth keeping a backup from.
-  const recover = (prefix: string, dest: string, intact: string, label: string) => {
-    const backups = entries.filter((e) => e.startsWith(prefix)).sort();
-    const last = backups[backups.length - 1];
-    if (!existsSync(join(dest, intact)) && last) {
-      try {
-        rmQuiet(dest);
-        mkdirSync(dirname(dest), { recursive: true });
-        renameSync(join(ixHome, last), dest);
-        console.log(`  Recovered the previous ${label} from ${last} (an earlier upgrade was interrupted).`);
-      } catch {
-        /* fall through to the sweep; nothing is made worse by leaving it */
-      }
+  const preservedBackups = new Set<string>();
+  const hasIntactEntry = (directory: string, entry: string): boolean => {
+    const entryPath = join(directory, entry);
+    try {
+      assertNoSymlinkComponents(entryPath);
+      return lstatSync(entryPath).isFile();
+    } catch {
+      return false;
     }
   };
+  const recover = (prefixes: string[], dest: string, intact: string, label: string) => {
+    const backups = entries.filter((e) => prefixes.some((prefix) => e.startsWith(prefix))).sort().reverse();
+    if (hasIntactEntry(dest, intact)) {
+      // A healthy destination means these backups are not needed for immediate
+      // recovery, but that is not proof that every byte in them is disposable.
+      // Preserve every non-empty candidate: a valid entry point does not prove
+      // that the backup contains only managed release files. Empty leftovers
+      // are still reclaimed by the final sweep.
+      for (const candidate of backups) {
+        try {
+          if (readdirSync(join(safeHome, candidate)).length > 0) preservedBackups.add(candidate);
+        } catch {
+          preservedBackups.add(candidate);
+        }
+      }
+      return;
+    }
 
-  recover(".cli-backup-", installDir, join("cli", "dist", "cli", "main.js"), "install");
+    // Backup names are not chronological: POSIX mktemp suffixes are random and
+    // the in-CLI updater's PID suffix can be reused. Filesystem timestamps are
+    // not a portable ordering contract either (notably across Windows rename
+    // semantics). If more than one candidate contains a valid entry point, do
+    // not guess which version is newest; preserve every candidate for operator
+    // recovery rather than silently restoring a potentially older install.
+    const recoverable = backups.filter((candidate) => {
+      const backupPath = join(safeHome, candidate);
+      try {
+        const backupStat = lstatSync(backupPath);
+        if (backupStat.isSymbolicLink() || !backupStat.isDirectory()) return false;
+        assertNoSymlinkComponents(backupPath);
+        return hasIntactEntry(backupPath, intact) || hasIntactEntry(join(backupPath, "payload"), intact);
+      } catch {
+        return false;
+      }
+    });
+    if (recoverable.length > 1) {
+      for (const candidate of backups) preservedBackups.add(candidate);
+      console.warn(`  Found multiple intact ${label} backups; preserved them all instead of guessing which version is newest.`);
+      return;
+    }
+
+    for (const candidate of backups) {
+      const backupPath = join(safeHome, candidate);
+      try {
+        const backupStat = lstatSync(backupPath);
+        if (backupStat.isSymbolicLink() || !backupStat.isDirectory()) {
+          preservedBackups.add(candidate);
+          continue;
+        }
+        assertNoSymlinkComponents(backupPath);
+        // The POSIX installer uses mktemp names (`.cli-backup.<random>`) and
+        // stores the previous release root in `payload/`. The in-CLI updater
+        // uses `.cli-backup-<pid>` and moves the release root directly. Accept
+        // both layouts, but validate the actual entry point (including its final
+        // component) before treating either tree as a recoverable installation.
+        const nestedPayload = join(backupPath, "payload");
+        const restorePath = hasIntactEntry(backupPath, intact)
+          ? backupPath
+          : hasIntactEntry(nestedPayload, intact)
+            ? nestedPayload
+            : null;
+        if (!restorePath) {
+          preservedBackups.add(candidate);
+          continue;
+        }
+        const restoreStat = lstatSync(restorePath);
+        if (restoreStat.isSymbolicLink() || !restoreStat.isDirectory()) {
+          preservedBackups.add(candidate);
+          continue;
+        }
+        assertNoSymlinkComponents(join(restorePath, intact));
+        assertNoSymlinkComponents(dest);
+        rmQuiet(dest);
+        mkdirSync(dirname(dest), { recursive: true });
+        assertNoSymlinkComponents(restorePath);
+        assertNoSymlinkComponents(join(restorePath, intact));
+        assertNoSymlinkComponents(dest);
+        renameSync(restorePath, dest);
+
+        // A POSIX backup is a wrapper around payload/. Remove only the now-empty
+        // wrapper; recursive deletion could erase unexpected sibling files that
+        // are not part of the managed install. Keep any unselected candidates
+        // for a later sweep rather than deleting another possible recovery copy.
+        if (restorePath !== backupPath) {
+          try { rmdirSync(backupPath); } catch { preservedBackups.add(candidate); }
+        }
+        for (const other of backups) {
+          if (other !== candidate) preservedBackups.add(other);
+        }
+        console.log(`  Recovered the previous ${label} from ${candidate} (an earlier upgrade was interrupted).`);
+        return;
+      } catch {
+        preservedBackups.add(candidate);
+      }
+    }
+
+    for (const candidate of backups) preservedBackups.add(candidate);
+  };
+
+  recover([".cli-backup-", ".cli-backup."], safeInstallDir, join("cli", "dist", "cli", "main.js"), "install");
   // join(installDir, "compass"), not compassDir(): that follows the process's
   // IX_HOME, and this function takes ixHome as an argument precisely so it can
   // be pointed elsewhere. Using compassDir() would make a test sweeping a temp
   // directory rename its fixture into whatever IX_HOME is current -- the
   // developer's own ~/.ix/cli/compass, outside the test setup. Recovered second because the restore above may be what
   // creates the parent directory it needs.
-  recover(".compass-backup-", join(installDir, "compass"), "index.html", "compass");
+  recover([".compass-backup-"], join(safeInstallDir, "compass"), "index.html", "compass");
 
   for (const name of entries) {
     // The download scratch, moved here from os.tmpdir() with #349. It holds a
@@ -1056,7 +1200,9 @@ export function sweepUpgradeOrphans(ixHome: string, installDir: string): void {
 
     if (
       name.startsWith(".cli-staging-") ||
+      name.startsWith(".cli-staging.") ||
       name.startsWith(".cli-backup-") ||
+      name.startsWith(".cli-backup.") ||
       name.startsWith(".compass-staging-") ||
       name.startsWith(".compass-backup-") ||
       isDownload
@@ -1075,8 +1221,27 @@ export function sweepUpgradeOrphans(ixHome: string, installDir: string): void {
       // widening the guard to them would change reclaim behaviour that is not
       // what this PR is about.
       if (isDownload && isLiveScratch(name)) continue;
-      const target = join(ixHome, name);
-      if (target !== installDir && existsSync(target)) rmQuiet(target);
+      const isBackup =
+        name.startsWith(".cli-backup-") ||
+        name.startsWith(".cli-backup.") ||
+        name.startsWith(".compass-backup-");
+      if (isBackup && preservedBackups.has(name)) continue;
+      const target = join(safeHome, name);
+      if (target === safeInstallDir || !existsSync(target)) continue;
+      if (isBackup) {
+        const intact = name.startsWith(".compass-backup-") ? "index.html" : join("cli", "dist", "cli", "main.js");
+        try {
+          const stat = lstatSync(target);
+          if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+          const children = readdirSync(target);
+          const empty = children.length === 0;
+          const nestedOnly = children.length === 1 && children[0] === "payload" && hasIntactEntry(join(target, "payload"), intact);
+          if (!empty && !nestedOnly && !hasIntactEntry(target, intact)) continue;
+        } catch {
+          continue;
+        }
+      }
+      rmQuiet(target);
     }
   }
 }
@@ -1128,11 +1293,14 @@ export function isLiveScratch(name: string): boolean {
  * run from itself; the pid protects it from the other one.
  */
 export function prepareDownloadDir(ixHome: string, installDir: string, prefix: string): string {
-  mkdirSync(ixHome, { recursive: true });
-  sweepUpgradeOrphans(ixHome, installDir);
+  if (!/^\.[A-Za-z0-9._-]+-$/.test(prefix)) throw new Error(`invalid upgrade scratch prefix: ${prefix}`);
+  const safeHome = assertNoSymlinkComponents(ixHome);
+  mkdirSync(safeHome, { recursive: true });
+  assertNoSymlinkComponents(safeHome);
+  sweepUpgradeOrphans(safeHome, installDir);
   // mkdtemp appends its own randomness, so the shape is `<prefix><pid>-<rand>`
   // and isLiveScratch's `-<digits>-<rand>` match finds the pid.
-  return mkdtempSync(join(ixHome, `${prefix}${process.pid}-`));
+  return mkdtempSync(join(safeHome, `${prefix}${process.pid}-`));
 }
 
 /**
@@ -1502,10 +1670,11 @@ export function registerUpgradeCommand(program: Command): void {
 
           console.log(`Downloading ix ${latest} for ${platform}...`);
 
+          let archiveSha256: string;
           try {
             // Checked against the release's published .sha256 before anything
             // extracts or runs it; a missing checksum fails closed.
-            downloadVerified(url, tmpFile, { timeoutMs: 300000, progress: true });
+            archiveSha256 = downloadVerified(url, tmpFile, { timeoutMs: 300000, progress: true });
           } catch (err) {
             if (err instanceof ChecksumError) {
               console.error(`[error] ${err.message}`);
@@ -1545,9 +1714,9 @@ export function registerUpgradeCommand(program: Command): void {
           // Extract into a staging directory beside the install, verify the
           // result actually runs, and only then swap it in. The previous order
           // was rmSync(installDir) *first*, so any extraction failure left the
-          // user with no CLI at all — and on Windows that failure was the
-          // default case, because the extractor it called (`unzip`) is not
-          // present on a stock Windows box. Staging lives under IX_HOME rather
+          // user with no CLI at all. The shared ZIP/TAR extractors now avoid
+          // platform-specific external ZIP tools and bind extraction to the
+          // checksum-authenticated snapshot. Staging lives under IX_HOME rather
           // than the temp dir so the swap is a same-filesystem rename.
           const stagingDir = join(ixHome(), `.cli-staging-${process.pid}`);
           const cleanupStaging = () => {
@@ -1556,17 +1725,7 @@ export function registerUpgradeCommand(program: Command): void {
           };
 
           try {
-            rmQuiet(stagingDir);
-            mkdirSync(stagingDir, { recursive: true });
-            if (isWindows) {
-              extractZipOnWindows(tmpFile, stagingDir);
-            } else {
-              execFileSync(
-                "tar",
-                ["-xzf", tmpFile, "-C", stagingDir, "--strip-components=1"],
-                { stdio: "ignore" }
-              );
-            }
+            await extractReleaseArchive(tmpFile, stagingDir, isWindows, `ix-${latest}-${platform}`, archiveSha256);
           } catch (err) {
             console.error("[error] Failed to extract CLI update.");
             console.error(`  ${(err as Error).message}`);
@@ -1609,7 +1768,7 @@ export function registerUpgradeCommand(program: Command): void {
           // Move the old install aside rather than deleting it outright, so a
           // failure part-way through the swap can put it back instead of
           // leaving the user with nothing.
-          const backupDir = join(ixHome(), `.cli-backup-${process.pid}`);
+          const backupDir = join(ixHome(), `.cli-backup-${process.pid}-${randomUUID()}`);
           try {
             // installStagedTree owns the staged-root resolution. It swaps in the
             // *inner* directory on Windows, so the zip's ix-<version>-<platform>/
@@ -1849,18 +2008,18 @@ export function registerUpgradeCommand(program: Command): void {
           // Windows investigation at the wrong half — and `tar` ran with stdio
           // "ignore", so the only step that had actually failed was also the
           // one that printed nothing at all.
-          const compassStaging = join(ixHome(), `.compass-staging-${process.pid}`);
-          const compassBackup = join(ixHome(), `.compass-backup-${process.pid}`);
+          const compassStaging = join(ixHome(), `.compass-staging-${process.pid}-${randomUUID()}`);
+          const compassBackup = join(ixHome(), `.compass-backup-${process.pid}-${randomUUID()}`);
           let stage = "download";
           try {
             try {
-              downloadVerified(compassUrl, compassTar, { timeoutMs: 60000 });
+              const compassSha256 = downloadVerified(compassUrl, compassTar, { timeoutMs: 60000 });
+              stage = "extract";
+              await installCompassBundle(compassTar, compassDir(), compassStaging, compassBackup, compassSha256);
             } catch (err) {
               if (err instanceof ChecksumError) stage = "checksum";
               throw err;
             }
-            stage = "extract";
-            installCompassBundle(compassTar, compassDir(), compassStaging, compassBackup);
             // Its own stage: a failure here is a bundle that installed fine and
             // did not get stamped, which is not an extract problem and should
             // not be reported as one.

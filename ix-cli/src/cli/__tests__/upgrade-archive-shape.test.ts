@@ -1,7 +1,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -208,22 +208,19 @@ describe("swapInStagedTree", () => {
     expect(existsSync(backup)).toBe(false);
   });
 
-  it("completes even when a previous run left a backup directory behind", () => {
-    // The swap is complete once the rename lands; clearing the previous tree is
-    // housekeeping and must never fail the upgrade. Aborting there would skip
-    // the launcher refresh and leave the shim aimed at a directory that no
-    // longer exists — the brick this whole path exists to prevent.
+  it("preserves a non-empty backup when a backup path collides", () => {
     seedInstall(root, "0.8.1");
     const staging = seedStaging(root, ".cli-staging-4", "0.9.0");
     const backup = join(root, ".cli-backup-4");
     mkdirSync(join(backup, "stale", "junk"), { recursive: true });
     writeFileSync(join(backup, "stale", "junk", "leftover.js"), "// from an earlier failed run\n");
 
-    expect(() => swapInStagedTree(join(root, "cli"), staging, backup)).not.toThrow();
+    expect(() => swapInStagedTree(join(root, "cli"), staging, backup)).toThrow(/backup.*already exists/i);
 
-    expect(existsSync(entry(root, "0.9.0"))).toBe(true);
-    expect(existsSync(entry(root, "0.8.1"))).toBe(false);
-    expect(existsSync(backup)).toBe(false);
+    expect(existsSync(entry(root, "0.8.1"))).toBe(true);
+    expect(existsSync(entry(root, "0.9.0"))).toBe(false);
+    expect(readFileSync(join(backup, "stale", "junk", "leftover.js"), "utf-8")).toBe("// from an earlier failed run\n");
+    expect(existsSync(staging)).toBe(true);
   });
 });
 
@@ -240,6 +237,114 @@ describe("sweepUpgradeOrphans", () => {
 
     expect(existsSync(join(installDir, "cli", "dist", "cli", "main.js"))).toBe(true);
     expect(existsSync(backup)).toBe(false);
+  });
+
+  it("restores the POSIX install.sh nested backup from its dot-suffixed name", () => {
+    const installDir = join(root, "cli");
+    const backup = join(root, ".cli-backup.ABC123");
+    mkdirSync(join(backup, "payload", "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(join(backup, "payload", "cli", "dist", "cli", "main.js"), "// prior POSIX install\n");
+
+    sweepUpgradeOrphans(root, installDir);
+
+    expect(readFileSync(join(installDir, "cli", "dist", "cli", "main.js"), "utf-8")).toBe("// prior POSIX install\n");
+    expect(existsSync(backup)).toBe(false);
+  });
+
+  it("skips an incomplete newer backup and restores an older intact backup", () => {
+    const installDir = join(root, "cli");
+    const intactBackup = join(root, ".cli-backup.AAA111");
+    mkdirSync(join(intactBackup, "payload", "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(join(intactBackup, "payload", "cli", "dist", "cli", "main.js"), "// intact backup\n");
+    const incompleteBackup = join(root, ".cli-backup.ZZZ999");
+    mkdirSync(incompleteBackup, { recursive: true });
+    writeFileSync(join(incompleteBackup, "recovery-note.txt"), "preserve this unknown content\n");
+
+    sweepUpgradeOrphans(root, installDir);
+
+    expect(readFileSync(join(installDir, "cli", "dist", "cli", "main.js"), "utf-8")).toBe("// intact backup\n");
+    expect(readFileSync(join(incompleteBackup, "recovery-note.txt"), "utf-8")).toBe("preserve this unknown content\n");
+
+    sweepUpgradeOrphans(root, installDir);
+    expect(readFileSync(join(incompleteBackup, "recovery-note.txt"), "utf-8")).toBe("preserve this unknown content\n");
+  });
+
+  it("preserves multiple intact backups rather than guessing which is newest", () => {
+    const installDir = join(root, "cli");
+    const lexicallyLast = join(root, ".cli-backup.ZZZ999");
+    mkdirSync(join(lexicallyLast, "payload", "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(join(lexicallyLast, "payload", "cli", "dist", "cli", "main.js"), "// ambiguous candidate A\n");
+    const lexicallyFirst = join(root, ".cli-backup.AAA111");
+    mkdirSync(join(lexicallyFirst, "payload", "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(join(lexicallyFirst, "payload", "cli", "dist", "cli", "main.js"), "// ambiguous candidate B\n");
+
+    sweepUpgradeOrphans(root, installDir);
+
+    expect(existsSync(installDir)).toBe(false);
+    expect(readFileSync(join(lexicallyLast, "payload", "cli", "dist", "cli", "main.js"), "utf-8")).toBe("// ambiguous candidate A\n");
+    expect(readFileSync(join(lexicallyFirst, "payload", "cli", "dist", "cli", "main.js"), "utf-8")).toBe("// ambiguous candidate B\n");
+  });
+
+  it("does not recursively delete unexpected siblings from a restored POSIX backup wrapper", () => {
+    const installDir = join(root, "cli");
+    const backup = join(root, ".cli-backup.ABC123");
+    mkdirSync(join(backup, "payload", "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(join(backup, "payload", "cli", "dist", "cli", "main.js"), "// prior POSIX install\n");
+    writeFileSync(join(backup, "operator-note.txt"), "preserve unexpected sibling data\n");
+
+    sweepUpgradeOrphans(root, installDir);
+
+    expect(readFileSync(join(installDir, "cli", "dist", "cli", "main.js"), "utf-8")).toBe("// prior POSIX install\n");
+    expect(readFileSync(join(backup, "operator-note.txt"), "utf-8")).toBe("preserve unexpected sibling data\n");
+
+    sweepUpgradeOrphans(root, installDir);
+    expect(readFileSync(join(backup, "operator-note.txt"), "utf-8")).toBe("preserve unexpected sibling data\n");
+  });
+
+  it("preserves unexpected siblings in an old direct backup when the active install is healthy", () => {
+    const installDir = join(root, "cli");
+    mkdirSync(join(installDir, "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(join(installDir, "cli", "dist", "cli", "main.js"), "// current install\n");
+
+    const backup = join(root, ".cli-backup-12345");
+    mkdirSync(join(backup, "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(join(backup, "cli", "dist", "cli", "main.js"), "// previous install\n");
+    writeFileSync(join(backup, "operator-note.txt"), "preserve unexpected backup data\n");
+
+    sweepUpgradeOrphans(root, installDir);
+
+    expect(readFileSync(join(installDir, "cli", "dist", "cli", "main.js"), "utf-8")).toBe("// current install\n");
+    expect(readFileSync(join(backup, "operator-note.txt"), "utf-8")).toBe("preserve unexpected backup data\n");
+  });
+
+  it("does not accept a backup whose CLI entry point is a symlink", () => {
+    const installDir = join(root, "cli");
+    const backup = join(root, ".cli-backup.ABC123");
+    const entry = join(backup, "payload", "cli", "dist", "cli", "main.js");
+    const outside = join(root, "outside.js");
+    mkdirSync(join(backup, "payload", "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(outside, "// outside target\n");
+    symlinkSync(outside, entry);
+
+    sweepUpgradeOrphans(root, installDir);
+
+    expect(existsSync(join(installDir, "cli", "dist", "cli", "main.js"))).toBe(false);
+    expect(readFileSync(outside, "utf-8")).toBe("// outside target\n");
+    expect(existsSync(entry)).toBe(true);
+  });
+
+  it("reclaims the POSIX install.sh dot-suffixed staging directory", () => {
+    const installDir = join(root, "cli");
+    mkdirSync(join(installDir, "cli", "dist", "cli"), { recursive: true });
+    writeFileSync(join(installDir, "cli", "dist", "cli", "main.js"), "// live\n");
+    const staging = join(root, ".cli-staging.XYZ789");
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, "partial"), "incomplete extraction\n");
+
+    sweepUpgradeOrphans(root, installDir);
+
+    expect(existsSync(staging)).toBe(false);
+    expect(readFileSync(join(installDir, "cli", "dist", "cli", "main.js"), "utf-8")).toBe("// live\n");
   });
 
   it("reclaims staging and backup leftovers without touching a healthy install", () => {
@@ -357,9 +462,9 @@ describe("sweepUpgradeOrphans", () => {
     expect(existsSync(join(root, ".compass-backup-1234"))).toBe(false);
   });
 
-  it("leaves a genuinely intact compass alone", () => {
-    // The other side of the same test: a real bundle is never replaced by a
-    // backup, and the backup is still reclaimed.
+  it("leaves a genuinely intact compass and preserves its non-empty backup", () => {
+    // A real bundle is never replaced by a backup. A non-empty backup is also
+    // retained because the sweep cannot prove it contains no operator data.
     const installDir = join(root, "cli");
     mkdirSync(join(installDir, "compass"), { recursive: true });
     writeFileSync(join(installDir, "compass", "index.html"), "<!-- live -->");
@@ -369,7 +474,7 @@ describe("sweepUpgradeOrphans", () => {
     sweepUpgradeOrphans(root, installDir);
 
     expect(readFileSync(join(installDir, "compass", "index.html"), "utf-8")).toBe("<!-- live -->");
-    expect(existsSync(join(root, ".compass-backup-1234"))).toBe(false);
+    expect(readFileSync(join(root, ".compass-backup-1234", "index.html"), "utf-8")).toBe("<!-- stale -->");
   });
 
   it("restores the CLI over a tree with no entry point", () => {
@@ -463,6 +568,29 @@ describe("prepareDownloadDir", () => {
     const ixHome = join(root, "fresh");
     const dir = prepareDownloadDir(ixHome, join(ixHome, "cli"), ".compass-download-");
     expect(existsSync(dir)).toBe(true);
+  });
+
+  it("refuses a symlinked IX_HOME before sweeping or creating scratch", () => {
+    const external = join(root, "external");
+    mkdirSync(external, { recursive: true });
+    const linkedHome = join(root, "linked-home");
+    const stale = join(external, ".cli-staging-999");
+    mkdirSync(stale, { recursive: true });
+    writeFileSync(join(stale, "keep.txt"), "external data");
+    symlinkSync(external, linkedHome, process.platform === "win32" ? "junction" : "dir");
+
+    expect(() => prepareDownloadDir(linkedHome, join(linkedHome, "cli"), ".cli-download-")).toThrow(/symbolic-link\/reparse/);
+    expect(() => sweepUpgradeOrphans(linkedHome, join(linkedHome, "cli"))).toThrow(/symbolic-link\/reparse/);
+    expect(readFileSync(join(stale, "keep.txt"), "utf8")).toBe("external data");
+
+    const danglingHome = join(root, "dangling-home");
+    symlinkSync(join(root, "missing-target"), danglingHome, process.platform === "win32" ? "junction" : "dir");
+    expect(() => prepareDownloadDir(danglingHome, join(danglingHome, "cli"), ".cli-download-")).toThrow(/symbolic-link\/reparse/);
+  });
+
+  it("refuses an install directory outside IX_HOME and an unsafe scratch prefix", () => {
+    expect(() => sweepUpgradeOrphans(root, join(root, "..", "outside-cli"))).toThrow(/outside IX_HOME/);
+    expect(() => prepareDownloadDir(root, join(root, "cli"), "../outside-")).toThrow(/invalid upgrade scratch prefix/);
   });
 });
 

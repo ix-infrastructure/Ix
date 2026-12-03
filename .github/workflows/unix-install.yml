@@ -83,12 +83,21 @@ jobs:
           mkdir -p "$TMPDIR"
           sh scripts/install/checksum-failure.test.sh
 
+      - name: Installer path and ownership safety tests
+        shell: bash
+        run: sh scripts/install/install-posix-safety.test.sh
+
+      - name: Version stamp symlink and hardlink safety tests
+        shell: bash
+        run: sh scripts/install/stamp-guard.test.sh
+
       - name: Install published CLI
         shell: bash
         env:
           HOME: ${{ runner.temp }}/ix test home
           IX_HOME: ${{ runner.temp }}/ix install home
           IX_SKIP_BACKEND: "1"
+          IX_SOURCE_REF: ${{ github.sha }}
         run: |
           set -euo pipefail
           export IX_VERSION="$IX_TEST_VERSION"
@@ -137,6 +146,7 @@ jobs:
           HOME: ${{ runner.temp }}/ix test home
           IX_HOME: ${{ runner.temp }}/ix install home
           IX_SKIP_BACKEND: "1"
+          IX_SOURCE_REF: ${{ github.sha }}
         run: |
           set -euo pipefail
           export IX_VERSION="$IX_TEST_VERSION"

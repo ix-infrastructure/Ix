@@ -22,10 +22,146 @@ set -eu
 
 GITHUB_ORG="ix-infrastructure"
 GITHUB_REPO="Ix"
-GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_ORG}/${GITHUB_REPO}/main"
+# The verifier belongs to the installer source, not the release archive, so a
+# current installer can validate supported older archives. CI pins this to the
+# checked-out commit; normal installs use main.
+IX_SOURCE_REF="${IX_SOURCE_REF:-main}"
+case "$IX_SOURCE_REF" in
+  ""|*..*|*[!A-Za-z0-9._/-]*)
+    printf '  [error] Invalid IX_SOURCE_REF: %s\n' "$IX_SOURCE_REF" >&2
+    exit 1
+    ;;
+esac
+GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_ORG}/${GITHUB_REPO}/${IX_SOURCE_REF}"
+ARCHIVE_VERIFIER_SHA256="ed763527b3e0a54e1c6cb4fc45a86ac13a7fcfada7303deff98ee0c9fd3f050e"
 
 IX_HOME="${IX_HOME:-$HOME/.ix}"
+CLI_OWNER_FILE="$IX_HOME/.cli-owner"
+CLI_OWNER_MARKER='Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix'
 COMPOSE_DIR="$IX_HOME/backend"
+
+# IX_HOME is the ownership boundary for every installer write. Check every
+# existing component before any mkdir, download, launcher or stamp operation;
+# checking only the final directory misses a symlinked parent.
+ix_path_has_symlink_component() {
+  path=$1
+  case "$path" in
+    ..|../*|*/..|*/../*) return 0 ;;
+  esac
+  case "$path" in
+    /*) current="/"; rest=${path#/} ;;
+    *) current="."; rest=$path ;;
+  esac
+  while [ -n "$rest" ]; do
+    component=${rest%%/*}
+    if [ "$rest" = "$component" ]; then rest=""; else rest=${rest#*/}; fi
+    [ -n "$component" ] || continue
+    [ "$component" = "." ] && continue
+    if [ "$current" = "/" ]; then current="/$component"; else current="${current%/}/$component"; fi
+    [ -L "$current" ] && return 0
+  done
+  return 1
+}
+
+# Write version stamps through a same-directory temporary file and rename it
+# over the destination. Reject every symlinked ancestor and a symlink/non-file
+# leaf before opening anything; rename replaces a hardlink entry instead of
+# writing through its shared inode. POSIX shell cannot make the parent check and
+# rename one openat-style transaction, so this is static-path protection rather
+# than a claim of race-free protection against a same-user path swap.
+write_version_stamp() {
+  stamp_path=$1
+  stamp_value=$2
+  if ix_path_has_symlink_component "$stamp_path" || [ -L "$stamp_path" ]; then
+    return 1
+  fi
+  if [ -e "$stamp_path" ] && [ ! -f "$stamp_path" ]; then
+    return 1
+  fi
+
+  stamp_parent=${stamp_path%/*}
+  [ "$stamp_parent" = "$stamp_path" ] && stamp_parent=.
+  stamp_tmp=$(mktemp "$stamp_parent/.ix-version-stamp.XXXXXX") || return 1
+  if ! printf '%s\n' "$stamp_value" > "$stamp_tmp"; then
+    rm -f "$stamp_tmp"
+    return 1
+  fi
+  if ix_path_has_symlink_component "$stamp_path" || [ -L "$stamp_path" ] ||
+      { [ -e "$stamp_path" ] && [ ! -f "$stamp_path" ]; }; then
+    rm -f "$stamp_tmp"
+    return 1
+  fi
+  if ! mv -f "$stamp_tmp" "$stamp_path"; then
+    rm -f "$stamp_tmp"
+    return 1
+  fi
+  return 0
+}
+
+if ix_path_has_symlink_component "$IX_HOME"; then
+  printf '  [error] Refusing to install through a symlinked or ambiguous IX_HOME path: %s\n' "$IX_HOME" >&2
+  exit 1
+fi
+if [ -e "$IX_HOME" ] && [ ! -d "$IX_HOME" ]; then
+  printf '  [error] Refusing to install because IX_HOME is not a directory: %s\n' "$IX_HOME" >&2
+  exit 1
+fi
+if [ ! -d "$IX_HOME" ]; then
+  if ! (umask 077; mkdir -p "$IX_HOME"); then
+    printf '  [error] Could not create IX_HOME: %s\n' "$IX_HOME" >&2
+    exit 1
+  fi
+fi
+if ix_path_has_symlink_component "$IX_HOME" || [ -L "$IX_HOME" ] || [ ! -d "$IX_HOME" ]; then
+  printf '  [error] Refusing to use an IX_HOME path that changed during creation: %s\n' "$IX_HOME" >&2
+  exit 1
+fi
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    # POSIX stat ownership/mode bits are not an authoritative view of NTFS
+    # ACLs. The PowerShell installer performs the Windows ACL check instead.
+    ;;
+  *)
+    if ! command -v id >/dev/null 2>&1 || ! command -v stat >/dev/null 2>&1; then
+      printf '  [error] Cannot verify IX_HOME ownership and permissions without id and stat.\n' >&2
+      exit 1
+    fi
+    IX_CURRENT_UID=$(id -u) || exit 1
+    if IX_HOME_OWNER=$(stat -c '%u' "$IX_HOME" 2>/dev/null) && IX_HOME_MODE=$(stat -c '%a' "$IX_HOME" 2>/dev/null); then
+      :
+    else
+      IX_HOME_OWNER=$(stat -f '%u' "$IX_HOME" 2>/dev/null) || {
+        printf '  [error] Cannot determine IX_HOME owner: %s\n' "$IX_HOME" >&2
+        exit 1
+      }
+      IX_HOME_MODE=$(stat -f '%Lp' "$IX_HOME" 2>/dev/null) || {
+        printf '  [error] Cannot determine IX_HOME permissions: %s\n' "$IX_HOME" >&2
+        exit 1
+      }
+    fi
+    case "$IX_HOME_OWNER" in
+      ""|*[!0-9]*)
+        printf '  [error] IX_HOME owner metadata is invalid: %s\n' "$IX_HOME" >&2
+        exit 1
+        ;;
+    esac
+    case "$IX_HOME_MODE" in
+      ""|*[!0-7]*)
+        printf '  [error] IX_HOME permission metadata is invalid: %s\n' "$IX_HOME" >&2
+        exit 1
+        ;;
+    esac
+    if [ "$IX_HOME_OWNER" != "$IX_CURRENT_UID" ]; then
+      printf '  [error] IX_HOME must be owned by the current user (uid %s), but is owned by uid %s: %s\n' "$IX_CURRENT_UID" "$IX_HOME_OWNER" "$IX_HOME" >&2
+      exit 1
+    fi
+    IX_HOME_MODE_VALUE=$((0$IX_HOME_MODE))
+    if [ $((IX_HOME_MODE_VALUE & 07022)) -ne 0 ]; then
+      printf '  [error] IX_HOME must not be group/world writable or have special mode bits: %s (mode %s)\n' "$IX_HOME" "$IX_HOME_MODE" >&2
+      exit 1
+    fi
+    ;;
+esac
 
 HEALTH_URL="http://localhost:8090/v1/health"
 
@@ -97,6 +233,10 @@ ensure_path() {
   # Update any rc files that already exist
   for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
     [ -f "$rc" ] || continue
+    if ix_path_has_symlink_component "$rc"; then
+      warn "Skipping PATH update through a symlinked shell startup file: $rc"
+      continue
+    fi
     if ! grep -Fq '.local/bin' "$rc" 2>/dev/null; then
       printf '\n# Added by Ix installer\n%s\n' "$path_line" >> "$rc"
     fi
@@ -105,11 +245,15 @@ ensure_path() {
 
   # No rc files found — fall back to ~/.profile (POSIX login shell)
   if [ "$added" = "0" ]; then
-    touch "$HOME/.profile"
-    if ! grep -Fq '.local/bin' "$HOME/.profile" 2>/dev/null; then
-      printf '\n# Added by Ix installer\n%s\n' "$path_line" >> "$HOME/.profile"
+    if ix_path_has_symlink_component "$HOME/.profile"; then
+      warn "Skipping PATH update through a symlinked shell startup file: $HOME/.profile"
+    else
+      touch "$HOME/.profile"
+      if ! grep -Fq '.local/bin' "$HOME/.profile" 2>/dev/null; then
+        printf '\n# Added by Ix installer\n%s\n' "$path_line" >> "$HOME/.profile"
+      fi
+      echo "  Note: ~/.local/bin added to PATH in ~/.profile"
     fi
-    echo "  Note: ~/.local/bin added to PATH in ~/.profile"
   fi
 
   echo "  Run this to use ix now (or open a new terminal):"
@@ -189,6 +333,10 @@ verify_checksum() {
     rm -rf "$TMP_DIR" || true
     err "Checksum mismatch for $vc_name: expected $vc_expected, got $vc_actual. The download was not installed."
   fi
+  # Carry the authenticated digest into the pinned-byte extractor. Rechecking
+  # only the pathname here would leave a replacement window between this
+  # checksum and the helper's initial open.
+  VERIFIED_ARCHIVE_SHA256="$vc_expected"
 }
 
 resolve_backend_version() {
@@ -812,9 +960,24 @@ warn_port_conflict() {
 if [ "${IX_SKIP_BACKEND:-}" = "1" ]; then
   echo "  (skipped via IX_SKIP_BACKEND=1)"
 else
-  if _fetch "$HEALTH_URL" >/dev/null 2>&1 && arango_ok; then
-    info "Backend is already running and healthy"
+  if ix_path_has_symlink_component "$COMPOSE_DIR" || [ -L "$COMPOSE_DIR" ] || { [ -e "$COMPOSE_DIR" ] && [ ! -d "$COMPOSE_DIR" ]; }; then
+    err "Refusing to use an unsafe backend destination: $COMPOSE_DIR"
+  fi
+  if ix_path_has_symlink_component "$COMPOSE_DIR/docker-compose.yml" || [ -L "$COMPOSE_DIR/docker-compose.yml" ] || { [ -e "$COMPOSE_DIR/docker-compose.yml" ] && [ ! -f "$COMPOSE_DIR/docker-compose.yml" ]; }; then
+    err "Refusing to overwrite an unsafe Compose destination: $COMPOSE_DIR/docker-compose.yml"
+  fi
+  compose_managed=1
+  if [ -f "$COMPOSE_DIR/docker-compose.yml" ] && ! grep -Fqx '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix' "$COMPOSE_DIR/docker-compose.yml"; then
+    compose_managed=0
+  fi
+  if _fetch "$HEALTH_URL" >/dev/null 2>&1 && { [ "$compose_managed" = "0" ] || arango_ok; }; then
+    if [ "$compose_managed" = "0" ]; then
+      info "Backend is healthy; preserving the unmarked Compose file without managing it"
+    else
+      info "Backend is already running and healthy"
+    fi
   else
+    [ "$compose_managed" = "1" ] || err "Refusing to overwrite an unmarked Compose file while the backend is not healthy: $COMPOSE_DIR/docker-compose.yml"
     warn_port_conflict
 
     mkdir -p "$COMPOSE_DIR"
@@ -958,6 +1121,24 @@ has_symlink_parent() {
   return 1
 }
 
+is_ix_cli_owner_marker() {
+  [ -f "$CLI_OWNER_FILE" ] && [ ! -L "$CLI_OWNER_FILE" ] || return 1
+  [ "$(cat "$CLI_OWNER_FILE" 2>/dev/null)" = "$CLI_OWNER_MARKER" ]
+}
+
+is_ix_cli_owned() {
+  is_ix_cli_owner_marker && return 0
+  for candidate in "$IX_BIN/ix" "$HOME/.local/bin/ix" "/usr/local/bin/ix"; do
+    if is_ix_launcher "$candidate"; then return 0; fi
+  done
+  # A legacy PowerShell install uses this cmd launcher instead of the POSIX shim.
+  if ! has_symlink_parent "$IX_HOME/bin/ix.cmd" && [ -f "$IX_HOME/bin/ix.cmd" ] && [ ! -L "$IX_HOME/bin/ix.cmd" ] && \
+      grep -Fqx 'REM Ix installer-managed launcher' "$IX_HOME/bin/ix.cmd"; then
+    return 0
+  fi
+  return 1
+}
+
 # Check if already installed at correct version
 # On Windows, avoid invoking the shim (calls cmd.exe, hangs in sh subshell)
 check_installed_version() {
@@ -1012,6 +1193,10 @@ if [ "$PLATFORM" = "darwin-amd64" ] && [ -z "${IX_VERSION:-}" ]; then
 fi
 
 if [ "$SKIP_CLI_INSTALL" = "0" ]; then
+  CLI_OWNED=0
+  if [ -L "$CLI_OWNER_FILE" ] || { [ -e "$CLI_OWNER_FILE" ] && [ ! -f "$CLI_OWNER_FILE" ]; }; then
+    err "Refusing to use an unsafe CLI ownership marker: $CLI_OWNER_FILE"
+  fi
   if has_symlink_parent "$IX_BIN/ix"; then
     err "Refusing to install or remove a launcher through a symlinked bin directory: $IX_BIN"
   fi
@@ -1020,6 +1205,13 @@ if [ "$SKIP_CLI_INSTALL" = "0" ]; then
       err "Refusing to execute or overwrite an existing command that is not an Ix-managed launcher: $IX_BIN/ix. Move it aside or choose another installation path."
     fi
   fi
+  if [ -L "$INSTALL_DIR" ] || { [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; }; then
+    err "Refusing to replace an unsafe CLI installation path: $INSTALL_DIR"
+  fi
+  if [ -d "$INSTALL_DIR" ] && ! is_ix_cli_owned; then
+    err "Refusing to replace an existing CLI payload without an Ix ownership marker or matching installer launcher: $INSTALL_DIR"
+  fi
+  if is_ix_cli_owned; then CLI_OWNED=1; fi
 
   # Remove a stale launcher from the other conventional location only when
   # its contents prove that it points to this IX_HOME's release launcher.
@@ -1062,37 +1254,47 @@ fi
 # working CLI with nothing to restore from, and `mv` onto a directory that
 # survived would silently nest the tree inside it.
 swap_into_place() {
-  CLI_BACKUP="$IX_HOME/.cli-backup-$$"
-  # `|| true` on every cleanup rm below. Under `set -e` a bare rm that fails
-  # aborts the script where it stands — verified — and the ones after the swap
-  # sit between the new tree and the shim write, so a locked leftover would
-  # install the CLI and then skip the launcher, ensure_path and both version
-  # stamps. That is the brick rmQuiet() exists to prevent on the TS side and
-  # that install.ps1 avoids with -ErrorAction SilentlyContinue.
-  if ! rm -rf "$CLI_BACKUP" 2>/dev/null && [ -e "$CLI_BACKUP" ]; then
-    rm -rf "$1" "$TMP_DIR" || true
-    err "Could not clear a leftover backup at $CLI_BACKUP. Remove it and re-run. The existing install is untouched."
+  staging=$1
+  CLI_BACKUP_DIR=""
+  if ix_path_has_symlink_component "$INSTALL_DIR" || [ -L "$INSTALL_DIR" ] || { [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; }; then
+    rm -rf "$staging" "$TMP_DIR" || true
+    err "Refusing to swap through an unsafe CLI installation path: $INSTALL_DIR"
+  fi
+  if ix_path_has_symlink_component "$staging" || [ ! -d "$staging" ] || [ -L "$staging" ]; then
+    rm -rf "$staging" "$TMP_DIR" || true
+    err "Refusing to swap an unsafe staging directory: $staging"
   fi
   # An empty directory left by an older installer is not an install, and
   # moving it aside would report restoring a CLI that never existed. rmdir
   # fails harmlessly on a populated install, which is the one to move aside.
   rmdir "$INSTALL_DIR" 2>/dev/null || true
-  if [ -e "$INSTALL_DIR" ] && ! mv "$INSTALL_DIR" "$CLI_BACKUP"; then
-    rm -rf "$1" "$TMP_DIR" || true
-    err "Could not move the existing install aside from $INSTALL_DIR. It is untouched."
+  if [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; then
+    CLI_BACKUP_DIR=$(mktemp -d "$IX_HOME/.cli-backup.XXXXXX") || {
+      rm -rf "$staging" "$TMP_DIR" || true
+      err "Could not create a private CLI backup directory under $IX_HOME. The existing install is untouched."
+    }
+    if ix_path_has_symlink_component "$CLI_BACKUP_DIR" || [ ! -d "$CLI_BACKUP_DIR" ] || [ -L "$CLI_BACKUP_DIR" ] || ! mv "$INSTALL_DIR" "$CLI_BACKUP_DIR/payload"; then
+      rmdir "$CLI_BACKUP_DIR" 2>/dev/null || true
+      rm -rf "$staging" "$TMP_DIR" || true
+      err "Could not move the existing install aside from $INSTALL_DIR. It is untouched."
+    fi
   fi
-  if mv "$1" "$INSTALL_DIR"; then
-    rm -rf "$CLI_BACKUP" || true
+  if mv "$staging" "$INSTALL_DIR"; then
+    if [ -n "$CLI_BACKUP_DIR" ] && ! rm -rf "$CLI_BACKUP_DIR" 2>/dev/null; then
+      warn "The new CLI is installed, but the previous backup remains at $CLI_BACKUP_DIR. Remove it after confirming the installation."
+    fi
+    CLI_OWNED=1
   else
     # if/else, not `mv ... && warn`: with && a *failed* restore short-circuits
     # and says nothing at all, so the user is never told the only surviving
     # copy is at $CLI_BACKUP — which is the case the backup exists for.
-    if [ -d "$CLI_BACKUP" ] && [ ! -e "$INSTALL_DIR" ] && mv "$CLI_BACKUP" "$INSTALL_DIR"; then
+    if [ -n "$CLI_BACKUP_DIR" ] && [ -d "$CLI_BACKUP_DIR/payload" ] && [ ! -L "$CLI_BACKUP_DIR/payload" ] && ! ix_path_has_symlink_component "$CLI_BACKUP_DIR/payload" && [ ! -e "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && ! ix_path_has_symlink_component "$INSTALL_DIR" && mv "$CLI_BACKUP_DIR/payload" "$INSTALL_DIR"; then
       warn "Restored the previous CLI after a failed update."
-    elif [ -d "$CLI_BACKUP" ]; then
-      warn "Your previous CLI is at $CLI_BACKUP — move it to $INSTALL_DIR to restore it."
+      rmdir "$CLI_BACKUP_DIR" 2>/dev/null || true
+    elif [ -n "$CLI_BACKUP_DIR" ] && [ -d "$CLI_BACKUP_DIR/payload" ]; then
+      warn "Your previous CLI is at $CLI_BACKUP_DIR/payload — move it to $INSTALL_DIR to restore it."
     fi
-    rm -rf "$1" "$TMP_DIR" || true
+    rm -rf "$staging" "$TMP_DIR" || true
     err "Could not install to $INSTALL_DIR."
   fi
 }
@@ -1143,9 +1345,25 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
   verify_checksum "$TMP_FILE" "$TARBALL_URL" "$TARBALL_NAME"
   info "Checksum verified"
 
+  # Archive checksums authenticate bytes, not their extraction semantics. Use
+  # the shared member/path/type verifier before any extractor can write files.
+  ARCHIVE_VERIFIER="$TMP_DIR/archive-safety.mjs"
+  # Fetch from the same trusted source ref as this installer and verify the
+  # helper's pinned content hash before executing it. The parser is tested
+  # against supported older release formats as well as current archives.
+  if ! _download "$GITHUB_RAW/ix-cli/runtime/archive-safety.mjs" "$ARCHIVE_VERIFIER"; then
+    rm -rf "$TMP_DIR"
+    err "Could not download the archive safety verifier; refusing to extract the release."
+  fi
+  ARCHIVE_VERIFIER_ACTUAL_SHA256="$(node -e 'const c=require("crypto"),f=require("fs"),p=process.argv[1];process.stdout.write(c.createHash("sha256").update(f.readFileSync(p)).digest("hex"))' "$ARCHIVE_VERIFIER")"
+  if [ "$ARCHIVE_VERIFIER_ACTUAL_SHA256" != "$ARCHIVE_VERIFIER_SHA256" ]; then
+    rm -rf "$TMP_DIR"
+    err "The archive safety verifier failed its pinned SHA-256 check; refusing to execute it."
+  fi
+
   # Extract
   if [ "$PLATFORM" = "windows-amd64" ]; then
-    # unzip has no --strip-components, and the zip nests everything under
+    # The ZIP nests everything under
     # ix-<version>-windows-amd64/. Extracting straight into $INSTALL_DIR left a
     # bundled compass at cli/ix-<version>-windows-amd64/compass while the CLI
     # only ever reads cli/compass (COMPASS_DIR in upgrade.ts, findCompassDist in
@@ -1159,7 +1377,10 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
     # tree reports "unknown" and gets replaced, and vice versa.
     ZIP_STAGING="$TMP_DIR/staged"
     mkdir -p "$ZIP_STAGING"
-    unzip -q "$TMP_FILE" -d "$ZIP_STAGING"
+    if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-zip "$TMP_FILE" "$ZIP_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256"); then
+      rm -rf "$TMP_DIR"
+      err "Release ZIP failed byte-pinned verification/extraction; nothing was installed."
+    fi
     # Exactly one directory, matching soleChildDir in upgrade.ts and the guard
     # in install.ps1. Anything else is not a release we recognise, and
     # collapsing an arbitrary one of several would install the wrong tree.
@@ -1174,12 +1395,14 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
     # Extract into a staging directory beside the install and swap it in only
     # once it holds a launcher. Extracting straight into $INSTALL_DIR after
     # deleting it left no CLI at all whenever the download or the extract failed.
-    CLI_STAGING="$IX_HOME/.cli-staging-$$"
-    rm -rf "$CLI_STAGING" 2>/dev/null || true
-    mkdir -p "$CLI_STAGING"
-    if ! tar -xzf "$TMP_FILE" -C "$CLI_STAGING" --strip-components=1 || [ ! -x "$CLI_STAGING/ix" ]; then
+     CLI_STAGING=$(mktemp -d "$IX_HOME/.cli-staging.XXXXXX") || err "Could not create a private CLI staging directory under $IX_HOME."
+     if ix_path_has_symlink_component "$CLI_STAGING" || [ ! -d "$CLI_STAGING" ] || [ -L "$CLI_STAGING" ]; then
+       rm -rf "$CLI_STAGING" "$TMP_DIR" || true
+       err "The CLI staging directory is unsafe; refusing to extract the release."
+     fi
+    if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-tar.gz "$TMP_FILE" "$CLI_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256") || [ ! -x "$CLI_STAGING/ix" ]; then
       rm -rf "$CLI_STAGING" "$TMP_DIR" || true
-      err "The CLI archive did not extract to an ix release. The existing install is untouched."
+      err "The CLI archive failed byte-pinned verification/extraction or did not contain an ix release. The existing install is untouched."
     fi
     swap_into_place "$CLI_STAGING"
   fi
@@ -1208,10 +1431,24 @@ SHIM
   info "Installed: $IX_BIN/ix"
 fi
 
+# Persist an ownership marker under IX_HOME so future upgrades/uninstalls can
+# prove the payload belongs to Ix even if the conventional launcher is moved.
+if [ "$SKIP_CLI_INSTALL" = "0" ] && [ "${CLI_OWNED:-0}" = "1" ]; then
+  CLI_OWNER_TMP=$(mktemp "$IX_HOME/.cli-owner.XXXXXX") || err "Could not create the CLI ownership marker."
+  if ! printf '%s\n' "$CLI_OWNER_MARKER" > "$CLI_OWNER_TMP" || ! mv -f "$CLI_OWNER_TMP" "$CLI_OWNER_FILE"; then
+    rm -f "$CLI_OWNER_TMP"
+    err "Could not write the CLI ownership marker: $CLI_OWNER_FILE"
+  fi
+fi
+
 # -- Stamp installed versions so upgrade checker doesn't nag --
 
 BACKEND_VER=$(resolve_backend_version)
-[ -n "$BACKEND_VER" ] && printf '%s' "$BACKEND_VER" > "$IX_HOME/.backend-version"
+if [ -n "$BACKEND_VER" ]; then
+  if ! write_version_stamp "$IX_HOME/.backend-version" "$BACKEND_VER"; then
+    err "Refusing to overwrite an unsafe backend version stamp: $IX_HOME/.backend-version"
+  fi
+fi
 
 # Only stamp compass if a compass was actually installed. Stamping unconditionally
 # created $IX_HOME/cli/compass/ containing nothing but a .version file, which made
@@ -1255,11 +1492,19 @@ BACKEND_VER=$(resolve_backend_version)
 # install mislabelled by the pre-#376 installer. One line, semver build
 # metadata: see the note in release.yml on why this file must stay readable by
 # already-shipped CLIs.
-if [ -f "$IX_HOME/cli/compass/index.html" ]; then
-  if [ "$CLI_EXTRACTED" = "1" ] && [ ! -s "$IX_HOME/cli/compass/.version" ]; then
-    printf '%s+release\n' "$VERSION" > "$IX_HOME/cli/compass/.version"
+if ix_path_has_symlink_component "$IX_HOME/cli/compass/index.html" || [ -L "$IX_HOME/cli/compass/index.html" ]; then
+  warn "Refusing to inspect a Compass bundle through a symlinked path: $IX_HOME/cli/compass/index.html"
+elif [ -f "$IX_HOME/cli/compass/index.html" ]; then
+  if [ "$CLI_EXTRACTED" = "1" ]; then
+    if ix_path_has_symlink_component "$IX_HOME/cli/compass/.version" || [ -L "$IX_HOME/cli/compass/.version" ] ||
+        { [ -e "$IX_HOME/cli/compass/.version" ] && [ ! -f "$IX_HOME/cli/compass/.version" ]; }; then
+      warn "Refusing to write a Compass version stamp through a symlink or non-file path: $IX_HOME/cli/compass/.version"
+    elif [ ! -s "$IX_HOME/cli/compass/.version" ] &&
+        ! write_version_stamp "$IX_HOME/cli/compass/.version" "$VERSION+release"; then
+      warn "Could not safely write the Compass version stamp: $IX_HOME/cli/compass/.version"
+    fi
   fi
-elif [ ! -f "$IX_HOME/cli/compass/index.html" ]; then
+else
   warn "System Compass is not installed at $IX_HOME/cli/compass — 'ix view' is unavailable until you run 'ix upgrade', which will fetch it."
 fi
 

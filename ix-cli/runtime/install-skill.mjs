@@ -18,12 +18,14 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { probePresent, readHarnesses, runToolscanOnce } from "./skill-harnesses.mjs";
@@ -51,11 +53,72 @@ function pathEntry(path) {
   }
 }
 
+function assertNoSymlinkComponents(path) {
+  const absolute = resolve(path);
+  const { root } = parse(absolute);
+  let current = root;
+  for (const component of absolute.slice(root.length).split(sep).filter(Boolean)) {
+    current = join(current, component);
+    const entry = pathEntry(current);
+    if (entry?.isSymbolicLink()) {
+      throw new Error(`refusing to write through a symlinked destination component: ${current}`);
+    }
+  }
+}
+
+function assertNoSymlinkTree(path) {
+  const entry = pathEntry(path);
+  if (!entry || entry.isSymbolicLink()) {
+    throw new Error(`refusing to use a missing or symlinked skill tree entry: ${path}`);
+  }
+  if (entry.isDirectory()) {
+    for (const name of readdirSync(path)) assertNoSymlinkTree(join(path, name));
+  } else if (!entry.isFile()) {
+    throw new Error(`refusing to use a special file in the skill tree: ${path}`);
+  }
+}
+
+function assertOwnedDirectory(path) {
+  if (process.platform === "win32" || typeof process.getuid !== "function") return;
+  const entry = statSync(path);
+  if (entry.uid !== process.getuid()) {
+    throw new Error(`refusing to write to a skill destination directory not owned by the current user: ${path}`);
+  }
+  if ((entry.mode & 0o022) !== 0) {
+    throw new Error(`refusing to write to a group/world-writable skill destination directory: ${path}`);
+  }
+}
+
+function assertOwnedDirectoryChain(path, homeRoot) {
+  if (process.platform === "win32" || typeof process.getuid !== "function") return;
+  const homePath = resolve(homeRoot);
+  let current = resolve(path);
+  const relativePath = relative(homePath, current);
+  const insideHome = relativePath === "" || (relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !relativePath.startsWith(sep));
+  if (!insideHome) {
+    assertOwnedDirectory(current);
+    return;
+  }
+  while (true) {
+    assertOwnedDirectory(current);
+    if (current === homePath) break;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+}
+
 function isIxSkill(path) {
   const entry = pathEntry(path);
   if (!entry || entry.isSymbolicLink() || !entry.isDirectory()) return false;
   try {
-    return /^name: ix\s*$/m.test(readFileSync(join(path, "SKILL.md"), "utf8"));
+    const skillFile = pathEntry(join(path, "SKILL.md"));
+    if (!skillFile || skillFile.isSymbolicLink() || !skillFile.isFile()) return false;
+    const content = readFileSync(join(path, "SKILL.md"), "utf8");
+    const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1];
+    if (!frontmatter || !/^name:\s*ix\s*$/m.test(frontmatter)) return false;
+    const metadata = /^metadata:\s*\r?\n((?:[ \t]+[^\r\n]*(?:\r?\n|$))*)/m.exec(frontmatter)?.[1];
+    return !!metadata && /^  source:\s*https:\/\/github\.com\/ix-infrastructure\/Ix\s*$/m.test(metadata);
   } catch {
     return false;
   }
@@ -104,7 +167,12 @@ function writeHuman(message, json) {
 
 function installSkill(source, destination) {
   const parent = dirname(destination);
+  assertNoSymlinkComponents(source);
+  assertNoSymlinkTree(source);
+  assertNoSymlinkComponents(parent);
   mkdirSync(parent, { recursive: true });
+  assertNoSymlinkComponents(parent);
+  assertOwnedDirectoryChain(parent, home);
 
   // Stage beside the destination so the final rename stays on one filesystem.
   // If replacing an existing Ix skill fails, restore the previous directory.
@@ -113,9 +181,15 @@ function installSkill(source, destination) {
   const backup = join(stageRoot, "previous");
   let backedUp = false;
   let preserveStageRoot = false;
+  let primaryError = null;
   try {
+    assertNoSymlinkComponents(stageRoot);
+    assertNoSymlinkComponents(destination);
     cpSync(source, staged, { recursive: true, dereference: false, force: true });
+    assertNoSymlinkTree(staged);
+    assertNoSymlinkComponents(destination);
     if (pathEntry(destination)) {
+      assertNoSymlinkTree(destination);
       renameSync(destination, backup);
       backedUp = true;
     }
@@ -124,6 +198,9 @@ function installSkill(source, destination) {
     } catch (error) {
       if (backedUp) {
         try {
+          assertNoSymlinkComponents(stageRoot);
+          assertNoSymlinkTree(backup);
+          assertNoSymlinkComponents(destination);
           renameSync(backup, destination);
           backedUp = false;
         } catch (restoreError) {
@@ -133,8 +210,22 @@ function installSkill(source, destination) {
       }
       throw error;
     }
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
-    if (!preserveStageRoot) rmSync(stageRoot, { recursive: true, force: true });
+    if (!preserveStageRoot) {
+      try {
+        assertNoSymlinkComponents(stageRoot);
+        assertNoSymlinkTree(stageRoot);
+        rmSync(stageRoot, { recursive: true, force: true });
+      } catch (cleanupError) {
+        preserveStageRoot = true;
+        const message = `skill staging/backup cleanup was refused; preserved at ${stageRoot}: ${cleanupError.message}`;
+        if (primaryError) primaryError.message += `; ${message}`;
+        else process.stderr.write(`warning: ${message}\n`);
+      }
+    }
   }
 }
 
@@ -197,6 +288,15 @@ function main(argv = process.argv.slice(2)) {
         options.json,
       );
       decisions.push({ id: row.id, action: "skip", dest: null, detectedVia: probe.via });
+      continue;
+    }
+
+    try {
+      assertNoSymlinkComponents(destination);
+    } catch (error) {
+      process.stderr.write(`error: ${error.message}\n`);
+      decisions.push({ id: row.id, action: "failed", dest: destination, detectedVia: probe.via });
+      conflicts += 1;
       continue;
     }
 

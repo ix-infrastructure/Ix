@@ -11,22 +11,20 @@ class Ix < Formula
   depends_on "node@22"
 
   def install
-    # core-ingestion must be built first — the CLI build depends on it
+    # Match the release build: install from both lockfiles, build once through
+    # ix-cli's build script, then prune the shipped runtime trees.
     cd "core-ingestion" do
-      system "npm", "install", "--silent"
-      system "npm", "run", "build"
+      system "npm", "ci", "--silent"
     end
 
     cd "ix-cli" do
-      system "npm", "install", "--silent"
+      system "npm", "ci", "--silent"
       # Sync package.json version with the formula version
       system "npm", "version", version.to_s, "--no-git-tag-version", "--allow-same-version"
-      # Run tsc directly — npm run build would redundantly rebuild core-ingestion
-      # via build-core-ingestion.mjs, which triggers native module compilation
-      system "npx", "tsc"
-      # The backend compose file `ix docker start` writes to ~/.ix/backend/.
-      # npm run build copies it into dist/; this build skips npm run build.
-      cp "../docker-compose.standalone.yml", "dist/docker-compose.standalone.yml"
+      # Uses tsconfig.build.json and copies the standalone Compose file, matching
+      # the release archive rather than emitting tests with a bare `tsc`.
+      system "npm", "run", "build"
+      system "npm", "prune", "--omit=dev"
 
       # Install the compiled CLI and its dependencies
       libexec.install "dist", "node_modules", "package.json"
@@ -47,6 +45,14 @@ class Ix < Formula
         #!/bin/bash
         exec "#{Formula["node@22"].opt_bin}/node" "#{libexec}/dist/cli/main.js" "$@"
       EOS
+    end
+
+    # Keep only production dependencies in the parser runtime too. This mirrors
+    # release.yml and removes grammar-authoring tooling that no runtime command
+    # invokes.
+    cd "core-ingestion" do
+      system "npm", "prune", "--omit=dev"
+      rm_r Dir["node_modules/tree-sitter-cli", "node_modules/.bin/tree-sitter"]
     end
 
     # The harness skill is a runtime asset consumed by `ix install`.
@@ -71,6 +77,13 @@ class Ix < Formula
 
       This requires Docker Desktop to be running.
       The backend runs as two containers: ArangoDB + Memory Layer.
+
+      The graph visualizer used by `ix view` (System Compass) is not part of
+      this formula. Fetch it into ~/.ix/cli/compass with:
+
+        ix upgrade
+
+      That also updates the backend. The CLI itself stays with `brew upgrade ix`.
     EOS
   end
 
@@ -85,16 +98,26 @@ class Ix < Formula
     if (libexec/"runtime/install-skill.mjs").exist?
       assert_path_exists libexec/"runtime/render-logo.mjs"
       assert_path_exists libexec/"runtime/skill-harnesses.mjs"
+      assert_path_exists libexec/"runtime/archive-safety.mjs"
     else
       # The current stable source archive (v0.14.0) predates the runtime move.
       assert_path_exists libexec/"scripts/render-logo.mjs"
     end
+    assert_empty Dir["#{libexec}/dist/**/__tests__"]
+    assert_path_exists libexec/"dist/docker-compose.standalone.yml"
     banner_check = <<~JS
       const { pathToFileURL } = await import("node:url");
       const { renderBanner } = await import(pathToFileURL(process.argv[1]).href);
       if (!renderBanner()) throw new Error("packaged banner renderer did not load");
     JS
     system Formula["node@22"].opt_bin/"node", "--input-type=module", "-e", banner_check, (libexec/"dist/cli/banner.js").to_s
+    (testpath/"parse.mjs").write <<~JS
+      const { parseFile } = await import("#{prefix}/core-ingestion/dist/index.js");
+      await import("#{prefix}/core-ingestion/dist/patch-builder.js");
+      if (!parseFile("smoke.ts", "export const smoke = 1;\\n")) throw new Error("core-ingestion parsed nothing");
+      console.log("parsed");
+    JS
+    assert_equal "parsed", shell_output("#{Formula["node@22"].opt_bin}/node #{testpath}/parse.mjs").strip
     if (libexec/"runtime/install-skill.mjs").exist?
       install_report = shell_output("#{bin}/ix install --dry-run --json")
       assert_match '"dryRun": true', install_report

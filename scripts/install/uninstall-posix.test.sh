@@ -43,7 +43,7 @@ cat > "$home/.local/bin/ix" <<SHIM
 exec "$ix_home/cli/ix" "\$@"
 SHIM
 printf 'cli payload\n' > "$ix_home/cli/ix"
-printf 'compose\n' > "$ix_home/backend/docker-compose.yml"
+printf '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix\nservices: {}\n' > "$ix_home/backend/docker-compose.yml"
 printf 'user config\n' > "$ix_home/config.yaml"
 printf 'workspace state\n' > "$ix_home/workspaces.json"
 cat > "$home/.bashrc" <<'RC'
@@ -80,6 +80,50 @@ grep -Fq 'down' "$ROOT/docker.log" || fail 'Docker down was not called'
 ! grep -Fq 'down -v' "$ROOT/docker.log" || fail 'IX_KEEP_DATA=1 removed volumes'
 pass 'removes owned payload, preserves user data, and removes only exact PATH blocks'
 
+# A Compose file without the installer ownership marker may belong to another
+# stack. Preserve it and never pass it to Docker or remove its volumes.
+home="$ROOT/unmarked-compose-home"
+ix_home="$home/.ix"
+mkdir -p "$ix_home/backend"
+printf 'services: {}\n' > "$ix_home/backend/docker-compose.yml"
+rm -f "$ROOT/docker.log"
+if run_uninstaller "$home" "$ix_home" env > "$ROOT/unmarked-compose.log" 2>&1; then fail 'unmarked Compose file was reported as removed'; fi
+[ -f "$ix_home/backend/docker-compose.yml" ] || fail 'unmarked Compose file was deleted'
+[ ! -f "$ROOT/docker.log" ] || fail 'Docker was invoked for an unmarked Compose file'
+grep -Fq 'cannot prove it owns this backend' "$ROOT/unmarked-compose.log" || fail 'unmarked Compose preservation was not explained'
+pass 'preserves an unmarked Compose file and never invokes Docker through it'
+
+# A startup file reached through a symlinked HOME must not be rewritten via the
+# redirected parent, even when the file itself is a regular file.
+home="$ROOT/rc-parent-link-home/linked-home"
+ix_home="$ROOT/rc-parent-link-home/ix-home"
+external_home="$ROOT/external-rc-home"
+mkdir -p "$external_home"
+mkdir -p "$(dirname "$home")"
+ln -s "$external_home" "$home"
+cat > "$external_home/.bashrc" <<'RC'
+# Added by Ix installer
+export PATH="$HOME/.local/bin:$PATH"
+# external user content
+RC
+if run_uninstaller "$home" "$ix_home" env > "$ROOT/rc-parent-link.log" 2>&1; then fail 'symlinked HOME parent was reported as fully cleaned'; fi
+grep -Fq '# Added by Ix installer' "$external_home/.bashrc" || fail 'uninstaller rewrote a startup file through a symlinked HOME'
+grep -Fq '# external user content' "$external_home/.bashrc" || fail 'uninstaller changed external startup-file content'
+grep -Fq 'parent path contains a symlink' "$ROOT/rc-parent-link.log" || fail 'uninstaller did not explain the symlinked startup-file parent'
+pass 'preserves startup files reached through a symlinked HOME parent'
+
+# The ownership marker survives launcher relocation and is a second proof for
+# an Ix-installed payload. Without it, a same-named CLI directory is retained.
+home="$ROOT/marker-owned-home"
+ix_home="$home/.ix"
+mkdir -p "$ix_home/cli/dist"
+printf 'Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix\n' > "$ix_home/.cli-owner"
+printf 'owned payload\n' > "$ix_home/cli/dist/owned.txt"
+if ! run_uninstaller "$home" "$ix_home" env > "$ROOT/marker-owned.log" 2>&1; then fail 'ownership marker did not authorize removal of Ix CLI payload'; fi
+[ ! -e "$ix_home/cli" ] || fail 'CLI payload was not removed despite valid ownership marker'
+[ ! -e "$ix_home/.cli-owner" ] || fail 'CLI ownership marker was not removed after payload removal'
+pass 'removes CLI payload using the canonical IX_HOME ownership marker'
+
 # A file named ix in the user's bin directory is not necessarily the launcher
 # installed by Ix. Preserve unrelated executables rather than deleting by name.
 home="$ROOT/foreign-launcher-home"
@@ -94,6 +138,18 @@ if ! run_uninstaller "$home" "$ix_home" env; then fail 'foreign-launcher uninsta
 [ -f "$home/.local/bin/ix" ] || fail 'unrelated user launcher was removed'
 grep -Fq 'user-owned command' "$home/.local/bin/ix" || fail 'unrelated user launcher was modified'
 pass 'preserves an unrelated regular executable named ix'
+
+# A directory named .ix/cli is not proof that Ix owns its contents. Without an
+# exact installer-generated launcher, preserve a foreign payload and report
+# incomplete cleanup rather than recursively deleting it by reserved path.
+home="$ROOT/foreign-cli-home"
+ix_home="$home/.ix"
+mkdir -p "$home/.local/bin" "$ix_home/cli"
+printf 'foreign user payload\n' > "$ix_home/cli/user-data.txt"
+if run_uninstaller "$home" "$ix_home" env > "$ROOT/foreign-cli-uninstall.log" 2>&1; then fail 'foreign CLI payload without an owned launcher was reported as removed'; fi
+[ -f "$ix_home/cli/user-data.txt" ] || fail 'foreign CLI payload was deleted without an ownership proof'
+grep -Fq 'no Ix-managed launcher proves ownership' "$ROOT/foreign-cli-uninstall.log" || fail 'uninstaller did not explain why the foreign CLI payload was preserved'
+pass 'preserves a foreign CLI payload when no Ix-managed launcher proves ownership'
 
 # A symlink at the same conventional name is also not an Ix-owned launcher.
 home="$ROOT/symlink-launcher-home"
@@ -142,7 +198,7 @@ pass 'refuses to inspect or remove a launcher through a symlinked parent'
 home="$ROOT/remove-data-home"
 ix_home="$home/.ix"
 mkdir -p "$ix_home/backend"
-printf 'compose\n' > "$ix_home/backend/docker-compose.yml"
+printf '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix\nservices: {}\n' > "$ix_home/backend/docker-compose.yml"
 if ! run_uninstaller "$home" "$ix_home" env IX_KEEP_DATA=0; then fail 'remove-data uninstall exited non-zero'; fi
 grep -Fq 'down -v' "$ROOT/docker.log" || fail 'IX_KEEP_DATA=0 did not request volume removal'
 pass 'IX_KEEP_DATA=0 requests Docker volume removal'
@@ -216,9 +272,14 @@ pass 'preserves a symlinked compose file and never passes it to Docker'
 home="$ROOT/nested-link-home"
 ix_home="$home/.ix"
 target="$ROOT/external-nested-data"
-mkdir -p "$ix_home/cli" "$target"
+mkdir -p "$home/.local/bin" "$ix_home/cli" "$target"
 printf 'protected\n' > "$target/user-data"
 ln -s "$target" "$ix_home/cli/linked-data"
+cat > "$home/.local/bin/ix" <<SHIM
+#!/bin/sh
+exec "$ix_home/cli/ix" "\$@"
+SHIM
+chmod +x "$home/.local/bin/ix"
 if ! run_uninstaller "$home" "$ix_home" env; then fail 'nested-link uninstall exited non-zero'; fi
 [ ! -e "$ix_home/cli" ] || fail 'CLI payload was not removed'
 [ -f "$target/user-data" ] || fail 'nested symlink target was deleted'
@@ -229,10 +290,42 @@ pass 'removes owned CLI tree without traversing nested symlink targets'
 home="$ROOT/docker-failure-home"
 ix_home="$home/.ix"
 mkdir -p "$ix_home/backend"
-printf 'compose\n' > "$ix_home/backend/docker-compose.yml"
+printf '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix\nservices: {}\n' > "$ix_home/backend/docker-compose.yml"
 rm -f "$ROOT/docker.log"
 if run_uninstaller "$home" "$ix_home" env IX_DOCKER_FAIL=1; then fail 'Docker failure was reported as success'; fi
 [ -f "$ix_home/backend/docker-compose.yml" ] || fail 'compose file was deleted after Docker failure'
 pass 'retains compose configuration and fails when Docker shutdown fails'
 
-printf '\nPOSIX_UNINSTALL_TESTS=13/13\n'
+# An IX_HOME whose parent is a symlink is just as unsafe as IX_HOME itself
+# being a symlink. The current leaf-only guard follows this path into the
+# external tree and removes its CLI payload.
+home="$ROOT/ancestor-link-home"
+external="$ROOT/external-home-target"
+ix_home="$home/linked/.ix"
+mkdir -p "$home" "$external/.ix/cli" "$external/.ix/backend"
+printf 'protected cli data\n' > "$external/.ix/cli/user-data"
+printf 'services: {}\n' > "$external/.ix/backend/docker-compose.yml"
+ln -s "$external" "$home/linked"
+rm -f "$ROOT/docker.log"
+if run_uninstaller "$home" "$ix_home" env; then fail 'IX_HOME below a symlinked ancestor was accepted'; fi
+[ -L "$home/linked" ] || fail 'symlinked IX_HOME ancestor was changed'
+[ -f "$external/.ix/cli/user-data" ] || fail 'CLI data below a symlinked IX_HOME ancestor was removed'
+[ -f "$external/.ix/backend/docker-compose.yml" ] || fail 'Compose file below a symlinked IX_HOME ancestor was removed'
+[ ! -f "$ROOT/docker.log" ] || fail 'Docker was invoked through a symlinked IX_HOME ancestor'
+pass 'refuses IX_HOME below a symlinked ancestor without touching its target'
+
+# Refuse to remove payload from an IX_HOME that other local users can modify.
+# This check runs before Docker, launcher, rc-file or payload cleanup.
+home="$ROOT/unsafe-mode-home"
+ix_home="$home/.ix"
+mkdir -p "$ix_home/cli"
+printf 'protected user data\n' > "$ix_home/cli/user-data"
+chmod 0777 "$ix_home"
+rm -f "$ROOT/docker.log"
+if run_uninstaller "$home" "$ix_home" env > "$ROOT/unsafe-mode.log" 2>&1; then fail 'group/world-writable IX_HOME was accepted'; fi
+[ -f "$ix_home/cli/user-data" ] || fail 'uninstaller removed payload from a group/world-writable IX_HOME'
+[ ! -f "$ROOT/docker.log" ] || fail 'Docker was invoked for a group/world-writable IX_HOME'
+grep -Fq 'group/world-writable or special-mode IX_HOME' "$ROOT/unsafe-mode.log" || fail 'uninstaller did not explain unsafe IX_HOME permissions'
+pass 'refuses cleanup from a group/world-writable IX_HOME and preserves its data'
+
+printf '\nPOSIX_UNINSTALL_TESTS=16/16\n'
