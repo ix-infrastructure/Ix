@@ -377,6 +377,32 @@ Build a bounded, deterministic context bundle for a symbol, file, or entity (or 
 | `--diff` | `<id>` | — | Diff a saved investigation against a fresh build of the same target |
 | `--list` | — | off | List saved investigations (no target, no backend) |
 
+### `ix cost`
+
+Coding-agent spend from the Claude Code and Codex transcripts on this machine, at list prices. Reads `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`) and `~/.codex/sessions` (or `$CODEX_HOME/sessions`); no network, no backend.
+
+Subcommands: `policy`.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--days` | `<n>` | `30` | Days of history to read |
+| `--project` | `<substring>` | — | Only projects whose directory (Claude Code) or working directory (Codex) contains this, ignoring case |
+| `--session` | `<id>` | — | Only the session with this id (or id prefix); a Claude Code session brings its subagents |
+| `--harness` | `claude\|codex\|all` | `all` | Which transcripts to read |
+| `--codex-prices` | `<list>` | `1,0.05,8` | Codex prices per million tokens as `input,cached,output`. The default is relative units, not dollars, and Codex is never added to Claude's dollars |
+| `--json` | — | off | Print the numbers as JSON: tokens, dollars, counts and model names, never anything said in a session |
+
+#### `ix cost policy`
+
+Replay the Claude Code main conversations and subagent transcripts under a 5-minute and a 1-hour prompt cache, and recommend each setting on its own: `"promptCacheTtl": "1h"` when per-token interactive main conversations would have been cheaper (a subscription already gets the 1-hour cache within plan usage, so for it the command reports the 5-minute replay instead), and `"subagentPromptCacheTtl": "1h"` when the subagents, which get the 5-minute cache on every plan, would have been. A setting is recommended only when its 1-hour replay is cheaper than both its 5-minute replay and what those transcripts recorded. A main conversation that wrote only 5-minute entries counts as per-token, so a subscription session run with `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` or `FORCE_PROMPT_CACHING_5M` lands there too. One that wrote 1-hour entries counts as a subscription unless the user asked for the 1-hour cache -- `promptCacheTtl` in `settings.json`, `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` or `ENABLE_PROMPT_CACHING_1H` in the environment or the settings' `env`, or a setting `--apply` wrote for a per-token user (recorded in `$IX_HOME/cost-policy.json`) -- in which case it is `1h (configured)`, and the report shows what the setting saves on those sessions. Options belong to the command they are typed after: `ix cost --days 7 policy --days 14` replays 14 days, and an `ix cost` filter after `policy` is an unknown option.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--days` | `<n>` | `30` | Days of history to replay |
+| `--apply` | — | off | Write each recommended setting (`promptCacheTtl`, `subagentPromptCacheTtl`) as `"1h"` into Claude Code's `settings.json`, each confirmed on its own (no other key changes; the old file is kept once as `settings.json.bak-ix-<time>`). A setting already in force is reported as already set; one the replay does not recommend is refused; exits 1 when nothing could be applied |
+| `--yes` | — | off | With `--apply`: apply without asking. Without it, `--apply` asks y/N for each setting on a terminal (Ctrl-C or end of input counts as no) and refuses when there is none. `--yes` without `--apply` is an error |
+| `--json` | — | off | Print the replay and the recommendation as JSON |
+
 ### `ix depends <symbol>`
 
 Show upstream dependents of the given entity (full tree by default).

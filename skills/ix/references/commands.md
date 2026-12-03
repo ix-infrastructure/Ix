@@ -154,6 +154,27 @@ above: a real run emits one `command` record per entry in each breakdown.)
 Reading a graph command's savings needs the backend up: the numbers come from
 `GET /v1/savings`, not from a local file.
 
+| Goal | Command | Example |
+|---|---|---|
+| What coding agents spent, from this machine's transcripts | `ix cost` | `ix cost --days 7 --harness claude` |
+| Prompt-cache lifetime for Claude Code | `ix cost policy` | `ix cost policy --apply` |
+
+`ix cost` needs no backend: it reads the Claude Code (`~/.claude/projects`) and
+Codex (`~/.codex/sessions`) transcripts on this machine and prices them at list
+prices — spend by model and how it splits between uncached input, cache reads,
+cache writes and output; rewrites after the cache expired; what made the
+context grow; tool output by kind; and how much output was hidden thinking.
+Codex is in relative units unless `--codex-prices` is given. `ix cost policy`
+replays the Claude Code main conversations and subagents under a 5-minute and
+a 1-hour prompt cache and decides two settings on their own:
+`"promptCacheTtl": "1h"` for per-token users whose interactive sessions would
+have been cheaper on it, and `"subagentPromptCacheTtl": "1h"` when the
+subagents (5-minute on every plan) would have been. `--apply` writes the
+recommended ones to `settings.json` after a backup, confirming each. Sessions on
+a 1-hour cache the user configured are labelled `1h (configured)`, not a
+subscription, and the report shows what the setting saves on them.
+`--json` carries numbers only, never transcript content.
+
 ## Notes & Sessions
 
 Answered by the local backend when Ix Pro is not installed, and by the active
