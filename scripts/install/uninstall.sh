@@ -225,7 +225,7 @@ if [ -d "$IX_HOME" ]; then
         warn "Refusing to uninstall: IX_HOME belongs to uid $IX_HOME_OWNER, not current uid $IX_CURRENT_UID: $IX_HOME"
         exit 1
       fi
-      IX_HOME_MODE_VALUE=$((IX_HOME_MODE))
+      IX_HOME_MODE_VALUE=$(printf '%d' "0$IX_HOME_MODE")
       if [ $((IX_HOME_MODE_VALUE & 07022)) -ne 0 ]; then
         warn "Refusing to uninstall from group/world-writable or special-mode IX_HOME: $IX_HOME (mode $IX_HOME_MODE)"
         exit 1

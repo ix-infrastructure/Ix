@@ -130,11 +130,9 @@ function Remove-IxTree($path) {
     $attributes = $entry.Attributes
     if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
-            # [IO.Directory]::Delete refuses or follows a junction; rmdir removes
-            # the reparse point itself and never its target (measured on the
-            # external-data fixture, which kept the junction).
-            & cmd.exe /c rmdir $path 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "could not unlink reparse point: $path" }
+            # Measured on a real junction: this unlinks the reparse point itself
+            # and leaves its target intact (link=False, target=True).
+            [IO.Directory]::Delete($path, $false)
         } else {
             [IO.File]::Delete($path)
         }
