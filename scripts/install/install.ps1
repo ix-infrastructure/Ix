@@ -36,6 +36,27 @@ $CliOwnerMarker = "Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix"
 $HealthUrl = "http://localhost:8090/v1/health"
 $NodeMinMajor = 22
 
+# One banner for every first-install surface. Generated from assets/logo.png by
+# ix-cli/scripts/generate-banner-art.mjs; banner.txt holds the reference copy
+# and banner-one-art.test.ts fails when these drift.
+# >>> ix-banner (generated from assets/logo.png — do not edit) >>>
+$IxBanner = @'
+                            ..
+                        ---..
+                  ==--------
+           ========= .  --
+      *****==   ...... --
+     ===**=------ ... =-     ##
+   ======***      .. ==      ##
+    ===    ***   -- ==       ##  ####  ###
+      ===    **=-- ==        ##   #######
+        ===    =-* =         **     ####
+          ==   -=*==         **    ####**
+           =====  *          **  ****  ****
+             ===
+'@
+# <<< ix-banner <<<
+
 # Installer payload/staging scratch files live under $IxHome. The small archive
 # preflight helper is the exception: it is downloaded to the OS temp directory
 # so it does not depend on the install destination it is about to validate.
@@ -527,12 +548,20 @@ function Get-BackendLatestVersion {
 
 # ==============================================================================
 
-Write-Host "`nIx Installer`n"
+Write-Host ""
+Write-Host $IxBanner
+Write-Host ""
 
 $Version = Resolve-Version
 $ArchiveVerifierUrl = "$GithubRaw/ix-cli/runtime/archive-safety.mjs"
 $ArchiveVerifier = Join-Path ([IO.Path]::GetTempPath()) "ix-archive-safety-$PID.mjs"
 Write-Host "Version: $Version"
+
+# A WSL distro is a separate Linux install with its own IX_HOME. Say so rather
+# than let a Windows install look like it covers the distro too.
+if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+    Write-Host "WSL: a Linux install is separate - run install.sh inside the distro"
+}
 
 # -- Node --
 Write-Host "`n-- Node.js --"

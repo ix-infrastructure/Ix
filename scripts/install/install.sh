@@ -171,6 +171,35 @@ HEALTH_URL="http://localhost:8090/v1/health"
 
 NODE_MIN_MAJOR=22
 
+# One banner for every first-install surface. Generated from assets/logo.png by
+# ix-cli/scripts/generate-banner-art.mjs; banner.txt holds the reference copy
+# and banner-one-art.test.ts fails when these drift.
+# >>> ix-banner (generated from assets/logo.png — do not edit) >>>
+IX_BANNER='
+                            ..
+                        ---..
+                  ==--------
+           ========= .  --
+      *****==   ...... --
+     ===**=------ ... =-     ##
+   ======***      .. ==      ##
+    ===    ***   -- ==       ##  ####  ###
+      ===    **=-- ==        ##   #######
+        ===    =-* =         **     ####
+          ==   -=*==         **    ####**
+           =====  *          **  ****  ****
+             ===
+'
+# <<< ix-banner <<<
+
+# WSL reports itself as Linux. Keep that (a distro must never fetch a Windows
+# artifact) and name the split explicitly: the Windows-side ix is a different
+# install with its own IX_HOME, not a view of this one.
+is_wsl() {
+  [ -n "${WSL_DISTRO_NAME:-}" ] && return 0
+  [ -r /proc/version ] && grep -qi microsoft /proc/version 2>/dev/null
+}
+
 # -- Windows / POSIX docker compose wrapper --
 #
 case "$(uname -s)" in
@@ -360,6 +389,10 @@ detect_platform() {
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   arch="$(uname -m)"
 
+  # WSL answers `linux`; force it rather than trusting a patched uname, so the
+  # archive chosen here is always the Linux one.
+  if is_wsl; then os="linux"; fi
+
   case "$os" in
     darwin)
       os="darwin"
@@ -387,16 +420,15 @@ detect_platform() {
 #  MAIN
 # ==============================================================================
 
-echo ""
-echo "╔══════════════════════════════════════════╗"
-echo "║       Ix — Install                ║"
-echo "╚══════════════════════════════════════════╝"
-echo ""
+printf '%s\n\n' "$IX_BANNER"
 
 VERSION=$(resolve_version) || err "Could not find the latest Ix release: GitHub did not answer. Set IX_VERSION=<version> to install a specific release."
 PLATFORM=$(detect_platform)
 echo "  Version:  $VERSION"
 echo "  Platform: $PLATFORM"
+if is_wsl; then
+  echo "  WSL:      ${WSL_DISTRO_NAME:-Linux} — the Windows-side ix is a separate install"
+fi
 
 # -- Step 0: System prerequisites --
 

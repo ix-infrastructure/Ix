@@ -4,40 +4,36 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { BANNER_ANSI, BANNER_ASCII } from "./banner-art.js";
+
 type RenderLogo = typeof import("../../runtime/render-logo.mjs")["renderLogo"];
 
 /**
- * The Ix logo as a terminal banner, rendered at print time from the packaged
- * assets/logo.png by the zero-dependency renderer in runtime/render-logo.mjs —
- * imported in-process (no subprocess, no spawn cost). The PNG is the only
- * maintained art; the terminal render is derived from it.
+ * The Ix logo as a terminal banner.
+ *
+ * The art is frozen into `banner-art.ts` at build time from the packaged
+ * `assets/logo.png` by `scripts/generate-banner-art.mjs`, so printing the
+ * banner needs no file read and no PNG decode. That matters in the one place
+ * it is most visible: `ix install` from a release archive, where the old
+ * runtime lookup found neither the renderer nor the asset and the banner
+ * silently degraded to a bare heading.
  *
  * Contract (mirrors emitSetupNotice):
  * - stderr-only surface: this returns a string for the caller to emit to
  *   stderr; it never writes to stdout (machine-readable output stays clean).
- * - absent-safe: a layout that did not ship the renderer or the asset is NOT
- *   an error — the loader below resolves to null and emitSetupNotice falls
- *   back to the plain text heading. The banner is decoration, never
- *   load-bearing. This is why the import is dynamic behind a probe: a static
- *   import of the renderer would crash this module at load time in any layout
- *   that copied dist/ without runtime/ + assets/ (e.g. the watch child
- *   runtime cache), turning a missing decoration into a broken CLI.
- * - honors NO_COLOR / TERM=dumb (the renderer itself resolves the mode): the
- *   no-color path renders the ASCII fallback, also fine to show.
- *
- * Where the inputs live: runtime/ + assets/ inside the package, beside the
- * compiled dist/cli/banner.js. The ESM specifier resolves relative to this
- * file identically in every layout that ships them — repo checkout, npm
- * tarball, and the release staging tree (which copies them explicitly, gated
- * in release.yml; the npm tarball is pinned by a test in
- * bootstrap-notice.test.ts). The probe checks the same package-relative
- * location, so it can only disagree with the import if the files vanish
- * between probe and import — in which case the catch degrades to null.
+ * - absent-safe: the frozen art always exists, so this returns null only if
+ *   the generated constant is empty — a build defect, not a layout quirk.
+ * - honours NO_COLOR / TERM=dumb / FORCE_COLOR=0: the ASCII copy is used and
+ *   carries no escapes.
+ * - one escape hatch for development: `IX_BANNER_DYNAMIC=1` re-renders from
+ *   `runtime/render-logo.mjs` + `assets/logo.png` when both are present, so a
+ *   logo edit can be previewed without regenerating.
  */
 let renderLogoFn: RenderLogo | null = null;
 try {
   const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
   if (
+    process.env.IX_BANNER_DYNAMIC === "1" &&
     existsSync(join(pkgDir, "runtime", "render-logo.mjs")) &&
     existsSync(join(pkgDir, "assets", "logo.png"))
   ) {
@@ -49,30 +45,49 @@ try {
 
 let cache: string | null | undefined;
 
+/**
+ * Whether to print the colour art. Mirrors `resolveColorMode` in
+ * `runtime/render-logo.mjs`, so the frozen and dynamic paths agree: an
+ * explicit no-colour signal wins, an explicit colour signal is honoured, and
+ * otherwise a declared TERM means colour.
+ */
+export function useColor(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (env.NO_COLOR || env.TERM === "dumb") return false;
+  if (env.FORCE_COLOR === "0") return false;
+  if ((env.COLORTERM ?? "").includes("truecolor") || env.FORCE_COLOR === "3") return true;
+  return Boolean(env.TERM) || Boolean(env.FORCE_COLOR);
+}
+
+/** Indent the art to align with the notice text block. */
+function indent(text: string): string {
+  return text
+    .replace(/\n$/, "")
+    .split("\n")
+    .map((line) => (line.trim() ? `  ${line}` : line))
+    .join("\n");
+}
+
 export function renderBanner(): string | null {
   // The setup notice prints at most once per run; the module-level cache makes
-  // a second call free without repeating the decode (~10ms in-process vs the
-  // subprocess + interpreter startup this replaced).
+  // a second call free.
   if (cache !== undefined) return cache;
-  if (!renderLogoFn) return (cache = null);
 
-  try {
-    const out = renderLogoFn({ width: 48, color: "auto" });
-    // renderLogo returns the ANSI string (or a JSON block when asked — never
-    // here). A render that produced no visible cells would silently corrupt
-    // the notice block; treat either as failure and fall back.
-    if (typeof out !== "string" || !out.trim()) return (cache = null);
-
-    // Indent the banner to align with the notice text block.
-    cache = out
-      .replace(/\n$/, "")
-      .split("\n")
-      .map((l) => (l.trim() ? `  ${l}` : l))
-      .join("\n");
-  } catch {
-    cache = null; // any decode/unsupported-asset failure: plain-text fallback
+  if (renderLogoFn) {
+    try {
+      const out = renderLogoFn({ width: 48, color: "auto" });
+      // renderLogo returns the ANSI string (or a JSON block when asked — never
+      // here). A render that produced no visible cells would silently corrupt
+      // the notice block; treat either as failure and use the frozen art.
+      if (typeof out === "string" && out.trim()) return (cache = indent(out));
+    } catch {
+      // Fall through to the frozen art.
+    }
   }
-  return cache;
+
+  const art = useColor() ? BANNER_ANSI : BANNER_ASCII;
+  return (cache = art.trim() ? indent(art) : null);
 }
 
 /** Test hook: reset the memoized banner result. */

@@ -380,15 +380,17 @@ describe("output stability (golden fixtures)", () => {
 // banner cache. A later renderBanner() call would only re-render (slower,
 // never wrong), but keeping it last means nothing after it pays that.
 describe("emitSetupNotice without the asset", () => {
-  it("falls back to the plain text heading when the asset is absent (absent-safe)", () => {
-    // A layout without the packaged asset must degrade to the old heading —
-    // never throw, never leave the notice block empty. The renderer reads the
-    // asset at call time, so renaming it exercises exactly that layout.
+  it("still prints the frozen banner when the asset is absent (absent-safe)", () => {
+    // The banner used to be rendered from assets/logo.png at print time, so a
+    // layout that shipped dist/ without the asset lost it — which is exactly
+    // the installed tree `ix install` runs from. The art is frozen into
+    // banner-art.ts now, so removing the asset must change nothing: no throw,
+    // no empty notice block, the same banner. The renderer still reads the
+    // asset when IX_BANNER_DYNAMIC is set, so renaming it exercises the old
+    // failure path that this contract now covers.
     // Within-file tests run sequentially and beforeAll awaited every
     // subprocess render, so the temporary rename is invisible to the other
-    // pins. The banner cache is cleared on both sides of the rename: before,
-    // so this render actually reads the (missing) asset; after, so the
-    // fallback is not left cached.
+    // pins. The banner cache is cleared on both sides of the rename.
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -396,10 +398,11 @@ describe("emitSetupNotice without the asset", () => {
     resetBannerCacheForTests();
     renameSync(LOGO_ASSET, assetBackup);
     try {
+      const withoutAsset = renderBanner();
+      expect(withoutAsset).not.toBeNull();
       emitSetupNotice(true, false, "ws");
       const stderrText = err.mock.calls.map((c) => String(c[0])).join("\n");
-      expect(stderrText).toContain("Ix");
-      expect(stderrText).not.toContain("▀");
+      expect(stderrText).toContain(withoutAsset!);
     } finally {
       renameSync(assetBackup, LOGO_ASSET);
       resetBannerCacheForTests();
