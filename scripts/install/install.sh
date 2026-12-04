@@ -155,7 +155,7 @@ case "$(uname -s)" in
       printf '  [error] IX_HOME must be owned by the current user (uid %s), but is owned by uid %s: %s\n' "$IX_CURRENT_UID" "$IX_HOME_OWNER" "$IX_HOME" >&2
       exit 1
     fi
-    IX_HOME_MODE_VALUE=$((0$IX_HOME_MODE))
+    IX_HOME_MODE_VALUE=$((IX_HOME_MODE))
     if [ $((IX_HOME_MODE_VALUE & 07022)) -ne 0 ]; then
       printf '  [error] IX_HOME must not be group/world writable or have special mode bits: %s (mode %s)\n' "$IX_HOME" "$IX_HOME_MODE" >&2
       exit 1
