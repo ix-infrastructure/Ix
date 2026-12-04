@@ -1,0 +1,126 @@
+{
+  "manifest_version": 1,
+  "wing": "ix_upstream",
+  "generated_at": "2026-12-04T17:04:28.380Z",
+  "corpus": {
+    "root": "corpora/ix-upstream-code-20261202",
+    "description": "staged snapshot of the upstream clone code directories (git archive export)",
+    "clone": {
+      "repository": "ix-infrastructure/Ix",
+      "commit": "9558f4e0e6013ab94adad9d3a1f8f5806c22e001",
+      "commit_present_at_this_pass": true,
+      "checkout_head_at_this_pass": "30f28b3c7f2771a7003af83b5be618a7913d447a"
+    },
+    "totals": {
+      "files": 336,
+      "bytes": 4535779
+    },
+    "directories": [
+      {
+        "path": "Formula",
+        "files": 1,
+        "bytes": 3359,
+        "present": true,
+        "excluded": false,
+        "reason": null
+      },
+      {
+        "path": "core-ingestion",
+        "files": 58,
+        "bytes": 749504,
+        "present": true,
+        "excluded": false,
+        "reason": null
+      },
+      {
+        "path": "ix-cli",
+        "files": 254,
+        "bytes": 3568502,
+        "present": true,
+        "excluded": false,
+        "reason": null
+      },
+      {
+        "path": "scripts",
+        "files": 16,
+        "bytes": 140457,
+        "present": true,
+        "excluded": false,
+        "reason": null
+      },
+      {
+        "path": "skills",
+        "files": 7,
+        "bytes": 73957,
+        "present": true,
+        "excluded": false,
+        "reason": null
+      }
+    ]
+  },
+  "crawl": {
+    "selected": 328,
+    "filed": 12,
+    "already_filed": 313,
+    "too_short": 3,
+    "drawers_filed": 203,
+    "unselected_by_class": 8,
+    "unselected_files": [
+      {
+        "path": "ix-cli/package-lock.json",
+        "class": "lockfile"
+      },
+      {
+        "path": "core-ingestion/package-lock.json",
+        "class": "lockfile"
+      },
+      {
+        "path": "core-ingestion/.npmrc",
+        "class": "dotfile"
+      },
+      {
+        "path": "ix-cli/.prettierignore",
+        "class": "dotfile"
+      },
+      {
+        "path": "core-ingestion/src/__tests__/__snapshots__/parseFile.test.ts.snap",
+        "class": "snapshot"
+      },
+      {
+        "path": "ix-cli/assets/logo.png",
+        "class": "binary-asset"
+      },
+      {
+        "path": "scripts/install/install.cmd",
+        "class": "shell-wrapper"
+      },
+      {
+        "path": "ix-cli/scripts/render-logo.d.mts",
+        "class": "type-declaration"
+      }
+    ],
+    "too_short_files": [
+      "core-ingestion/test-fixtures/mini-repo/src/Bar.ts",
+      "core-ingestion/test-fixtures/mini-repo/src/foo.ts",
+      "core-ingestion/test-fixtures/mini-repo/src/Main.scala"
+    ],
+    "source_logs": [
+      "mine-crawl-completion.log",
+      "mine-crawl-completion-rerun.log"
+    ]
+  },
+  "palace": {
+    "wing_drawers": 6598,
+    "measured_by": "mempalace status",
+    "measured_at": "2026-12-04T17:04:28.381Z"
+  },
+  "checks": {
+    "independent_recount_files": 336,
+    "independent_recount_bytes": 4535779,
+    "sum_files_equals_total": true,
+    "sum_bytes_equals_total": true,
+    "selected_plus_unselected_equals_total": true,
+    "filed_plus_already_plus_too_short_equals_selected": true,
+    "unselected_and_too_short_files_present": true
+  }
+}
