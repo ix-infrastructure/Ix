@@ -282,7 +282,9 @@ function inspectZipArchive(source, expectedRoot, destination) {
       let ancestor = destinationPath;
       while (true) {
         const info = lstatSync(ancestor);
-        if (info.isSymbolicLink()) reject(`ZIP extraction destination has a symlink component: ${ancestor}`);
+        // macOS reaches every TMPDIR through the system symlinks /var and /tmp,
+        // which are part of the platform rather than an attack on the destination.
+        if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") reject(`ZIP extraction destination has a symlink component: ${ancestor}`);
         const parent = dirname(ancestor);
         if (parent === ancestor) break;
         ancestor = parent;
