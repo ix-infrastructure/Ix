@@ -131,6 +131,15 @@ def synthesize(src: Path, dst: Path, old_version: str, new_version: str, target:
         with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
             for info in zin.infolist():
                 name = strip_root(info.filename, old_root, new_root)
+                if info.is_dir():
+                    # writestr(name, b"") deflates the empty payload into a
+                    # two-byte block, which the archive verifier correctly
+                    # rejects as a directory entry with data. Keep directories
+                    # stored, empty and mode-preserving.
+                    info.filename = name
+                    info.compress_type = zipfile.ZIP_STORED
+                    zout.writestr(info, b"")
+                    continue
                 data = zin.read(info)
                 if name == f"{new_root}/cli/package.json":
                     data = rewrite_package(data, new_version)
