@@ -590,6 +590,7 @@ jobs:
           [[ -n "$version" ]] || { echo "::error::could not derive version from $archive"; exit 1; }
           py=python3
           command -v python3 >/dev/null 2>&1 || py=python
+          "$py" scripts/install/release_archive_e2e_test.py
           "$py" scripts/install/release-archive-e2e.py \
             --archive "$archive" \
             --version "$version" \
