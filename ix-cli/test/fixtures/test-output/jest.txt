@@ -1,0 +1,147 @@
+FAIL test/calc.test.js
+  add
+    ✓ adds 0 and 1 (1 ms)
+    ✓ adds 1 and 2 (1 ms)
+    ✓ adds 2 and 3
+    ✓ adds 3 and 4 (1 ms)
+    ✓ adds 4 and 5
+    ✓ adds 5 and 6 (1 ms)
+    ✓ adds 6 and 7
+    ✓ adds 7 and 8
+    ✓ adds 8 and 9
+    ✓ adds 9 and 10 (1 ms)
+    ✓ adds 10 and 11
+    ✓ adds 11 and 12 (1 ms)
+    ✓ adds 12 and 13
+    ✓ adds 13 and 14
+    ✓ adds 14 and 15 (1 ms)
+    ✓ adds 15 and 16
+    ✓ adds 16 and 17
+    ✓ adds 17 and 18 (1 ms)
+    ✓ adds 18 and 19
+    ✓ adds 19 and 20
+    ✓ adds 20 and 21 (1 ms)
+    ✓ adds 21 and 22
+    ✓ adds 22 and 23
+    ✓ adds 23 and 24 (1 ms)
+    ✓ adds 24 and 25
+    ✓ adds 25 and 26
+    ✓ adds 26 and 27
+    ✓ adds 27 and 28
+    ✓ adds 28 and 29
+    ✓ adds 29 and 30
+    ✓ adds 30 and 31 (1 ms)
+    ✓ adds 31 and 32
+    ✓ adds 32 and 33
+    ✓ adds 33 and 34
+    ✓ adds 34 and 35 (1 ms)
+    ✓ adds 35 and 36
+    ✓ adds 36 and 37
+    ✓ adds 37 and 38
+    ✓ adds 38 and 39
+    ✓ adds 39 and 40
+    ✓ adds 40 and 41 (1 ms)
+    ✓ adds 41 and 42
+    ✓ adds 42 and 43 (37 ms)
+    ✓ adds 43 and 44
+    ✓ adds 44 and 45
+    ✓ adds 45 and 46
+    ✓ adds 46 and 47
+    ✓ adds 47 and 48
+    ✓ adds 48 and 49
+    ✓ adds 49 and 50
+    ✓ adds 50 and 51 (1 ms)
+    ✓ adds 51 and 52
+    ✓ adds 52 and 53
+    ✓ adds 53 and 54
+    ✓ adds 54 and 55
+    ✓ adds 55 and 56
+    ✓ adds 56 and 57 (1 ms)
+    ✓ adds 57 and 58
+    ✓ adds 58 and 59
+    ✓ adds 59 and 60
+    ✓ adds 60 and 61
+    ✓ adds 61 and 62
+    ✓ adds 62 and 63 (1 ms)
+    ✓ adds 63 and 64
+    ✓ adds 64 and 65
+    ✓ adds 65 and 66
+    ✓ adds 66 and 67
+    ✓ adds 67 and 68
+    ✓ adds 68 and 69
+    ✓ adds 69 and 70
+    ✓ adds 70 and 71
+    ✓ adds 71 and 72
+    ✓ adds 72 and 73
+    ✓ adds 73 and 74
+    ✓ adds 74 and 75 (1 ms)
+    ✓ adds 75 and 76
+    ✓ adds 76 and 77
+    ✓ adds 77 and 78
+    ✓ adds 78 and 79
+    ✓ adds 79 and 80
+    ✓ adds 80 and 81 (1 ms)
+    ✓ adds 81 and 82
+    ✓ adds 82 and 83
+    ✓ adds 83 and 84
+    ✓ adds 84 and 85
+    ✓ adds 85 and 86
+    ✓ adds 86 and 87
+    ✓ adds 87 and 88
+    ✓ adds 88 and 89
+    ✓ adds 89 and 90
+    ✓ adds 90 and 91
+    ✓ adds 91 and 92
+    ✓ adds 92 and 93
+    ✓ adds 93 and 94
+    ✓ adds 94 and 95
+    ✓ adds 95 and 96 (1 ms)
+    ✓ adds 96 and 97
+    ✓ adds 97 and 98
+    ✓ adds 98 and 99
+    ✓ adds 99 and 100
+    ✕ adds large numbers (2 ms)
+  loadConfig
+    ✓ reads the name
+    ✕ reads a config with a trailing comma (1 ms)
+  total
+    ✓ sums prices
+
+  ● add › adds large numbers
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 151
+    Received: 152
+
+       8 |   }
+       9 |   test("adds large numbers", () => {
+    > 10 |     expect(add(150, 1)).toBe(151);
+         |                         ^
+      11 |   });
+      12 | });
+      13 |
+
+      at Object.toBe (test/calc.test.js:10:25)
+
+  ● loadConfig › reads a config with a trailing comma
+
+    SyntaxError: Expected double-quoted property name in JSON at position 12 (line 1 column 13)
+        at JSON.parse (<anonymous>)
+
+      4 |
+      5 | function loadConfig(text) {
+    > 6 |   const parsed = JSON.parse(text);
+        |                       ^
+      7 |   return { name: parsed.name, size: parsed.size ?? 0 };
+      8 | }
+      9 |
+
+      at parse (src/calc.js:6:23)
+      at Object.loadConfig (test/calc.test.js:19:12)
+
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 102 passed, 104 total
+Snapshots:   0 total
+Time:        0.379 s
+Ran all test suites matching test/calc.test.js.

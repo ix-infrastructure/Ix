@@ -1,0 +1,60 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work
+configfile: pytest.ini
+testpaths: tests
+collected 103 items
+
+tests/test_calc.py ..................................................... [ 51%]
+...............................................F.F                       [100%]
+
+=================================== FAILURES ===================================
+____________________________ test_add_large_numbers ____________________________
+
+    def test_add_large_numbers():
+>       assert add(150, 1) == 151
+E       assert 152 == 151
+E        +  where 152 = add(150, 1)
+
+tests/test_calc.py:12: AssertionError
+_______________________ test_load_config_trailing_comma ________________________
+
+    def test_load_config_trailing_comma():
+>       assert load_config('{"name": "a",}')["name"] == "a"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_calc.py:20: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+calc/__init__.py:9: in load_config
+    parsed = json.loads(text)
+             ^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.12/json/__init__.py:346: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.12/json/decoder.py:338: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <json.decoder.JSONDecoder object at 0x7f3014507290>, s = '{"name": "a",}'
+idx = 0
+
+    def raw_decode(self, s, idx=0):
+        """Decode a JSON document from ``s`` (a ``str`` beginning with
+        a JSON document) and return a 2-tuple of the Python
+        representation and the index in ``s`` where the document ended.
+    
+        This can be used to decode a JSON document from a string that may
+        have extraneous data at the end.
+    
+        """
+        try:
+>           obj, end = self.scan_once(s, idx)
+                       ^^^^^^^^^^^^^^^^^^^^^^
+E           json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 14 (char 13)
+
+/usr/local/lib/python3.12/json/decoder.py:354: JSONDecodeError
+=========================== short test summary info ============================
+FAILED tests/test_calc.py::test_add_large_numbers - assert 152 == 151
+FAILED tests/test_calc.py::test_load_config_trailing_comma - json.decoder.JSO...
+======================== 2 failed, 101 passed in 0.06s =========================
