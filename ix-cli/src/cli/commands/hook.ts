@@ -4,19 +4,20 @@ import type { Command } from "commander";
 import { parseBudgetOption } from "../options.js";
 import { DEFAULT_TOKEN_BUDGET } from "../around.js";
 import { runAutoMapProcess } from "../hook/auto-map.js";
+import { runTestOutputProcess } from "../hook/claude-test-output.js";
 import { runHookProcess } from "../hook/entry.js";
 
 /**
  * `ix hook <agent-event>`: entry points an agent harness runs on its own
  * events. One subcommand per (harness, event), because each harness has its
  * own stdin and stdout contract; `claude-post-edit` is Claude Code's
- * PostToolUse for Edit / MultiEdit / Write. `auto-map` serves every host,
- * told apart by `--host`.
+ * PostToolUse for Edit / MultiEdit / Write, `claude-test-output` its
+ * PostToolUse for Bash. `auto-map` serves every host, told apart by `--host`.
  */
 export function registerHookCommand(program: Command): void {
   const hook = program
     .command("hook")
-    .description("Entry points for agent hooks (Claude Code PostToolUse: claude-post-edit; any host: auto-map)");
+    .description("Entry points for agent hooks (Claude Code PostToolUse: claude-post-edit, claude-test-output; any host: auto-map)");
 
   hook
     .command("claude-post-edit")
@@ -79,5 +80,37 @@ Codex, .codex/hooks.json:
     // Normally never reached: main.ts dispatches this before the CLI loads.
     .action(async (opts: { host?: string; root?: string }) => {
       await runAutoMapProcess(opts);
+    });
+
+  hook
+    .command("claude-test-output")
+    .description("Claude Code PostToolUse hook: shorten a long test run's output to its failures and summary")
+    .addHelpText("after", `
+Reads Claude Code's PostToolUse JSON for a Bash call on stdin. When the
+command is a test run (vitest, jest, mocha, node --test, pytest, go test,
+cargo test, Maven/Gradle/sbt with a test goal, npm/pnpm/yarn test scripts;
+after any cd ... &&, variable assignments, npx or python -m) and its output
+is longer than IX_TEST_OUTPUT_MIN_CHARS (default 4000), it saves the whole
+output under IX_HOOK_STATE_DIR (default <IX_HOME>/hook-state)/test-logs
+(mode 0600, dropped after a week) and prints
+{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":
+{"stdout":"...","stderr":"","interrupted":<as run>,"isImage":false}}}: each
+failing test's name, assertion or error message and the stack frames in the
+project's own files (at most 10 failures, 5 frames each), the runner's
+summary lines, and a last line naming the full log. Output it cannot shorten
+by at least 30%, any other command and any error print nothing, so the
+original output stands. Always exits 0. IX_TEST_OUTPUT=off turns it off.
+IX_HOOK_DEBUG=1 says why on stderr; IX_HOOK_LOG=<file> appends one JSON line
+per test run (compacted, short, no_savings, no_log, no_output, error).
+
+It can sit on the same Bash matcher as claude-post-edit: that one adds
+context after an edit, this one replaces a test run's output.
+
+.claude/settings.json:
+  {"hooks":{"PostToolUse":[{"matcher":"Bash",
+    "hooks":[{"type":"command","command":"ix hook claude-test-output"}]}]}}`)
+    // Normally never reached: main.ts dispatches this before the CLI loads.
+    .action(async () => {
+      await runTestOutputProcess();
     });
 }

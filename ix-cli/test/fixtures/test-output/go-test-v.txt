@@ -1,0 +1,226 @@
+=== RUN   TestAdd
+=== RUN   TestAdd/adds_0
+=== RUN   TestAdd/adds_1
+=== RUN   TestAdd/adds_2
+=== RUN   TestAdd/adds_3
+=== RUN   TestAdd/adds_4
+=== RUN   TestAdd/adds_5
+=== RUN   TestAdd/adds_6
+=== RUN   TestAdd/adds_7
+=== RUN   TestAdd/adds_8
+=== RUN   TestAdd/adds_9
+=== RUN   TestAdd/adds_10
+=== RUN   TestAdd/adds_11
+=== RUN   TestAdd/adds_12
+=== RUN   TestAdd/adds_13
+=== RUN   TestAdd/adds_14
+=== RUN   TestAdd/adds_15
+=== RUN   TestAdd/adds_16
+=== RUN   TestAdd/adds_17
+=== RUN   TestAdd/adds_18
+=== RUN   TestAdd/adds_19
+=== RUN   TestAdd/adds_20
+=== RUN   TestAdd/adds_21
+=== RUN   TestAdd/adds_22
+=== RUN   TestAdd/adds_23
+=== RUN   TestAdd/adds_24
+=== RUN   TestAdd/adds_25
+=== RUN   TestAdd/adds_26
+=== RUN   TestAdd/adds_27
+=== RUN   TestAdd/adds_28
+=== RUN   TestAdd/adds_29
+=== RUN   TestAdd/adds_30
+=== RUN   TestAdd/adds_31
+=== RUN   TestAdd/adds_32
+=== RUN   TestAdd/adds_33
+=== RUN   TestAdd/adds_34
+=== RUN   TestAdd/adds_35
+=== RUN   TestAdd/adds_36
+=== RUN   TestAdd/adds_37
+=== RUN   TestAdd/adds_38
+=== RUN   TestAdd/adds_39
+=== RUN   TestAdd/adds_40
+=== RUN   TestAdd/adds_41
+=== RUN   TestAdd/adds_42
+=== RUN   TestAdd/adds_43
+=== RUN   TestAdd/adds_44
+=== RUN   TestAdd/adds_45
+=== RUN   TestAdd/adds_46
+=== RUN   TestAdd/adds_47
+=== RUN   TestAdd/adds_48
+=== RUN   TestAdd/adds_49
+=== RUN   TestAdd/adds_50
+=== RUN   TestAdd/adds_51
+=== RUN   TestAdd/adds_52
+=== RUN   TestAdd/adds_53
+=== RUN   TestAdd/adds_54
+=== RUN   TestAdd/adds_55
+=== RUN   TestAdd/adds_56
+=== RUN   TestAdd/adds_57
+=== RUN   TestAdd/adds_58
+=== RUN   TestAdd/adds_59
+=== RUN   TestAdd/adds_60
+=== RUN   TestAdd/adds_61
+=== RUN   TestAdd/adds_62
+=== RUN   TestAdd/adds_63
+=== RUN   TestAdd/adds_64
+=== RUN   TestAdd/adds_65
+=== RUN   TestAdd/adds_66
+=== RUN   TestAdd/adds_67
+=== RUN   TestAdd/adds_68
+=== RUN   TestAdd/adds_69
+=== RUN   TestAdd/adds_70
+=== RUN   TestAdd/adds_71
+=== RUN   TestAdd/adds_72
+=== RUN   TestAdd/adds_73
+=== RUN   TestAdd/adds_74
+=== RUN   TestAdd/adds_75
+=== RUN   TestAdd/adds_76
+=== RUN   TestAdd/adds_77
+=== RUN   TestAdd/adds_78
+=== RUN   TestAdd/adds_79
+=== RUN   TestAdd/adds_80
+=== RUN   TestAdd/adds_81
+=== RUN   TestAdd/adds_82
+=== RUN   TestAdd/adds_83
+=== RUN   TestAdd/adds_84
+=== RUN   TestAdd/adds_85
+=== RUN   TestAdd/adds_86
+=== RUN   TestAdd/adds_87
+=== RUN   TestAdd/adds_88
+=== RUN   TestAdd/adds_89
+=== RUN   TestAdd/adds_90
+=== RUN   TestAdd/adds_91
+=== RUN   TestAdd/adds_92
+=== RUN   TestAdd/adds_93
+=== RUN   TestAdd/adds_94
+=== RUN   TestAdd/adds_95
+=== RUN   TestAdd/adds_96
+=== RUN   TestAdd/adds_97
+=== RUN   TestAdd/adds_98
+=== RUN   TestAdd/adds_99
+--- PASS: TestAdd (0.00s)
+    --- PASS: TestAdd/adds_0 (0.00s)
+    --- PASS: TestAdd/adds_1 (0.00s)
+    --- PASS: TestAdd/adds_2 (0.00s)
+    --- PASS: TestAdd/adds_3 (0.00s)
+    --- PASS: TestAdd/adds_4 (0.00s)
+    --- PASS: TestAdd/adds_5 (0.00s)
+    --- PASS: TestAdd/adds_6 (0.00s)
+    --- PASS: TestAdd/adds_7 (0.00s)
+    --- PASS: TestAdd/adds_8 (0.00s)
+    --- PASS: TestAdd/adds_9 (0.00s)
+    --- PASS: TestAdd/adds_10 (0.00s)
+    --- PASS: TestAdd/adds_11 (0.00s)
+    --- PASS: TestAdd/adds_12 (0.00s)
+    --- PASS: TestAdd/adds_13 (0.00s)
+    --- PASS: TestAdd/adds_14 (0.00s)
+    --- PASS: TestAdd/adds_15 (0.00s)
+    --- PASS: TestAdd/adds_16 (0.00s)
+    --- PASS: TestAdd/adds_17 (0.00s)
+    --- PASS: TestAdd/adds_18 (0.00s)
+    --- PASS: TestAdd/adds_19 (0.00s)
+    --- PASS: TestAdd/adds_20 (0.00s)
+    --- PASS: TestAdd/adds_21 (0.00s)
+    --- PASS: TestAdd/adds_22 (0.00s)
+    --- PASS: TestAdd/adds_23 (0.00s)
+    --- PASS: TestAdd/adds_24 (0.00s)
+    --- PASS: TestAdd/adds_25 (0.00s)
+    --- PASS: TestAdd/adds_26 (0.00s)
+    --- PASS: TestAdd/adds_27 (0.00s)
+    --- PASS: TestAdd/adds_28 (0.00s)
+    --- PASS: TestAdd/adds_29 (0.00s)
+    --- PASS: TestAdd/adds_30 (0.00s)
+    --- PASS: TestAdd/adds_31 (0.00s)
+    --- PASS: TestAdd/adds_32 (0.00s)
+    --- PASS: TestAdd/adds_33 (0.00s)
+    --- PASS: TestAdd/adds_34 (0.00s)
+    --- PASS: TestAdd/adds_35 (0.00s)
+    --- PASS: TestAdd/adds_36 (0.00s)
+    --- PASS: TestAdd/adds_37 (0.00s)
+    --- PASS: TestAdd/adds_38 (0.00s)
+    --- PASS: TestAdd/adds_39 (0.00s)
+    --- PASS: TestAdd/adds_40 (0.00s)
+    --- PASS: TestAdd/adds_41 (0.00s)
+    --- PASS: TestAdd/adds_42 (0.00s)
+    --- PASS: TestAdd/adds_43 (0.00s)
+    --- PASS: TestAdd/adds_44 (0.00s)
+    --- PASS: TestAdd/adds_45 (0.00s)
+    --- PASS: TestAdd/adds_46 (0.00s)
+    --- PASS: TestAdd/adds_47 (0.00s)
+    --- PASS: TestAdd/adds_48 (0.00s)
+    --- PASS: TestAdd/adds_49 (0.00s)
+    --- PASS: TestAdd/adds_50 (0.00s)
+    --- PASS: TestAdd/adds_51 (0.00s)
+    --- PASS: TestAdd/adds_52 (0.00s)
+    --- PASS: TestAdd/adds_53 (0.00s)
+    --- PASS: TestAdd/adds_54 (0.00s)
+    --- PASS: TestAdd/adds_55 (0.00s)
+    --- PASS: TestAdd/adds_56 (0.00s)
+    --- PASS: TestAdd/adds_57 (0.00s)
+    --- PASS: TestAdd/adds_58 (0.00s)
+    --- PASS: TestAdd/adds_59 (0.00s)
+    --- PASS: TestAdd/adds_60 (0.00s)
+    --- PASS: TestAdd/adds_61 (0.00s)
+    --- PASS: TestAdd/adds_62 (0.00s)
+    --- PASS: TestAdd/adds_63 (0.00s)
+    --- PASS: TestAdd/adds_64 (0.00s)
+    --- PASS: TestAdd/adds_65 (0.00s)
+    --- PASS: TestAdd/adds_66 (0.00s)
+    --- PASS: TestAdd/adds_67 (0.00s)
+    --- PASS: TestAdd/adds_68 (0.00s)
+    --- PASS: TestAdd/adds_69 (0.00s)
+    --- PASS: TestAdd/adds_70 (0.00s)
+    --- PASS: TestAdd/adds_71 (0.00s)
+    --- PASS: TestAdd/adds_72 (0.00s)
+    --- PASS: TestAdd/adds_73 (0.00s)
+    --- PASS: TestAdd/adds_74 (0.00s)
+    --- PASS: TestAdd/adds_75 (0.00s)
+    --- PASS: TestAdd/adds_76 (0.00s)
+    --- PASS: TestAdd/adds_77 (0.00s)
+    --- PASS: TestAdd/adds_78 (0.00s)
+    --- PASS: TestAdd/adds_79 (0.00s)
+    --- PASS: TestAdd/adds_80 (0.00s)
+    --- PASS: TestAdd/adds_81 (0.00s)
+    --- PASS: TestAdd/adds_82 (0.00s)
+    --- PASS: TestAdd/adds_83 (0.00s)
+    --- PASS: TestAdd/adds_84 (0.00s)
+    --- PASS: TestAdd/adds_85 (0.00s)
+    --- PASS: TestAdd/adds_86 (0.00s)
+    --- PASS: TestAdd/adds_87 (0.00s)
+    --- PASS: TestAdd/adds_88 (0.00s)
+    --- PASS: TestAdd/adds_89 (0.00s)
+    --- PASS: TestAdd/adds_90 (0.00s)
+    --- PASS: TestAdd/adds_91 (0.00s)
+    --- PASS: TestAdd/adds_92 (0.00s)
+    --- PASS: TestAdd/adds_93 (0.00s)
+    --- PASS: TestAdd/adds_94 (0.00s)
+    --- PASS: TestAdd/adds_95 (0.00s)
+    --- PASS: TestAdd/adds_96 (0.00s)
+    --- PASS: TestAdd/adds_97 (0.00s)
+    --- PASS: TestAdd/adds_98 (0.00s)
+    --- PASS: TestAdd/adds_99 (0.00s)
+=== RUN   TestAddLarge
+    calc_test.go:20: Add(150, 1) = 152, want 151
+--- FAIL: TestAddLarge (0.00s)
+=== RUN   TestFirstWordEmpty
+--- FAIL: TestFirstWordEmpty (0.00s)
+panic: runtime error: index out of range [0] with length 0 [recovered, repanicked]
+
+goroutine 108 [running]:
+testing.tRunner.func1.2({0x6cb060, 0x5d385dac078})
+	/usr/local/go/src/testing/testing.go:2125 +0x232
+testing.tRunner.func1()
+	/usr/local/go/src/testing/testing.go:2128 +0x329
+panic({0x6cb060?, 0x5d385dac078?})
+	/usr/local/go/src/runtime/panic.go:859 +0x125
+example.com/calcdemo/calc.FirstWord(...)
+	/work/calc/calc.go:13
+example.com/calcdemo/calc.TestFirstWordEmpty(0x5d385f56b48)
+	/work/calc/calc_test.go:25 +0x7d
+testing.tRunner(0x5d385f56b48, 0x6d67c8)
+	/usr/local/go/src/testing/testing.go:2195 +0xea
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:2260 +0x4d4
+FAIL	example.com/calcdemo/calc	0.005s
+FAIL

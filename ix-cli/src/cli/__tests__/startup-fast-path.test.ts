@@ -253,6 +253,15 @@ describe("the CLI loads only the command it runs", () => {
     expect(await commandModulesLoaded(["hook", "claude-post-edit"], {}, "{}")).toEqual([]);
   }, 60_000);
 
+  it.concurrent("ix hook claude-test-output loads no command module", async () => {
+    const payload = JSON.stringify({
+      session_id: "s", cwd: "/work", hook_event_name: "PostToolUse", tool_name: "Bash",
+      tool_input: { command: "npx vitest run" },
+      tool_response: { stdout: " FAIL  a.test.ts > x\nAssertionError: no\n".repeat(400), stderr: "", interrupted: false, isImage: false },
+    });
+    expect(await commandModulesLoaded(["hook", "claude-test-output"], {}, payload)).toEqual([]);
+  }, 60_000);
+
   it.concurrent("ix capabilities --format json loads no command module", async () => {
     expect(await commandModulesLoaded(["capabilities", "--format", "json"])).toEqual([]);
   }, 60_000);
@@ -318,7 +327,7 @@ describe("the fast and full paths answer identically", () => {
       schema: "ix-capabilities/1",
       version: VERSION,
       pro: { available: false, state: "absent" },
-      hooks: ["claude-post-edit", "auto-map"],
+      hooks: ["claude-post-edit", "auto-map", "claude-test-output"],
     });
   }, 60_000);
 

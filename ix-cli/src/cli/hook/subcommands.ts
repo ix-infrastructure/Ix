@@ -22,6 +22,10 @@ export const HOOK_SUBCOMMANDS: Readonly<Record<string, HookRunner>> = Object.fre
     const { parseAutoMapArgs, runAutoMapProcess } = await import("./auto-map.js");
     await runAutoMapProcess(parseAutoMapArgs(argv));
   },
+  "claude-test-output": async () => {
+    const { runTestOutputProcess } = await import("./claude-test-output.js");
+    await runTestOutputProcess();
+  },
 });
 
 /** The runner for `ix hook <name>`, or undefined when `name` is not a hook subcommand. */
