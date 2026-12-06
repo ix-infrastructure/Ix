@@ -100,11 +100,13 @@ describe("classifyChange", () => {
       .not.toBe("removed");
   });
 
-  it("an enum constant or an interface member that is not a definition of its own is `members`", () => {
+  it("an enum constant added or removed, or an interface member changed, that is not a definition of its own is `members`", () => {
     const before = ["export enum Color {", "  Red,", "  Green,", "}"];
     const after = ["export enum Color {", "  Red,", "  Green,", "  Blue,", "}"];
     expect(classify(before, after, { name: "Color", declarations: [3, 4] }))
       .toEqual({ kind: "members", before: [], after: ["Blue,"] });
+    expect(classify(before, ["export enum Color {", "  Red,", "}"], { name: "Color", declarations: [2, 2] }))
+      .toEqual({ kind: "members", before: ["Green,"], after: [] });
     const iface = ["interface Shape {", "  area(): number;", "}"];
     expect(classify(iface, ["interface Shape {", "  area(scale: number): number;", "}"], { name: "Shape", declarations: [2, 2] }))
       .toEqual({ kind: "members", before: ["area(): number;"], after: ["area(scale: number): number;"] });
