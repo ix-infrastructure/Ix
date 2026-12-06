@@ -4,13 +4,20 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Only the interface suite at the end runs the real `gatherAround`, over a mocked backend.
+vi.mock("../resolve.js", async (orig) => ({
+  ...(await orig<typeof import("../resolve.js")>()),
+  ensureReadScope: vi.fn(async () => undefined),
+  activeReadScope: () => ({ workspaceId: "ws-test" }),
+}));
 
 import { answerWithin, parseHookArgs, runPostEditHook, type EntryDeps } from "../hook/entry.js";
 import { postToolUseOutput, withDeadline } from "../hook/io.js";
-import { fingerprint, loadState, parseUnifiedDiff, pruneStates, statePath } from "../hook/session.js";
-import { HOOK_CAPS, reportToolEdit, summarize, type PostToolUseInput } from "../hook/claude-post-edit.js";
-import { estimateTokens, type AroundRequest, type AroundResult, type AroundSymbol } from "../around.js";
+import { fingerprint, loadState, parseUnifiedDiff, pruneStates, saveState, statePath } from "../hook/session.js";
+import { HOOK_CAPS, INTERFACE_CAPS, reportToolEdit, summarize, type PostToolUseInput } from "../hook/claude-post-edit.js";
+import { estimateTokens, gatherAround, type AroundRequest, type AroundResult, type AroundSymbol } from "../around.js";
 import { WorkspaceNotMappedError } from "../errors.js";
 
 // ── Diff parsing ────────────────────────────────────────────────────────────
@@ -57,12 +64,15 @@ describe("parseUnifiedDiff", () => {
     expect(files[0]).toEqual({
       oldPath: "src/a.ts", newPath: "src/a.ts",
       oldRanges: [{ start: 2, end: 2 }, { start: 10, end: 11, insertion: true }, { start: 20, end: 22 }],
+      newRanges: [{ start: 2, end: 2 }, { start: 11, end: 12 }, { start: 21, end: 22, insertion: true }],
     });
   });
 
   it("keeps a deleted file (its symbols had dependents) and a new file without an old path", () => {
     const files = parseUnifiedDiff(diff);
-    expect(files[1]).toEqual({ oldPath: "src/gone.ts", newPath: undefined, oldRanges: [{ start: 1, end: 2 }] });
+    expect(files[1]).toEqual({
+      oldPath: "src/gone.ts", newPath: undefined, oldRanges: [{ start: 1, end: 2 }], newRanges: [{ start: 1, end: 1, insertion: true }],
+    });
     expect(files[2].oldPath).toBeUndefined();
   });
 
@@ -82,7 +92,7 @@ describe("parseUnifiedDiff", () => {
       "+++ select 2",
       "+x = 2",
     ].join("\n"));
-    expect(files).toEqual([{ oldPath: "src/q.py", newPath: "src/q.py", oldRanges: [{ start: 3, end: 4 }] }]);
+    expect(files).toEqual([{ oldPath: "src/q.py", newPath: "src/q.py", oldRanges: [{ start: 3, end: 4 }], newRanges: [{ start: 3, end: 4 }] }]);
   });
 });
 
@@ -161,11 +171,14 @@ function deps(calls: AroundRequest[], over: Partial<EntryDeps> = {}): EntryDeps 
   return { gather: fakeGather(calls), chdir: () => {}, workspaceRoot: () => repo, ...over };
 }
 
-const run = (raw: string, d: EntryDeps) => runPostEditHook(raw, { env: { IX_HOOK_STATE_DIR: stateDir } }, d);
+// These suites pin the report on every edited symbol, which IX_HOOK_REPORT=all
+// keeps; the default (interface changes only) is tested further down.
+const ALL = { IX_HOOK_REPORT: "all" };
+const run = (raw: string, d: EntryDeps) => runPostEditHook(raw, { env: { IX_HOOK_STATE_DIR: stateDir, ...ALL } }, d);
 const context = (out: string | undefined) => JSON.parse(out!).hookSpecificOutput.additionalContext as string;
 const edit = (from: string, to: string) => writeFileSync(join(repo, "src/lib.js"), LIB.replace(from, to));
 
-describe("runPostEditHook: the diff path", () => {
+describe("runPostEditHook: the diff path (IX_HOOK_REPORT=all)", () => {
   it("reports an edit made through Bash, located by the old side in HEAD's text", async () => {
     edit("  return y * 2;", "  const z = y * 2;\n  return z;");
     const calls: AroundRequest[] = [];
@@ -265,7 +278,7 @@ describe("runPostEditHook: the diff path", () => {
   it("prints nothing when the backend is down, the workspace unmapped, or the file not in the graph", async () => {
     edit("  return y * 2;", "  return y * 3;");
     for (const err of [new TypeError("fetch failed"), new WorkspaceNotMappedError(repo), new Error("not in graph")]) {
-      const out = await runPostEditHook(bash(`s-${err.message}`), { env: { IX_HOOK_STATE_DIR: stateDir } },
+      const out = await runPostEditHook(bash(`s-${err.message}`), { env: { IX_HOOK_STATE_DIR: stateDir, ...ALL } },
         { chdir: () => {}, workspaceRoot: () => repo, gather: vi.fn(async () => { throw err; }) });
       expect(out).toBeUndefined();
     }
@@ -281,7 +294,7 @@ describe("runPostEditHook: the diff path", () => {
     edit("  return y * 2;", "  return y * 3;");
     const calls: AroundRequest[] = [];
     const chdir = vi.fn();
-    const out = await runPostEditHook(bash(), { graphRoot: "/graph", worktree: repo, env: { IX_HOOK_STATE_DIR: stateDir } },
+    const out = await runPostEditHook(bash(), { graphRoot: "/graph", worktree: repo, env: { IX_HOOK_STATE_DIR: stateDir, ...ALL } },
       { ...deps(calls), chdir, workspaceRoot: () => "/graph" });
     expect(out).toBeDefined();
     expect(chdir).toHaveBeenCalledWith(resolve("/graph"));
@@ -297,7 +310,7 @@ describe("runPostEditHook: the diff path", () => {
       edit("  return y * 2;", "  return y * 3;");
       const calls: AroundRequest[] = [];
       const input = JSON.stringify({ ...JSON.parse(bash()), cwd: link });
-      const out = await runPostEditHook(input, { env: { IX_HOOK_STATE_DIR: stateDir } },
+      const out = await runPostEditHook(input, { env: { IX_HOOK_STATE_DIR: stateDir, ...ALL } },
         deps(calls, { workspaceRoot: () => link }));
       expect(context(out)).toMatch(/^Ix: you changed `beta`/);
       expect(calls[0].relPath).toBe("src/lib.js");
@@ -345,7 +358,7 @@ describe("runPostEditHook: the diff path", () => {
 
 // ── Outside git: the Edit tool's own patch ──────────────────────────────────
 
-describe("reportToolEdit (no git repository)", () => {
+describe("reportToolEdit (no git repository, IX_HOOK_REPORT=all)", () => {
   const input: PostToolUseInput = {
     session_id: "s", cwd: "/ws", tool_name: "Edit",
     tool_input: { file_path: "/ws/src/lib.js", old_string: "  return y * 2;", new_string: "  return y * 3;" },
@@ -360,7 +373,7 @@ describe("reportToolEdit (no git repository)", () => {
 
   it("reports from the old side of the tool's patch, and remembers what it reported", async () => {
     const calls: AroundRequest[] = [];
-    const outcome = await reportToolEdit(input, new Set(), {}, d(calls));
+    const outcome = await reportToolEdit(input, new Set(), { env: ALL }, d(calls));
     expect(context(outcome.output)).toMatch(/^Ix: you changed `beta` \(src\/lib\.js:5-7\)/);
     expect(calls[0].ranges).toEqual([{ start: 6, end: 6 }]);
     expect(outcome.reported).toEqual(["src/lib.js#beta"]);
@@ -375,7 +388,7 @@ describe("reportToolEdit (no git repository)", () => {
   it("prints nothing for a non-edit tool, a non-code file, or a symbol already reported", async () => {
     expect((await reportToolEdit({ ...input, tool_name: "Read" }, new Set(), {}, d([]))).output).toBeUndefined();
     expect((await reportToolEdit({ ...input, tool_input: { file_path: "/ws/README.md" } }, new Set(), {}, d([]))).output).toBeUndefined();
-    expect((await reportToolEdit(input, new Set(["src/lib.js#beta"]), {}, d([]))).output).toBeUndefined();
+    expect((await reportToolEdit(input, new Set(["src/lib.js#beta"]), { env: ALL }, d([]))).output).toBeUndefined();
   });
 });
 
@@ -427,7 +440,7 @@ describe("the hook's row caps and its log", () => {
 
   it("logs one line per call saying why nothing was printed, or what was", async () => {
     const log = join(stateDir, "hook.log");
-    const env = { IX_HOOK_STATE_DIR: stateDir, IX_HOOK_LOG: log };
+    const env = { IX_HOOK_STATE_DIR: stateDir, IX_HOOK_LOG: log, ...ALL };
     const calls: AroundRequest[] = [];
     await runPostEditHook(bash(), { env }, deps(calls)); // nothing changed yet
     edit("  return y * 2;", "  return y * 3;");
@@ -445,7 +458,7 @@ describe("the hook's row caps and its log", () => {
     const log = join(stateDir, "hook.log");
     edit("  return y * 2;", "  return y * 3;");
     const calls: AroundRequest[] = [];
-    const out = await runPostEditHook(bash(), { env: { IX_HOOK_STATE_DIR: stateDir, IX_HOOK_LOG: log } },
+    const out = await runPostEditHook(bash(), { env: { IX_HOOK_STATE_DIR: stateDir, IX_HOOK_LOG: log, ...ALL } },
       deps(calls, { gather: fakeGather(calls, { noDependents: ["beta"] }) }));
     expect(out).toBeUndefined();
     const [line] = logged(log);
@@ -473,7 +486,7 @@ describe("the hook's row caps and its log", () => {
     const log = join(stateDir, "hook.log");
     edit("  return y * 2;", "  return y * 3;");
     const never = vi.fn(() => new Promise<AroundResult>(() => {}));
-    const out = await answerWithin(bash(), { env: { IX_HOOK_STATE_DIR: stateDir, IX_HOOK_LOG: log } }, 50,
+    const out = await answerWithin(bash(), { env: { IX_HOOK_STATE_DIR: stateDir, IX_HOOK_LOG: log, ...ALL } }, 50,
       deps([], { gather: never }));
     expect(out).toBeUndefined();
     expect(never).toHaveBeenCalled();
@@ -484,5 +497,275 @@ describe("the hook's row caps and its log", () => {
     edit("  return y * 2;", "  return y * 3;");
     await run(bash(), deps([]));
     expect(() => readFileSync(join(stateDir, "hook.log"))).toThrow();
+  });
+});
+
+// ── The default: interface changes only (IX_HOOK_REPORT=interface) ──────────
+
+describe("the default mode: interface changes, confident and untouched dependents", () => {
+  const LIB2 = [
+    "export function alpha(x) {", //  1
+    "  return x + 1;", //              2
+    "}", //                            3
+    "", //                             4
+    "export function beta(y) {", //   5
+    "  return y * 2;", //              6
+    "}", //                            7
+    "", //                             8
+    "export function gamma() {", //   9
+    "  return beta(0);", //           10
+    "}", //                           11
+  ].join("\n");
+  const APP = ["import { beta } from \"./lib.js\";", "export function run() {", "  return beta(1);", "}"].join("\n");
+  const FAR = ["import * as lib from \"./lib.js\";", "export function far() {", "  return lib.beta(2);", "}"].join("\n");
+  const COLOR = ["export enum Color {", "  Red,", "  Green,", "}"].join("\n");
+  const PAINT = ["import { Color } from \"./color.js\";", "export const c = Color.Red;"].join("\n");
+
+  const node = (id: string, kind: string, name: string, path: string, lines?: [number, number]) => ({
+    id, kind, name, provenance: { sourceUri: path }, attrs: lines ? { line_start: lines[0], line_end: lines[1] } : {},
+  });
+  const call = (src: string, dst: string, attrs: Record<string, unknown> = {}) => ({ src, dst, predicate: "CALLS", attrs });
+
+  /** The graph as of the base commit: who calls `beta` and references `Color`, and how sure it is. */
+  function backend() {
+    const files: Record<string, any> = {
+      "src/lib.js": node("f-lib", "file", "lib.js", "src/lib.js"),
+      "src/color.ts": node("f-color", "file", "color.ts", "src/color.ts"),
+    };
+    const defs: Record<string, any[]> = {
+      "f-lib": [
+        node("d-alpha", "function", "alpha", "src/lib.js", [1, 3]),
+        node("d-beta", "function", "beta", "src/lib.js", [5, 7]),
+        node("d-gamma", "function", "gamma", "src/lib.js", [9, 11]),
+      ],
+      "f-color": [node("d-color", "enum", "Color", "src/color.ts", [1, 4])],
+    };
+    const callersOf: Record<string, { nodes: any[]; edges: any[] }> = {
+      "d-beta": {
+        nodes: [
+          node("d-run", "function", "run", "src/app.js", [2, 4]),
+          node("d-far", "function", "far", "src/far.js", [2, 4]),
+          node("d-gamma", "function", "gamma", "src/lib.js", [9, 11]),
+        ],
+        edges: [
+          call("d-run", "d-beta", { confidence: 0.95, tier: "import" }),
+          call("d-far", "d-beta", { confidence: 0.5, tier: "global" }),
+          call("d-gamma", "d-beta"),
+        ],
+      },
+      "d-color": {
+        nodes: [node("d-c", "variable", "c", "src/paint.ts", [2, 2])],
+        edges: [{ src: "d-c", dst: "d-color", predicate: "REFERENCES", attrs: { confidence: 0.95, tier: "type" } }],
+      },
+    };
+    const importers: Record<string, any[]> = {
+      "f-lib": [node("f-app", "file", "app.js", "src/app.js"), node("f-far", "file", "far.js", "src/far.js")],
+      "f-color": [node("f-paint", "file", "paint.ts", "src/paint.ts")],
+    };
+    return {
+      endpoint: "http://mock",
+      search: vi.fn(async (_q: string, opts: any) => (files[opts?.scope] ? [files[opts.scope]] : [])),
+      workspaceSystem: vi.fn(async () => ({ systemId: null })),
+      currentRevision: vi.fn(async () => ({ rev: 1 })),
+      stats: vi.fn(async () => ({})),
+      expand: vi.fn(async (id: string, opts: any) => {
+        const preds = (opts?.predicates ?? []).join(",");
+        if (preds === "CONTAINS") {
+          return { nodes: defs[id] ?? [], edges: (defs[id] ?? []).map((d) => ({ src: id, dst: d.id, predicate: "CONTAINS" })) };
+        }
+        if (preds === "IMPORTS") return { nodes: importers[id] ?? [], edges: [] };
+        if (preds === "CALLS,REFERENCES") return callersOf[id] ?? { nodes: [], edges: [] };
+        return { nodes: [], edges: [] };
+      }),
+    };
+  }
+
+  const savedHealth = process.env.IX_GRAPH_HEALTH;
+  beforeAll(() => { process.env.IX_GRAPH_HEALTH = "0"; });
+  afterAll(() => { if (savedHealth === undefined) delete process.env.IX_GRAPH_HEALTH; else process.env.IX_GRAPH_HEALTH = savedHealth; });
+
+  beforeEach(() => {
+    writeFileSync(join(repo, "src/lib.js"), LIB2);
+    writeFileSync(join(repo, "src/app.js"), APP);
+    writeFileSync(join(repo, "src/far.js"), FAR);
+    writeFileSync(join(repo, "src/color.ts"), COLOR);
+    writeFileSync(join(repo, "src/paint.ts"), PAINT);
+    git("-c", "user.email=t@t", "-c", "user.name=t", "add", ".");
+    git("-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "graph base");
+  });
+
+  const real = (over: Partial<EntryDeps> = {}): EntryDeps => ({
+    gather: (req) => gatherAround(backend() as any, req), chdir: () => {}, workspaceRoot: () => repo, ...over,
+  });
+  const write = (file: string, text: string) => writeFileSync(join(repo, file), text);
+  const runIn = (env: Record<string, string>, session = "s1", d: EntryDeps = real()) =>
+    runPostEditHook(bash(session), { env: { IX_HOOK_STATE_DIR: stateDir, ...env } }, d);
+  const logged = (file: string) => readFileSync(file, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
+  const SIGNATURE = LIB2.replace("export function beta(y) {", "export function beta(y, z) {");
+
+  it("prints nothing for a body-only edit and logs it as body_only", async () => {
+    const log = join(stateDir, "hook.log");
+    write("src/lib.js", LIB2.replace("  return y * 2;", "  return y * 3;"));
+    expect(await runIn({ IX_HOOK_LOG: log })).toBeUndefined();
+    const [line] = logged(log);
+    expect(line.path).toBe("silent");
+    expect(line.notes).toContain("src/lib.js#beta: body_only");
+    expect(line.symbols).toEqual([
+      { symbol: "src/lib.js#beta", change: "body", shown: 0, below_bar: 1, touched: 0, body_only: true, tiers: [] },
+    ]);
+    // Counted as told: the same symbol is not examined again this session.
+    expect(loadState(statePath("s1", repo, { IX_HOOK_STATE_DIR: stateDir })).reported).toEqual(["src/lib.js#d-beta"]);
+  });
+
+  it("prints today's report for the same edit with IX_HOOK_REPORT=all", async () => {
+    write("src/lib.js", LIB2.replace("  return y * 2;", "  return y * 3;"));
+    expect(context(await runIn({ IX_HOOK_REPORT: "all" }))).toBe([
+      "Ix: you changed `beta` (src/lib.js:5-7).",
+      "callers (2 of 3):",
+      "  src/app.js:3 return beta(1);",
+      "  src/far.js:3 return lib.beta(2);",
+      "lib.js is imported by 2 files.",
+      "These may need updating to match your edit.",
+    ].join("\n"));
+  });
+
+  it("asks for the interface caps and the classification", async () => {
+    write("src/lib.js", SIGNATURE);
+    const calls: AroundRequest[] = [];
+    await runIn({}, "s1", real({ gather: (req) => { calls.push(req); return gatherAround(backend() as any, req); } }));
+    expect(calls[0].caps).toEqual(INTERFACE_CAPS);
+    expect(calls[0].classify?.minConfidence).toBe(0.8);
+  });
+
+  it("reports a signature change with was/now and only same-file or confident callers", async () => {
+    const log = join(stateDir, "hook.log");
+    write("src/lib.js", SIGNATURE);
+    const out = context(await runIn({ IX_HOOK_LOG: log }));
+    expect(out).toBe([
+      "Ix: you changed the signature of `beta` (src/lib.js:5).",
+      "  was: export function beta(y)",
+      "  now: export function beta(y, z)",
+      "2 callers still use the old signature:",
+      "  src/app.js:3 return beta(1);",
+      "  src/lib.js:10 return beta(0);",
+    ].join("\n"));
+    expect(out).not.toMatch(/far\.js/); // its edge is a 0.5 `global` guess
+    const [line] = logged(log);
+    expect(line.symbols).toEqual([{
+      symbol: "src/lib.js#beta", change: "signature", shown: 2, below_bar: 1, touched: 0, body_only: false, tiers: ["import", "same_file"],
+    }]);
+    expect(line.rendered_tokens).toBe(estimateTokens(out));
+    const state = loadState(statePath("s1", repo, { IX_HOOK_STATE_DIR: stateDir }));
+    expect(state.pending).toEqual([{
+      key: "src/lib.js#d-beta", path: "src/lib.js", name: "beta",
+      change: { kind: "signature", before: ["export function beta(y)"], after: ["export function beta(y, z)"] },
+    }]);
+  });
+
+  it("lowers the bar with IX_HOOK_MIN_CONFIDENCE", async () => {
+    write("src/lib.js", SIGNATURE);
+    expect(context(await runIn({ IX_HOOK_MIN_CONFIDENCE: "0.4" }))).toMatch(/^3 callers still use the old signature:$/m);
+  });
+
+  it("leaves out a call site the agent already edited, but not one in a file edited elsewhere", async () => {
+    write("src/lib.js", SIGNATURE);
+    write("src/app.js", APP.replace("  return beta(1);", "  return beta(1, 2);"));
+    const touched = context(await runIn({}, "s1"));
+    expect(touched).not.toMatch(/app\.js/);
+    expect(touched).toMatch(/^1 caller still uses the old signature:\n {2}src\/lib\.js:10/m);
+
+    write("src/app.js", APP.replace("import { beta } from \"./lib.js\";", "import { beta } from \"./lib.js\"; // unrelated"));
+    expect(context(await runIn({}, "s2"))).toMatch(/src\/app\.js:3 return beta\(1\);/);
+  });
+
+  it("lists the call sites of a removed name that still say it", async () => {
+    write("src/lib.js", LIB2.replace("export function beta(y) {", "export function aim(y) {").replace("  return beta(0);", "  return aim(0);"));
+    expect(context(await runIn({}))).toBe([
+      "Ix: you removed `beta` (was src/lib.js:5); 1 call site still uses it:",
+      "  src/app.js:3 return beta(1);",
+    ].join("\n"));
+  });
+
+  it("reports an enum constant added to its untouched users", async () => {
+    write("src/color.ts", COLOR.replace("  Green,", "  Green,\n  Blue,"));
+    expect(context(await runIn({}))).toBe([
+      "Ix: you changed the declarations of `Color` (src/color.ts:3).",
+      "  now: Blue,",
+      "1 user not yet updated:",
+      "  src/paint.ts:2 export const c = Color.Red;",
+    ].join("\n"));
+    write("src/paint.ts", PAINT.replace("Color.Red", "Color.Blue"));
+    expect(await runIn({}, "s2")).toBeUndefined();
+  });
+
+  it("outside git, counts a file the edit tools wrote earlier this session as updated", async () => {
+    const noGit = real({ gitTopLevel: () => undefined });
+    const editOf = (file: string, before: string, after: string, at: number) => JSON.stringify({
+      session_id: "s1", hook_event_name: "PostToolUse", cwd: repo, tool_name: "Edit",
+      tool_input: { file_path: join(repo, file), old_string: "x", new_string: "y" },
+      tool_response: {
+        filePath: join(repo, file), originalFile: before,
+        structuredPatch: [{ oldStart: at, oldLines: 1, newStart: at, newLines: 1, lines: [`-${before.split("\n")[at - 1]}`, `+${after.split("\n")[at - 1]}`] }],
+      },
+    });
+    const env = { env: { IX_HOOK_STATE_DIR: stateDir } };
+    const appAfter = APP.replace("  return beta(1);", "  return beta(1, 2);");
+    write("src/app.js", appAfter);
+    expect(await runPostEditHook(editOf("src/app.js", APP, appAfter, 3), env, noGit)).toBeUndefined();
+    expect(loadState(statePath("s1", repo, { IX_HOOK_STATE_DIR: stateDir })).editedFiles).toEqual([join(repo, "src/app.js")]);
+    write("src/lib.js", SIGNATURE);
+    const out = context(await runPostEditHook(editOf("src/lib.js", LIB2, SIGNATURE, 5), env, noGit));
+    expect(out).toMatch(/^1 caller still uses the old signature:\n {2}src\/lib\.js:10/m);
+    expect(out).not.toMatch(/app\.js/);
+  });
+
+  it("prints nothing while the graph is degraded or empty", () => {
+    const s: AroundSymbol = {
+      id: "b", name: "beta", kind: "function", path: "src/lib.js", lineStart: 5, lineEnd: 7,
+      callers: { total: 1, rows: [{ path: "src/app.js", line: 3, snippet: "beta(1);" }] },
+      users: { total: 0, rows: [] }, tests: { total: 0, rows: [] }, sameName: [],
+      change: { kind: "signature", before: ["a"], after: ["b"] }, filtered: { belowBar: 0, touched: 0 },
+    };
+    const base = { path: "src/lib.js", symbols: [s], importers: { total: 0, tests: 0, rows: [] } };
+    expect(summarize([base], 300, "interface").output).toBeDefined();
+    for (const status of ["degraded", "empty"] as const) {
+      const outcome = summarize([{ ...base, graph: { status } as any }], 300, "interface");
+      expect(outcome.output).toBeUndefined();
+      expect(outcome.notes).toEqual([`src/lib.js: graph_${status}`]);
+    }
+  });
+
+  it("stays within 300 tokens with three symbols of five long sites each, cutting was/now before rows", () => {
+    const long = (i: number) => `const result${i} = await computeSomethingVeryLong(${"argument, ".repeat(18)}final);`.slice(0, 200);
+    const symbol = (n: string): AroundSymbol => ({
+      id: n, name: n, kind: "function", path: `src/deeply/nested/module/${n}.ts`, lineStart: 10, lineEnd: 30,
+      callers: { total: 5, rows: Array.from({ length: 5 }, (_, i) => ({ path: `src/some/other/place/caller${i}.ts`, line: 100 + i, snippet: long(i), tier: "type" })) },
+      users: { total: 0, rows: [] }, tests: { total: 0, rows: [] }, sameName: [],
+      change: { kind: "signature", before: [`export function ${n}(${"a: string, ".repeat(12)})`], after: [`export function ${n}(${"b: number, ".repeat(12)})`] },
+      filtered: { belowBar: 0, touched: 0 },
+    });
+    const results: AroundResult[] = ["one", "two", "three"].map((n) => ({
+      path: `src/deeply/nested/module/${n}.ts`, symbols: [symbol(n)], importers: { total: 0, tests: 0, rows: [] },
+    }));
+    const outcome = summarize(results, 300, "interface");
+    const text = context(outcome.output);
+    expect(estimateTokens(text)).toBeLessThanOrEqual(300);
+    expect(text).not.toMatch(/was:|now:/);
+    for (const n of ["one", "two", "three"]) expect(text).toContain(`Ix: you changed the signature of \`${n}\``);
+    expect(text).toMatch(/of 5 callers still use the old signature:/);
+    expect(outcome.reported).toHaveLength(3);
+    expect(outcome.complete).toBe(true);
+    // With room to spare, was/now stays.
+    expect(context(summarize(results.slice(0, 1), 2000, "interface").output)).toMatch(/was:.*\n.*now:/);
+  });
+
+  it("loads a state file written before the new fields", () => {
+    const file = statePath("old", repo, { IX_HOOK_STATE_DIR: stateDir });
+    saveState(file, { fingerprint: "abc", reported: ["src/a.ts#x"] });
+    expect(loadState(file)).toEqual({ fingerprint: "abc", reported: ["src/a.ts#x"] });
+    writeFileSync(file, JSON.stringify({ reported: ["k"], editedFiles: ["/a", 3], pending: [{ key: "k" }, { key: "k", path: "p", name: "n", change: { kind: "removed" } }] }));
+    expect(loadState(file)).toEqual({
+      fingerprint: undefined, reported: ["k"], editedFiles: ["/a"], pending: [{ key: "k", path: "p", name: "n", change: { kind: "removed" } }],
+    });
   });
 });
