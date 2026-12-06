@@ -570,6 +570,8 @@ describe.each(["head", "legacy"] as const)("an extractor change over the %s back
       await mapAsOld(home, endpoint);
       const log = await withBudget(1);
       expect(sweepNotices(log)[0]).toContain("picks up where the last stopped");
+      expect(sweepNotices(log)[0]).toContain("IX_RECONCILE_ON_FORCE=1 ix ingest . --force");
+      expect(sweepNotices(log)[0]).not.toContain("ix map --force");
       expect(ghosts(backend)).toHaveLength(FILES.length - 1);
 
       // Each repair under the same budget reads only a file still left.
@@ -608,6 +610,9 @@ describe.each(["head", "legacy"] as const)("an extractor change over the %s back
       const log = await run(home, endpoint);
       expect(sweepNotices(log)).toHaveLength(1);
       expect(sweepNotices(log)[0]).toContain("After upgrading the backend");
+      expect(sweepNotices(log)[0]).toContain("IX_RECONCILE_ON_FORCE=1 ix ingest . --force");
+      expect(sweepNotices(log)[0]).toContain("also writes chunk nodes");
+      expect(sweepNotices(log)[0]).not.toContain("ix map --force");
       expect(ghosts(backend)).toHaveLength(FILES.length);
 
       backend.releaseVersion = "1.0.34";

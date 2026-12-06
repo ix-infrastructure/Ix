@@ -3145,7 +3145,7 @@ export async function ingestFiles(
       process.stderr.write(
         `\n  [orphans kept] nodes the previous extractor wrote and this one does not were not removed: ` +
         `${orphanSweep.blocker}.` +
-        (orphanSweepBlocker !== null ? ' After upgrading the backend, run IX_RECONCILE_ON_FORCE=1 ix map --force to remove them.' : '') + '\n',
+        (orphanSweepBlocker !== null ? ' After upgrading the backend, run IX_RECONCILE_ON_FORCE=1 ix ingest . --force from the workspace root to remove them (ingest also writes chunk nodes, unlike map).' : '') + '\n',
       );
     };
     const previousMtimes = previousBaseline?.files ?? new Map<string, number>();
@@ -5019,7 +5019,7 @@ export async function ingestFiles(
         `\n  [orphans kept] the orphan cleanup reached its budget (${Math.round(orphanSweep.budget.maxMs / 1000)}s / ` +
         `${orphanSweep.budget.maxRequests} requests); ${orphanSweep.budget.skipped} file(s) were committed without it. ` +
         (orphanSweep.track
-          ? `Run IX_RECONCILE_ON_FORCE=1 ix map --force to continue: it sweeps only the files left, and each run picks up where the last stopped. ` +
+          ? `Run IX_RECONCILE_ON_FORCE=1 ix ingest . --force from the workspace root to continue: it sweeps only the files left, and each run picks up where the last stopped. Ingest also writes chunk nodes, unlike map. ` +
             `IX_ORPHAN_SWEEP_MAX_MS and IX_ORPHAN_SWEEP_MAX_REQUESTS raise the budget.\n`
           : orphanRepair ? `Run the same command again to retry them.\n` : `The next full ix map sweeps them.\n`),
       );
