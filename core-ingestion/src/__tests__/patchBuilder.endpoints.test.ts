@@ -102,6 +102,19 @@ describe('resolveEdges reports the tier that resolved each edge', () => {
     expect(edges.find((e) => e.predicate === 'IMPORTS' && e.dstFilePath === '/repo/a.ts')?.tier).toBe('import');
   });
 
+  it('import: an extensionless path whose last segment has a dot', () => {
+    const edges = edgesFor([
+      ['/repo/src/accounts/account.store.ts', 'export class AccountStore { load(id: string) { return id; } }\n'],
+      ['/repo/src/billing/invoice.ts', "import { AccountStore } from '../accounts/account.store';\nexport const bill = (id: string) => new AccountStore().load(id);\n"],
+      ['/repo/src/accounts/account.module/index.ts', 'export const moduleName = "account";\n'],
+      ['/repo/src/billing/receipt.ts', "import { moduleName } from '../accounts/account.module';\nexport const label = moduleName;\n"],
+    ]);
+    const importsOf = (src: string) =>
+      edges.filter((e) => e.predicate === 'IMPORTS' && e.srcFilePath === src).map((e) => e.dstFilePath);
+    expect(importsOf('/repo/src/billing/invoice.ts')).toEqual(['/repo/src/accounts/account.store.ts']);
+    expect(importsOf('/repo/src/billing/receipt.ts')).toEqual(['/repo/src/accounts/account.module/index.ts']);
+  });
+
   it('binding: a call through a named import binding', () => {
     const edges = edgesFor([
       ['/repo/a.ts', 'export function helper() { return 1; }\n'],

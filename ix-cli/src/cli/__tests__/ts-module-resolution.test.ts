@@ -50,6 +50,28 @@ describe("createTypeScriptModuleResolver", () => {
     expect(resolve("src/consumer.ts", "@core")).toEqual(["src/adapters/worker.ts"]);
   });
 
+  it("resolves a mapped specifier whose last segment has a dot to the file with that stem", () => {
+    const root = workspace();
+    const config = write(
+      root,
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: { paths: { "@accounts/*": ["src/accounts/*"] } },
+      }),
+    );
+    const consumer = write(root, "src/billing/invoice.ts");
+    const store = write(root, "src/accounts/account.store.ts");
+    const folder = write(root, "src/accounts/account.module/index.ts");
+    const resolve = createTypeScriptModuleResolver(root, [config, consumer, store, folder]);
+
+    expect(resolve("src/billing/invoice.ts", "@accounts/account.store")).toEqual([
+      "src/accounts/account.store.ts",
+    ]);
+    expect(resolve("src/billing/invoice.ts", "@accounts/account.module")).toEqual([
+      "src/accounts/account.module/index.ts",
+    ]);
+  });
+
   it("treats an unresolved matching paths rule as authoritative", () => {
     const root = workspace();
     const config = write(
