@@ -42,7 +42,7 @@ export function appendHookLog(file: string | undefined, record: Record<string, u
   try { fs.appendFileSync(file, `${JSON.stringify(record)}\n`); } catch { /* never fail the hook over its log */ }
 }
 
-/** Files remembered as edited, and interface changes as pending, per session. */
+/** Files remembered as edited, interface changes as pending, and test commands shown, per session. */
 const MAX_REMEMBERED = 200;
 
 /** The state after a run: what was reported, the files this call wrote, the interface changes shown. */
@@ -50,11 +50,14 @@ function nextState(state: HookState, outcome: HookOutcome, edited: string[], fp:
   const pending = new Map<string, PendingChange>((state.pending ?? []).map((p) => [p.key, p]));
   for (const p of outcome.pending ?? []) pending.set(p.key, p);
   const editedFiles = [...new Set([...(state.editedFiles ?? []), ...edited])].slice(-MAX_REMEMBERED);
+  const shown = outcome.testsSuggested ? [outcome.testsSuggested.command] : [];
+  const suggestedTests = [...new Set([...(state.suggestedTests ?? []), ...shown])].slice(-MAX_REMEMBERED);
   return {
     fingerprint: fp,
     reported: [...new Set([...state.reported, ...outcome.reported])],
     ...(editedFiles.length > 0 ? { editedFiles } : {}),
     ...(pending.size > 0 ? { pending: [...pending.values()].slice(-MAX_REMEMBERED) } : {}),
+    ...(suggestedTests.length > 0 ? { suggestedTests } : {}),
   };
 }
 
@@ -102,11 +105,13 @@ async function runPostEditHookInner(
       const state = loadState(file);
       const heavy = await import("./claude-post-edit.js");
       // Files written by earlier calls; this call's own file is the one being reported on.
-      const outcome = await heavy.reportToolEdit(input, new Set(state.reported), opts, deps, state.editedFiles ?? []);
+      const outcome = await heavy.reportToolEdit(
+        input, new Set(state.reported), opts, deps, state.editedFiles ?? [], state.suggestedTests ?? [],
+      );
       record.path = "tool-edit";
       logOutcome(record, notes, outcome);
       // Nothing edited and nothing told: nothing to remember.
-      if (outcome.reported.length > 0 || edited.length > 0) saveState(file, nextState(state, outcome, edited, state.fingerprint));
+      if (outcome.reported.length > 0 || edited.length > 0 || outcome.testsSuggested) saveState(file, nextState(state, outcome, edited, state.fingerprint));
       return outcome.output;
     }
 
@@ -119,7 +124,9 @@ async function runPostEditHookInner(
 
     const files = parseUnifiedDiff(diff);
     const heavy = await import("./claude-post-edit.js");
-    const outcome = await heavy.reportChangedFiles({ repoRoot, files, already: new Set(state.reported) }, opts, deps);
+    const outcome = await heavy.reportChangedFiles({
+      repoRoot, files, already: new Set(state.reported), suggested: new Set(state.suggestedTests ?? []), cwd: base,
+    }, opts, deps);
     record.path = outcome.output ? "reported" : "silent";
     record.files = files.length;
     logOutcome(record, notes, outcome);
@@ -137,6 +144,12 @@ function logOutcome(record: Record<string, unknown>, notes: string[], outcome: H
   notes.push(...(outcome.notes ?? []));
   if (outcome.symbols) record.symbols = outcome.symbols;
   if (outcome.renderedTokens !== undefined) record.rendered_tokens = outcome.renderedTokens;
+  if (outcome.testsSuggested) {
+    record.tests_suggested = {
+      command: outcome.testsSuggested.command,
+      tests: outcome.testsSuggested.tests.map((t) => ({ path: t.path, evidence: t.evidence })),
+    };
+  }
 }
 
 /**

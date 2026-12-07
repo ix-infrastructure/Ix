@@ -199,6 +199,8 @@ export interface HookState {
   editedFiles?: string[];
   /** The interface changes this session was told about, for a later end-of-task check. */
   pending?: PendingChange[];
+  /** Test commands this session was shown ("Tests that reach this:"), each shown once. */
+  suggestedTests?: string[];
 }
 
 export interface PendingChange {
@@ -268,6 +270,9 @@ export function loadState(file: string): HookState {
         ? { editedFiles: parsed.editedFiles.filter((r): r is string => typeof r === "string") }
         : {}),
       ...(Array.isArray(parsed.pending) ? { pending: parsed.pending.filter(isPending) } : {}),
+      ...(Array.isArray(parsed.suggestedTests)
+        ? { suggestedTests: parsed.suggestedTests.filter((r): r is string => typeof r === "string") }
+        : {}),
     };
   } catch {
     return { reported: [] };

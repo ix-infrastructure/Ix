@@ -90,12 +90,16 @@ export interface AroundRef {
   /** Evidence for a test file; multiple sources indicate agreement. */
   sources?: Array<"graph" | "import" | "naming">;
   /**
-   * With `classify` only: how the row reaches the symbol -- the edge's
-   * resolution tier (`type`, `import`, ...), `same_file` for an edge inside
-   * the file, `importer` for an importer that names the symbol.
+   * With `classify` (callers, users) or `testEvidence` (tests) only: how the
+   * row reaches the symbol -- the edge's resolution tier (`type`, `import`,
+   * ...), `same_file` for an edge inside the file, `importer` for an importer
+   * that names the symbol, `via_caller` for a test reached through a caller.
    */
   tier?: string;
-  /** With `classify` only: the best edge confidence, when the edge carries one. */
+  /**
+   * With `classify` or `testEvidence` only: the best edge confidence, when the
+   * edge carries one (for a test reached through a caller, both edges' product).
+   */
   confidence?: number;
 }
 
@@ -190,6 +194,16 @@ export interface AroundResult {
    * outside every definition from one inside a definition it already reported.
    */
   excluded?: number;
+  /**
+   * `ix around --tests` only: the command that runs the tests reaching these
+   * symbols (see `test-select.ts`), or null when none has a known command.
+   */
+  testCommand?: AroundTestCommand | null;
+}
+
+export interface AroundTestCommand {
+  command: string;
+  tests: Array<{ path: string; name?: string; evidence: string }>;
 }
 
 export interface AroundCaps {
@@ -611,6 +625,14 @@ export interface AroundRequest {
    */
   heuristicTests?: boolean;
   /**
+   * Mark each test row with how it reaches the symbol, for test selection
+   * (`test-select.ts`): `tier` (`same_file`, the edge's tier, `importer`)
+   * and `confidence` -- the edge's own for a direct caller, the product of
+   * both edges for a test reached through a caller. Off by default, so the
+   * rows of `ix around` are unchanged unless `--tests` asks for them.
+   */
+  testEvidence?: boolean;
+  /**
    * The post-edit hook's mode: say what the edit did to each symbol
    * (`change`), and keep in `callers` and `users` only confident dependents
    * not yet touched -- see {@link ClassifyOptions}. `ix around` never sets
@@ -838,9 +860,18 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
     // Tests: callers that are tests, then tests calling a caller, then test
     // files that import the file and use the symbol. One row per test file.
     const tests = new Map<string, AroundRef>();
+    const withEvidence = req.testEvidence ?? false;
+    // An edge inside one file carries no confidence and needs none.
+    const edgeConfidence = (from: string, to: string, edge?: { confidence?: number }): number | undefined =>
+      from !== "" && from === to ? 1 : edge?.confidence;
     for (const row of hop1) {
       const p = rowLocation(row).path ?? "";
-      if (isTestFile(p) && !tests.has(p)) tests.set(p, siteRef(row, safeSite("callers", row, target, req.files)));
+      if (!isTestFile(p) || tests.has(p)) continue;
+      const edge = sets.edgeOf.get(row.id);
+      const confidence = withEvidence ? edgeConfidence(p, relPath, edge) : undefined;
+      tests.set(p, siteRef(row, safeSite("callers", row, target, req.files), withEvidence
+        ? { tier: p === relPath ? "same_file" : edge?.tier ?? "unknown", ...(confidence !== undefined ? { confidence } : {}) }
+        : {}));
     }
     const hop1Ids = new Map(hop1.map((r) => [r.id, r]));
     const hop2ById = new Map(sets.hop2.nodes.map((n: any) => [n.id, n]));
@@ -850,8 +881,15 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       if (!via || !row || row.id === d.id) continue;
       const p = rowLocation(row).path ?? "";
       if (!isTestFile(p) || tests.has(p)) continue;
-      const viaTarget = { name: via.name, kind: via.kind, path: rowLocation(via).path };
-      tests.set(p, siteRef(row, safeSite("callers", row, viaTarget, req.files), { via: via.name }));
+      const viaPath = rowLocation(via).path ?? "";
+      const viaTarget = { name: via.name, kind: via.kind, path: viaPath };
+      let evidence: Partial<AroundRef> = {};
+      if (withEvidence) {
+        const first = edgeConfidence(viaPath, relPath, sets.edgeOf.get(via.id));
+        const second = edgeConfidence(p, viaPath, typeof e?.attrs?.confidence === "number" ? { confidence: e.attrs.confidence } : undefined);
+        evidence = { tier: "via_caller", ...(first !== undefined && second !== undefined ? { confidence: first * second } : {}) };
+      }
+      tests.set(p, siteRef(row, safeSite("callers", row, viaTarget, req.files), { via: via.name, ...evidence }));
     }
 
     const users: AroundRef[] = [];
@@ -863,7 +901,7 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       if (found === undefined) continue;
       const use = found.line;
       const ref: AroundRef = { path: p, line: use, snippet: text[use - 1].trim() };
-      if (isTestFile(p)) { if (!tests.has(p)) tests.set(p, ref); continue; }
+      if (isTestFile(p)) { if (!tests.has(p)) tests.set(p, withEvidence ? { ...ref, tier: "importer" } : ref); continue; }
       if (!cls) { users.push(ref); continue; }
       // Confident only when the import names the symbol, not just its class.
       if (!found.namesSymbol) { filtered.belowBar++; continue; }

@@ -12,9 +12,10 @@ import { CLAUDE_EDIT_TOOLS } from "./hosts/claude.js";
 import { hookTimeoutMs, postToolUseOutput } from "./io.js";
 import {
   DEFAULT_TOKEN_BUDGET, estimateTokens, fitToBudget, gatherAround, hasDependents,
-  type AroundRef, type AroundRequest, type AroundResult, type AroundSymbol, type ClassifyOptions, type LineRange,
+  type AroundCaps, type AroundRef, type AroundRequest, type AroundResult, type AroundSymbol, type ClassifyOptions, type LineRange,
 } from "../around.js";
 import { renderAroundText } from "../around-render.js";
+import { selectTests, suggestTestCommand, testLine, type SelectedTest } from "../test-select.js";
 
 /**
  * `ix hook claude-post-edit`: Claude Code's PostToolUse hook, the part that
@@ -34,6 +35,13 @@ import { renderAroundText } from "../around-render.js";
  * clears `IX_HOOK_MIN_CONFIDENCE`, default 0.8) that the agent has not edited
  * yet. A body-only edit is silent. `IX_HOOK_REPORT=all` restores the older
  * report on every edited symbol.
+ *
+ * After an edit whose symbols a test reaches with good evidence, the output
+ * ends with one `Tests that reach this: <command>` line: the command that
+ * runs those tests, read from the project's runner configuration
+ * (`test-command.ts`, `test-select.ts`). It is shown once per command per
+ * session -- on its own after a body-only edit, when a targeted run helps
+ * most -- inside the same token budget. `IX_HOOK_TESTS=off` turns it off.
  *
  * It must never get in the agent's way. Any failure -- no backend, an unmapped
  * workspace, a file the graph does not hold, a non-code file, a slow answer --
@@ -242,6 +250,10 @@ export interface HookOutcome {
   renderedTokens?: number;
   /** The interface changes shown, for the session state. */
   pending?: PendingChange[];
+  /** The text inside `output`, before it is wrapped for the host. */
+  text?: string;
+  /** The test command shown this run, and the tests it runs, for the session state and `IX_HOOK_LOG`. */
+  testsSuggested?: { command: string; tests: SelectedTest[] };
 }
 
 /** One classified symbol, as `IX_HOOK_LOG` records it. */
@@ -272,6 +284,84 @@ export function minConfidence(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isFinite(n) && n >= 0 && n <= 1 ? n : DEFAULT_MIN_CONFIDENCE;
 }
 
+/** `IX_HOOK_TESTS=off` drops the "Tests that reach this:" line. */
+export function testsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.IX_HOOK_TESTS?.trim().toLowerCase() !== "off";
+}
+
+/** Test rows asked for when the test line is on: enough to rank, few enough to stay cheap. */
+const TEST_ROWS = 5;
+
+/** What the test line needs from `gatherAround`, on top of a request's own fields. */
+function testRequest(on: boolean, caps: Partial<AroundCaps>): Pick<AroundRequest, "caps" | "heuristicTests" | "testEvidence"> {
+  return on ? { caps: { ...caps, tests: TEST_ROWS }, heuristicTests: true, testEvidence: true } : { caps };
+}
+
+/**
+ * The legacy `all` report renders test rows itself: show it what it showed
+ * before the test line asked for more -- one row, no evidence tags, no
+ * file-level list.
+ */
+function forAllReport(results: AroundResult[]): AroundResult[] {
+  return results.map(({ fileTests: _fileTests, ...r }) => ({
+    ...r,
+    symbols: r.symbols.map((s) => ({
+      ...s,
+      tests: {
+        total: s.tests.total,
+        rows: s.tests.rows.slice(0, HOOK_CAPS.tests).map(({ sources: _s, tier: _t, confidence: _c, ...row }) => row),
+      },
+    })),
+  }));
+}
+
+/** Where the test line's command runs from and which commands this session already saw. */
+interface TestContext {
+  on: boolean;
+  /** The worktree's workspace root, where the tests are. */
+  root: string;
+  /** The agent's working directory, which the command is written for. */
+  from: string;
+  already: Set<string>;
+  minConfidence: number;
+}
+
+/** The test line for these answers, unless it is off, has nothing to say, or was said. */
+function testSuggestion(results: AroundResult[], t: TestContext, notes: string[]): HookOutcome["testsSuggested"] {
+  if (!t.on) return undefined;
+  const selected = selectTests(results, { minConfidence: t.minConfidence });
+  if (selected.length === 0) return undefined;
+  const suggestion = suggestTestCommand(t.root, selected, t.from);
+  if (!suggestion) { notes.push("tests: no_known_command"); return undefined; }
+  if (t.already.has(suggestion.command)) { notes.push("tests: already_suggested"); return undefined; }
+  return suggestion;
+}
+
+/**
+ * The report with the test line reserved first, then appended: the report is
+ * fitted to what the line leaves of the budget, so the whole stays inside it.
+ */
+function reportWithTests(
+  results: AroundResult[], budget: number, mode: ReportMode, t: TestContext,
+): HookOutcome {
+  const notes: string[] = [];
+  const tests = testSuggestion(results, t, notes);
+  const line = tests ? testLine(tests.command) : undefined;
+  const reserve = line ? estimateTokens(line) + 1 : 0;
+  if (line && reserve > budget - 40) {
+    notes.push("tests: command_over_budget");
+    return withNotes(summarize(mode === "all" ? forAllReport(results) : results, budget, mode), notes);
+  }
+  const outcome = withNotes(summarize(mode === "all" ? forAllReport(results) : results, budget - reserve, mode), notes);
+  if (!line || !tests) return outcome;
+  const text = outcome.text ? `${outcome.text}\n${line}` : line;
+  return { ...outcome, text, output: postToolUseOutput(text), renderedTokens: estimateTokens(text), testsSuggested: tests };
+}
+
+function withNotes(outcome: HookOutcome, notes: string[]): HookOutcome {
+  return notes.length > 0 ? { ...outcome, notes: [...(outcome.notes ?? []), ...notes] } : outcome;
+}
+
 const NOTHING: HookOutcome = { reported: [], complete: true };
 /** Changed files looked at per run; a diff touching more is mostly not code anyway. */
 const MAX_FILES = 8;
@@ -288,7 +378,8 @@ const LEAD = "Ix: you changed";
 export const HOOK_CAPS = { symbols: 3, callers: 2, users: 2, tests: 1, importers: 5 };
 /**
  * Rows asked for in the default mode: confident, untouched call sites are
- * the point, so more of them; tests are left to the test-selection work.
+ * the point, so more of them. Tests are not listed as rows; the test line
+ * asks for its own (`testRequest`).
  */
 export const INTERFACE_CAPS = { symbols: 3, callers: 5, users: 3, tests: 0, importers: 0 };
 const FOOTER = "These may need updating to match your edit.";
@@ -545,7 +636,7 @@ function summarizeInterface(results: AroundResult[], budget: number): HookOutcom
     notes.push(`${b.path}#${b.symbol.name}: reported ${b.symbol.change!.kind}`);
   });
   return {
-    output: postToolUseOutput(fitted.text), reported, complete, notes, symbols: logs,
+    output: postToolUseOutput(fitted.text), text: fitted.text, reported, complete, notes, symbols: logs,
     renderedTokens: estimateTokens(fitted.text), pending,
   };
 }
@@ -580,7 +671,8 @@ export function summarize(results: AroundResult[], budget: number, mode: ReportM
   }
   for (const r of shown) for (const s of r.symbols) notes.push(`${r.path}#${s.name}: reported`);
   if (shown.length === 0) return { reported, complete, notes };
-  return { output: postToolUseOutput(renderHookText(shown, budget)), reported, complete, notes };
+  const text = renderHookText(shown, budget);
+  return { output: postToolUseOutput(text), text, reported, complete, notes };
 }
 
 /**
@@ -590,7 +682,13 @@ export function summarize(results: AroundResult[], budget: number, mode: ReportM
  * Symbols in `already` are skipped. Never throws.
  */
 export async function reportChangedFiles(
-  ctx: { repoRoot: string; files: FileDiff[]; already: Set<string> },
+  ctx: {
+    repoRoot: string; files: FileDiff[]; already: Set<string>;
+    /** Test commands this session was already shown. */
+    suggested?: Set<string>;
+    /** The agent's working directory, for the test command; the worktree's workspace root by default. */
+    cwd?: string;
+  },
   opts: HookOptions = {},
   deps: HookDeps = {},
 ): Promise<HookOutcome> {
@@ -602,6 +700,7 @@ export async function reportChangedFiles(
     const gather = gatherWith(deps, opts);
     const files = new SourceFiles(roots.sourceRoot);
     const mode = reportMode(opts.env ?? process.env);
+    const tests = testContext(roots, opts, ctx.suggested, ctx.cwd);
 
     // A site on a line the working tree's diff wrote (or next to one) was already updated.
     const written = new Map<string, OldRange[]>();
@@ -629,7 +728,7 @@ export async function reportChangedFiles(
       const exclude = new Set([...ctx.already].filter((k) => k.startsWith(`${relPath}#`)).map((k) => k.slice(relPath.length + 1)));
       requests.push({
         relPath, ranges: f.oldRanges, anchorLines: head.split("\n"), currentLines: current.split("\n"), files, exclude,
-        caps: classify ? INTERFACE_CAPS : HOOK_CAPS,
+        ...testRequest(tests.on, classify ? INTERFACE_CAPS : HOOK_CAPS),
         ...(classify ? { classify } : {}),
       });
       debug(`${relPath} old-side ${JSON.stringify(f.oldRanges)}`);
@@ -641,11 +740,22 @@ export async function reportChangedFiles(
       debug(`${requests[i].relPath}: ${s.reason instanceof Error ? s.reason.message : String(s.reason)}`);
       return [];
     });
-    return summarize(results, opts.budget ?? DEFAULT_TOKEN_BUDGET, mode);
+    return reportWithTests(results, opts.budget ?? DEFAULT_TOKEN_BUDGET, mode, tests);
   } catch (err) {
     debug(`failed: ${err instanceof Error ? err.message : String(err)}`);
     return NOTHING;
   }
+}
+
+function testContext(roots: Roots, opts: HookOptions, already: Iterable<string> = [], cwd?: string): TestContext {
+  const env = opts.env ?? process.env;
+  return {
+    on: testsEnabled(env),
+    root: roots.sourceRoot,
+    from: cwd && path.isAbsolute(cwd) ? cwd : roots.sourceRoot,
+    already: new Set(already),
+    minConfidence: minConfidence(env),
+  };
 }
 
 /**
@@ -660,6 +770,7 @@ export async function reportChangedFiles(
 export async function reportToolEdit(
   input: PostToolUseInput, already: Set<string>, opts: HookOptions = {}, deps: HookDeps = {},
   editedFiles: string[] = [],
+  suggestedTests: string[] = [],
 ): Promise<HookOutcome> {
   const debug = deps.debug ?? (() => {});
   try {
@@ -684,13 +795,15 @@ export async function reportToolEdit(
     const classify: ClassifyOptions | undefined = mode === "interface"
       ? { minConfidence: minConfidence(opts.env ?? process.env), touched: (p) => edited.has(p) }
       : undefined;
+    const tests = testContext(roots, opts, suggestedTests, base);
     const result = await gatherWith(deps, opts)({
       relPath, ranges: where.ranges, anchorLines: where.anchorLines, currentLines: current.split("\n"),
-      files: new SourceFiles(roots.sourceRoot), exclude, caps: classify ? INTERFACE_CAPS : HOOK_CAPS,
+      files: new SourceFiles(roots.sourceRoot), exclude,
+      ...testRequest(tests.on, classify ? INTERFACE_CAPS : HOOK_CAPS),
       ...(classify ? { classify } : {}),
     });
     if (!hasDependents(result)) debug("no dependents");
-    return summarize([result], opts.budget ?? DEFAULT_TOKEN_BUDGET, mode);
+    return reportWithTests([result], opts.budget ?? DEFAULT_TOKEN_BUDGET, mode, tests);
   } catch (err) {
     debug(`failed: ${err instanceof Error ? err.message : String(err)}`);
     return NOTHING;
