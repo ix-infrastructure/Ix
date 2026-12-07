@@ -43,8 +43,12 @@ export function shellQuote(word: string): string {
   return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'"'"'`)}'`;
 }
 
+// The native realpath, as the hook's roots use (`canonicalPath`): on Windows it
+// expands 8.3 short names (RUNNER~1), so two spellings of one directory compare.
+const realpath = (p: string): string => fs.realpathSync.native(p);
+
 function canonical(p: string): string {
-  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+  try { return realpath(p); } catch { return path.resolve(p); }
 }
 
 function inside(root: string, file: string): boolean {
@@ -58,7 +62,7 @@ function inside(root: string, file: string): boolean {
  */
 function readBounded(root: string, file: string): string | undefined {
   try {
-    const real = fs.realpathSync(file);
+    const real = realpath(file);
     if (!inside(root, real)) return undefined;
     const fd = fs.openSync(real, "r");
     try {
@@ -75,7 +79,7 @@ function readBounded(root: string, file: string): string | undefined {
 
 function exists(root: string, file: string): boolean {
   try {
-    return inside(root, fs.realpathSync(file));
+    return inside(root, realpath(file));
   } catch {
     return false;
   }
