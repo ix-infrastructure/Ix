@@ -17,11 +17,11 @@
   },
   "dependencies": {
     "@astrojs/markdown-satteri": "^0.4.10",
-    "@astrojs/starlight": "^0.43.1",
+    "@astrojs/starlight": "^0.43.2",
     "@fontsource-variable/inter": "^5.3.0",
-    "astro": "^7.4.13",
+    "astro": "^7.4.14",
     "satteri": "^0.11.7",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "starlight-openapi": "^0.27.1"
   },
   "overrides": {
