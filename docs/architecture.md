@@ -254,6 +254,9 @@ the version from the tag, packages one archive per platform with checksums and
 an SBOM, creates the GitHub release, and opens a pull request that updates the
 Homebrew formula. On a pull request that touches packaging it runs as a dry run
 with nothing published. Versions in the repository are not bumped by hand.
+Who may push a `v*` tag and who approves the publish are repository
+settings, not workflow code; [Releasing](releasing.md) is the runbook for
+them.
 
 Most tree-sitter packages are not compiled at install time: the `tree-sitter`
 runtime and nearly every grammar ship prebuilt binaries (`prebuilds/`) for
