@@ -115,6 +115,22 @@ describe('resolveEdges reports the tier that resolved each edge', () => {
     expect(importsOf('/repo/src/billing/receipt.ts')).toEqual(['/repo/src/accounts/account.module/index.ts']);
   });
 
+  it('import: the exact dotted file wins, and a declaration-only target links', () => {
+    // `widget.mts` is tracked under that exact name; `widget.mts.ts` must not shadow it.
+    const exact = { ...parse('/repo/src/ui/widget.ts', 'export const widget = 1;\n'), filePath: '/repo/src/ui/widget.mts' };
+    const edges = resolveEdges([
+      exact,
+      parse('/repo/src/ui/widget.mts.ts', 'export const widget = 2;\n'),
+      parse('/repo/src/app.ts', "import { widget } from './ui/widget.mts';\nexport const w = widget;\n"),
+      parse('/repo/src/types/api.client.d.ts', 'export interface Client { get(path: string): string; }\n'),
+      parse('/repo/src/use.ts', "import { Client } from './types/api.client';\nexport const pick = (c: Client) => c.get('/');\n"),
+    ]);
+    const importsOf = (src: string) =>
+      edges.filter((e) => e.predicate === 'IMPORTS' && e.srcFilePath === src).map((e) => e.dstFilePath);
+    expect(importsOf('/repo/src/app.ts')).toEqual(['/repo/src/ui/widget.mts']);
+    expect(importsOf('/repo/src/use.ts')).toEqual(['/repo/src/types/api.client.d.ts']);
+  });
+
   it('binding: a call through a named import binding', () => {
     const edges = edgesFor([
       ['/repo/a.ts', 'export function helper() { return 1; }\n'],
