@@ -54,6 +54,13 @@ export interface HostAdapter {
    * a deny for "ask".
    */
   writeDecision(event: string, decision: HookDecision, reason?: string): string;
+  /**
+   * The stdout that keeps the agent from ending its turn and hands it
+   * `reason` to act on, from an end-of-turn hook. Only a host whose
+   * end-of-turn hook can do that has one; for any other, a hook that would
+   * block prints nothing.
+   */
+  writeStopBlock?(reason: string): string;
   /** The project directories `event` names, as the host gave them: not checked to be absolute. */
   projectDirs(event: HookEvent): string[];
   /** The variable the host sets to the project directory for its hook commands, when it sets one. */

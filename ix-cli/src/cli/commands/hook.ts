@@ -5,18 +5,19 @@ import { parseBudgetOption } from "../options.js";
 import { DEFAULT_TOKEN_BUDGET } from "../around.js";
 import { runAutoMapProcess } from "../hook/auto-map.js";
 import { runHookProcess } from "../hook/entry.js";
+import { runStopProcess } from "../hook/claude-stop.js";
 
 /**
  * `ix hook <agent-event>`: entry points an agent harness runs on its own
  * events. One subcommand per (harness, event), because each harness has its
  * own stdin and stdout contract; `claude-post-edit` is Claude Code's
- * PostToolUse for Edit / MultiEdit / Write. `auto-map` serves every host,
- * told apart by `--host`.
+ * PostToolUse for Edit / MultiEdit / Write, `claude-stop` its Stop.
+ * `auto-map` serves every host, told apart by `--host`.
  */
 export function registerHookCommand(program: Command): void {
   const hook = program
     .command("hook")
-    .description("Entry points for agent hooks (Claude Code PostToolUse: claude-post-edit; any host: auto-map)");
+    .description("Entry points for agent hooks (Claude Code PostToolUse: claude-post-edit; Claude Code Stop: claude-stop; any host: auto-map)");
 
   hook
     .command("claude-post-edit")
@@ -92,5 +93,42 @@ Codex, .codex/hooks.json:
     // Normally never reached: main.ts dispatches this before the CLI loads.
     .action(async (opts: { host?: string; root?: string }) => {
       await runAutoMapProcess(opts);
+    });
+
+  hook
+    .command("claude-stop")
+    .description("Claude Code Stop hook: before the agent finishes, list call sites still using the old form of what it changed")
+    .option("--graph-root <dir>", "Mapped workspace to query (default: the one containing the changed files)")
+    .option("--worktree <dir>", "Checkout the agent edits (default: git root of the hook cwd); mapped to the same relative paths in --graph-root")
+    .option("--budget <tokens>", "Token budget for the list it hands back (~4 chars a token)", (v: string) => parseBudgetOption(v, String(DEFAULT_TOKEN_BUDGET)), DEFAULT_TOKEN_BUDGET)
+    .addHelpText("after", `
+Reads Claude Code's Stop JSON on stdin and re-checks every file in the working
+tree's diff against HEAD, whatever claude-post-edit already reported or never
+saw, with its default rules: an interface change (a removed or renamed
+definition, a changed declaration header, a type's changed declarations) and
+its call sites in the same file or reached by an edge whose confidence is at
+least IX_HOOK_MIN_CONFIDENCE (default 0.8), leaving out sites on lines the diff
+wrote or next to one. When some are left it prints
+{"decision":"block","reason":"Ix: before you finish, N call sites may still use
+the old form of what you changed: ..."}, which keeps Claude going one more
+turn with the list; otherwise nothing.
+
+It raises the same unresolved set once, and at most twice a session (state in
+IX_HOOK_STATE_DIR, default <IX_HOME>/hook-state). Prints nothing when the
+payload's stop_hook_active is true, outside git, with an empty diff (without
+loading the graph code), or on a degraded or empty graph. IX_STOP_MODE=block
+(default) blocks; context prints
+{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"..."}}
+instead; off prints nothing. Always exits 0; a backend that is down, an
+unmapped workspace or IX_HOOK_TIMEOUT_MS (default 3000) passing prints nothing
+and never blocks. IX_HOOK_DEBUG=1 says why on stderr; IX_HOOK_LOG=<file>
+appends one JSON line per call (off, stop_hook_active, no_git, no_changes,
+block_cap, silent, already_raised, blocked, context, timeout).
+
+.claude/settings.json:
+  {"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ix hook claude-stop"}]}]}}`)
+    // Normally never reached: main.ts dispatches this before the CLI loads.
+    .action(async (opts: { graphRoot?: string; worktree?: string; budget: number }) => {
+      await runStopProcess(opts);
     });
 }

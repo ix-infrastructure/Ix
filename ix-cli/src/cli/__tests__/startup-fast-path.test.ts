@@ -253,6 +253,10 @@ describe("the CLI loads only the command it runs", () => {
     expect(await commandModulesLoaded(["hook", "claude-post-edit"], {}, "{}")).toEqual([]);
   }, 60_000);
 
+  it.concurrent("ix hook claude-stop loads no command module", async () => {
+    expect(await commandModulesLoaded(["hook", "claude-stop"], {}, "{}")).toEqual([]);
+  }, 60_000);
+
   it.concurrent("ix capabilities --format json loads no command module", async () => {
     expect(await commandModulesLoaded(["capabilities", "--format", "json"])).toEqual([]);
   }, 60_000);
@@ -318,7 +322,7 @@ describe("the fast and full paths answer identically", () => {
       schema: "ix-capabilities/1",
       version: VERSION,
       pro: { available: false, state: "absent" },
-      hooks: ["claude-post-edit", "auto-map"],
+      hooks: ["claude-post-edit", "auto-map", "claude-stop"],
     });
   }, 60_000);
 

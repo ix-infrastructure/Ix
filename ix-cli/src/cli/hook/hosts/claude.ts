@@ -12,7 +12,9 @@ export const CLAUDE_EDIT_TOOLS: ReadonlySet<string> = new Set(["Edit", "MultiEdi
  * and context for the model goes back as
  * `{"hookSpecificOutput":{"hookEventName":...,"additionalContext":...}}`.
  * A PreToolUse decision goes back in the same wrapper as
- * `permissionDecision` / `permissionDecisionReason`.
+ * `permissionDecision` / `permissionDecisionReason`. A Stop hook keeps the
+ * agent going with `{"decision":"block","reason":...}`, and its payload says
+ * `stop_hook_active` when the agent is already going on because of one.
  */
 export const claudeCodeAdapter: HostAdapter = {
   id: "claude",
@@ -54,6 +56,12 @@ export const claudeCodeAdapter: HostAdapter = {
     return JSON.stringify({
       hookSpecificOutput: { hookEventName: event, permissionDecision: decision, permissionDecisionReason: reason },
     });
+  },
+
+  // A Stop hook blocks with a top-level decision, not inside
+  // hookSpecificOutput; Claude Code hands `reason` to the model and goes on.
+  writeStopBlock(reason: string): string {
+    return JSON.stringify({ decision: "block", reason });
   },
 
   projectDirs(event: HookEvent): string[] {
