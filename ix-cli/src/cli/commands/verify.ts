@@ -7,7 +7,8 @@ import { renderSection, renderKeyValue, renderWarning, renderNote, renderSuccess
 import { createClient } from "../../client/factory.js";
 import { canonicalWorkspacePath, getEndpoint, resolveWorkspaceRoot } from "../config.js";
 import { llmLine, printLlmLines } from "../llm.js";
-import { backendUnreachableError, emitErrorRecord, CliUsageError, isBackendUnreachable } from "../errors.js";
+import { backendConnectionDroppedError, backendUnreachableError, emitErrorRecord, CliUsageError, isBackendUnreachable } from "../errors.js";
+import { isInFlightConnectionDrop } from "../../client/transport.js";
 import { printJson } from "../format.js";
 import { normalizePathSeparators } from "../path-match.js";
 import {
@@ -142,6 +143,20 @@ export function registerVerifyCommand(program: Command): void {
       try {
         report = await runVerify(client, root, { sample, seed, paths: explicit });
       } catch (err) {
+        // Ix#1216: a large --sample fans out thousands of reads. A connection
+        // dropped after the request was sent (UND_ERR_SOCKET/ECONNRESET/EPIPE)
+        // is the busy/overload signature, not a backend nobody can reach. This
+        // must be classified before isBackendUnreachable, which intentionally
+        // counts UND_ERR_SOCKET as unreachable for the fresh-install case.
+        if (isInFlightConnectionDrop(err)) {
+          const dropped = backendConnectionDroppedError(getEndpoint());
+          // Same record shape and stream split as the unreachable branch.
+          if (!emitErrorRecord(dropped.error, dropped.message, dropped.next, [], opts.format)) {
+            console.error(dropped.message);
+            if (dropped.next) console.error(dropped.next);
+          }
+          process.exit(1);
+        }
         // As `ix status` does: only a transport failure is "not reachable";
         // anything else reaches the shared boundary in errors.ts.
         if (!isBackendUnreachable(err)) throw err;
