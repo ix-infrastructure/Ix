@@ -505,6 +505,30 @@ export function backendUnreachableError(endpoint?: string): StructuredError {
 }
 
 /**
+ * The failure `ix verify` reports when its request fan-out loses a connection
+ * after the request was sent (Ix#1216). A large `--sample` issues one read per
+ * file and node kind (tens of thousands on a few-thousand-file repo); a busy
+ * backend can drop a slow/queued response, but a restarting container or a
+ * proxy/port-forward dropping the connection looks identical at the transport
+ * layer. The endpoint is reachable and the backend was up, so the "check your
+ * network and endpoint" advice of {@link backendUnreachableError} is wrong
+ * here; the actionable move is to shrink the sample and retry once the load
+ * clears (or check the backend with `ix status` / `ix doctor`).
+ */
+export function backendConnectionDroppedError(endpoint?: string): StructuredError {
+  return {
+    error: "backend_connection_dropped",
+    message:
+      `The Ix backend${endpoint ? ` at ${endpoint}` : ""} closed the connection before ` +
+      `ix verify finished reading stored nodes: an in-flight response did not complete. ` +
+      `With a large --sample, verify sends one read per file and node kind, so the backend ` +
+      `may be busy working through that load (it may also have restarted, or a proxy dropped the connection).`,
+    next:
+      `Reduce the sample size (for example \`ix verify --sample 200\`), wait for the backend to finish, and retry; run \`ix status\` or \`ix doctor\` to check the backend.`,
+  };
+}
+
+/**
  * config.yaml does not parse. Every command reads it, so every command stops
  * here, naming the file rather than quietly running on defaults.
  */
