@@ -3622,6 +3622,12 @@ export async function ingestFiles(
      * in between (F-01). Such a patch is counted in `replayedChanges`, named in
      * the summary, and kept away from `onCommitted`, and its file keeps its old
      * mtime in the baseline so the next run tries again.
+     *
+     * Exception (Ix#1215): inside a resumed extractor rebuild (`resumedRebuild`
+     * set), the replay is the interrupted run's own current-extractor patch for
+     * the current bytes, already committed before the progress save was lost.
+     * It settles through the normal path below, closing the rebuild progress
+     * and baseline instead of raising the F-01 warning.
      */
     const settleCommitted = (
       item: PreparedPatch,
@@ -3630,6 +3636,20 @@ export async function ingestFiles(
       onCommitted?: (item: PreparedPatch, rev: number) => void,
     ): void => {
       if (replay && item.changed) {
+        // A resumed extractor rebuild re-sends files whose patch committed before
+        // the interruption but whose rebuild-progress save was lost (Ix#1215).
+        // The backend answering Idempotent confirms that same rebuild's patch is
+        // already in the graph for the current bytes, so settle it as applied:
+        // run the normal commit hook to close the progress map and baseline, and
+        // do not name it in replayedChanges (which would raise the F-01
+        // "Graph is unverified … rebuild with ix reset" warning). The ordinary
+        // F-01 revert/restore case runs with resumedRebuild === null and keeps
+        // the warning below.
+        if (resumedRebuild !== null) {
+          committedRel.add(item.filePath);
+          onCommitted?.(item, rev);
+          return;
+        }
         replayedChanges.add(item.filePath);
         return;
       }
