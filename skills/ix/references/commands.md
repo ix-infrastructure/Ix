@@ -71,7 +71,10 @@ often edit through scripts:
 ```
 
 Each edited symbol is reported once per session; a call that changed nothing
-new prints nothing and costs one git call. It prints nothing and exits 0
+new prints nothing and costs one git call. When a test reaches the edited code,
+the output ends with `Tests that reach this: <command>`, read from the
+project's runner config (once per command per session; `IX_HOOK_TESTS=off`
+turns it off); `ix around --tests` prints the same command on request. It prints nothing and exits 0
 whenever it cannot help. When the agent edits a different checkout from the
 mapped one, pass `--graph-root <mapped>` and `--worktree <agent checkout>`.
 
