@@ -72,6 +72,35 @@ describe("createTypeScriptModuleResolver", () => {
     ]);
   });
 
+  it("prefers the exact dotted file, and finds a declaration-only one", () => {
+    const root = workspace();
+    const config = write(
+      root,
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: { paths: { "@accounts/*": ["src/accounts/*"] } },
+      }),
+    );
+    const consumer = write(root, "src/billing/invoice.ts");
+    const exact = write(root, "src/accounts/settings.json");
+    const shadow = write(root, "src/accounts/settings.json.ts");
+    const declaration = write(root, "src/accounts/api.client.d.ts");
+    const resolve = createTypeScriptModuleResolver(root, [
+      config,
+      consumer,
+      exact,
+      shadow,
+      declaration,
+    ]);
+
+    expect(resolve("src/billing/invoice.ts", "@accounts/settings.json")).toEqual([
+      "src/accounts/settings.json",
+    ]);
+    expect(resolve("src/billing/invoice.ts", "@accounts/api.client")).toEqual([
+      "src/accounts/api.client.d.ts",
+    ]);
+  });
+
   it("treats an unresolved matching paths rule as authoritative", () => {
     const root = workspace();
     const config = write(
