@@ -359,7 +359,15 @@ export function createTypeScriptModuleResolver(
               ? [relativeTarget, base + ".tsx", base + ".d.ts"]
               : [base + ".tsx", relativeTarget, base + ".d.ts"]
           : extension
-            ? [relativeTarget]
+            ? [
+                relativeTarget,
+                // A dot in the last segment (`./account.store`) is not always an
+                // extension: after the literal path, try the extensionless forms.
+                ...extensionlessSuffixes.map((suffix) => relativeTarget + suffix),
+                ...extensionlessSuffixes.map((suffix) =>
+                  nodePath.posix.join(relativeTarget, "index" + suffix),
+                ),
+              ]
             : [
                 ...extensionlessSuffixes.map((suffix) => relativeTarget + suffix),
                 ...extensionlessSuffixes.map((suffix) =>
