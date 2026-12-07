@@ -463,6 +463,12 @@ describe.each(["head", "legacy"] as const)("an extractor change over the %s back
       const notices = sweepNotices(log);
       expect(notices).toHaveLength(1);
       expect(notices[0]).toContain(release === null ? "unversioned" : `release ${release}`);
+      // Ix#1214: the hint must name a command that exists (`ix map` has no
+      // --force); the verified repair is `ix ingest . --force`, and the
+      // ingest-only chunk-node side effect must be disclosed.
+      expect(notices[0]).toContain("IX_RECONCILE_ON_FORCE=1 ix ingest . --force");
+      expect(notices[0]).not.toContain("ix map --force");
+      expect(notices[0]).toContain("chunk");
       expect(ghosts(backend)).toHaveLength(FILES.length);
       expect(lastExitCode ?? 0).toBe(0);
     } finally {
@@ -544,6 +550,11 @@ describe.each(["head", "legacy"] as const)("an extractor change over the %s back
       const notices = sweepNotices(log);
       expect(notices).toHaveLength(1);
       expect(notices[0]).toContain(`${FILES.length - 1} file(s) were committed without it`);
+      // Ix#1214: the budget-resume hint names the same existing command and
+      // carries the same ingest-only chunk-node caveat as the blocked notice.
+      expect(notices[0]).toContain("IX_RECONCILE_ON_FORCE=1 ix ingest . --force");
+      expect(notices[0]).not.toContain("ix map --force");
+      expect(notices[0]).toContain("chunk");
       expect(ghosts(backend)).toHaveLength(FILES.length - 1);
       expect(backend.acceptedPatches()).toBeGreaterThanOrEqual(FILES.length);
       expect(lastExitCode ?? 0).toBe(0);
