@@ -32,9 +32,15 @@ class Ix < Formula
       libexec.install "dist", "node_modules", "package.json"
 
       # Runtime modules imported by the compiled CLI are a single relocatable
-      # directory. This includes the banner renderer and the `ix install` engine.
+      # directory in releases that ship it. Until the next release, the stable
+      # v0.14.0 source archive still has the banner renderer under scripts/.
       (libexec/"assets").install "assets/logo.png"
-      (libexec/"runtime").install Dir["runtime/*"]
+      runtime_files = Dir["runtime/*"]
+      if runtime_files.empty?
+        (libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"
+      else
+        (libexec/"runtime").install runtime_files
+      end
 
       # Create a wrapper script that invokes node with the correct path
       (bin/"ix").write <<~EOS
@@ -76,16 +82,23 @@ class Ix < Formula
     # *and* that it is the version brew thinks it installed.
     assert_match version.to_s, shell_output("#{bin}/ix --version")
     assert_path_exists libexec/"skills/ix/SKILL.md"
-    assert_path_exists libexec/"runtime/render-logo.mjs"
-    assert_path_exists libexec/"runtime/skill-harnesses.mjs"
+    if (libexec/"runtime/install-skill.mjs").exist?
+      assert_path_exists libexec/"runtime/render-logo.mjs"
+      assert_path_exists libexec/"runtime/skill-harnesses.mjs"
+    else
+      # The current stable source archive (v0.14.0) predates the runtime move.
+      assert_path_exists libexec/"scripts/render-logo.mjs"
+    end
     banner_check = <<~JS
       const { pathToFileURL } = await import("node:url");
       const { renderBanner } = await import(pathToFileURL(process.argv[1]).href);
       if (!renderBanner()) throw new Error("packaged banner renderer did not load");
     JS
     system Formula["node@22"].opt_bin/"node", "--input-type=module", "-e", banner_check, (libexec/"dist/cli/banner.js").to_s
-    install_report = shell_output("#{bin}/ix install --dry-run --json")
-    assert_match '"dryRun": true', install_report
-    assert_match '"hosts": [', install_report
+    if (libexec/"runtime/install-skill.mjs").exist?
+      install_report = shell_output("#{bin}/ix install --dry-run --json")
+      assert_match '"dryRun": true', install_report
+      assert_match '"hosts": [', install_report
+    end
   end
 end
