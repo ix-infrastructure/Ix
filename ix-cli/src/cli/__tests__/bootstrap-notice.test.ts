@@ -207,12 +207,23 @@ describe("banner runtime deliverability (the inputs must ship)", () => {
     expect(packed).toContain("assets/logo.png");
   }, 60_000); // npm pack is slow under full-suite load
 
-  it("release staging carries them beside dist/cli, with a gate that refuses to publish without them", () => {
+  it("release and Homebrew staging carry the runtime tree beside dist/cli", () => {
     const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "release.yml"), "utf8");
     expect(wf).toContain("cp -rL ix-cli/scripts/render-logo.mjs");
     expect(wf).toContain("ix-cli/scripts/render-logo.mjs");
     expect(wf).toContain("ix-cli/assets/logo.png");
-    expect(wf).toContain("banner inputs missing");
+    expect(wf).toContain("runtime inputs missing");
+    expect(wf).not.toContain("ix-cli/scripts/render-logo.mjs");
+    expect(wf).not.toContain("ix-cli/scripts/skill-harnesses.mjs");
+
+    const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
+    expect(formula).toContain('Dir["runtime/*"]');
+    expect(formula).not.toContain('"scripts/render-logo.mjs"');
+    expect(formula).not.toContain('"scripts/skill-harnesses.mjs"');
+
+    const banner = readFileSync(join(PKG_ROOT, "src", "cli", "banner.ts"), "utf8");
+    expect(banner).toContain('join(pkgDir, "runtime", "render-logo.mjs")');
+    expect(banner).not.toContain('join(pkgDir, "scripts", "render-logo.mjs")');
   });
 });
 

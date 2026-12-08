@@ -15,7 +15,7 @@ export function registerInstallCommand(program: Command): void {
     .description("Install the Ix skill into this machine's agent harnesses (a menu on a terminal)")
     .argument(
       "[harness-ids...]",
-      "Only these harnesses (the ids `bash scripts/install-skill.sh --help` lists)",
+      "Only these harnesses (the ids `ix install --help` lists)",
     )
     .option("--dry-run", "Show what would be written, write nothing", false)
     .option("--force", "Overwrite a same-name skill that is not the Ix skill", false)
@@ -32,10 +32,10 @@ export function registerInstallCommand(program: Command): void {
         "On a terminal this opens a menu: which harnesses, dry run or apply, and whether",
         "to overwrite a foreign skill named ix. The options above pre-fill it. Nothing is",
         "written until you confirm. Off a terminal there is no menu: --dry-run and --yes",
-        "run bash scripts/install-skill.sh with the same options, and anything else",
+        "run the bundled Node installer with the same options, and anything else",
         "prints a hint and writes nothing.",
         "",
-        "Needs an Ix source checkout (the skill and its installer ship with the repo).",
+        "Works from official release archives and Homebrew installs; no source checkout or Bash is needed.",
         "MCP registration stays in `ix mcp install`.",
       ].join("\n"),
     )
@@ -44,9 +44,8 @@ export function registerInstallCommand(program: Command): void {
       const script = menu.locateSkillInstaller();
       if (!script) {
         process.stderr.write(
-          "error: ix install needs an Ix source checkout. scripts/install-skill.sh and skills/ix ship\n" +
-            "       with the repository, not with this CLI build. From a clone, run:\n" +
-            "         bash scripts/install-skill.sh --dry-run\n",
+          "error: ix install could not find its bundled runtime or skill assets.\n" +
+            "       Reinstall Ix from an official release archive or Homebrew package.\n",
         );
         process.exitCode = 1;
         return;

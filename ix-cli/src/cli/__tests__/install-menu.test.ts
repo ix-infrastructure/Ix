@@ -1,8 +1,18 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { Command, CommanderError } from "commander";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,15 +33,13 @@ import {
 } from "../install-menu.js";
 
 /**
- * Parity tests for `ix install` (#612): the menu is a pre-fill over
- * scripts/install-skill.sh, so the same choices made through the menu and
- * through the script must give the same per-host decisions.
+ * Parity tests for `ix install` (#612): the menu is a pre-fill over the
+ * packaged Node runtime, so the same choices made through the menu and through
+ * the runtime must give the same per-host decisions.
  *
- * The real-engine tests run the actual script in a scratch HOME (HOME and
- * HARNESS_HOME both point at it, so presence and destinations agree). They are
- * skipped on Windows: a bare `bash` there can resolve to the WSL launcher in
- * System32 rather than Git Bash, which says nothing about this code. CI's
- * Windows harness smoke covers the script under Git Bash.
+ * The real-engine tests run the actual runtime in a scratch HOME (HOME and
+ * HARNESS_HOME both point at it, so presence and destinations agree). They run
+ * on Windows too: the installer is Node-based and has no Bash dependency.
  */
 
 const scratch: string[] = [];
@@ -53,17 +61,23 @@ const script = locateSkillInstaller();
  * presence then comes from config directories in the scratch HOME only.
  */
 function hermeticEnv(home: string): NodeJS.ProcessEnv {
+  const pathEntries = [dirname(process.execPath)];
+  if (process.platform === "win32") {
+    if (process.env.SystemRoot) pathEntries.push(join(process.env.SystemRoot, "System32"));
+  } else {
+    pathEntries.push("/usr/bin", "/bin");
+  }
   const env: NodeJS.ProcessEnv = {
     HOME: home,
     HARNESS_HOME: home,
-    PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
+    PATH: pathEntries.join(delimiter),
     LANG: "C",
   };
   return env;
 }
 
 function realEngine(home: string): SkillEngine & { calls: string[][] } {
-  if (!script) throw new Error("scripts/install-skill.sh not found beside the CLI source");
+  if (!script) throw new Error("packaged runtime/install-skill.mjs not found beside the CLI source");
   const run = createSkillEngine(script, hermeticEnv(home));
   const calls: string[][] = [];
   const engine = ((args: string[]) => {
@@ -210,7 +224,7 @@ describe("--help", () => {
   });
 });
 
-describe.skipIf(process.platform === "win32" || !script)(
+describe.skipIf(!script)(
   "ix install against the real installer",
   () => {
     it("off a terminal: prints the hint, writes nothing, never runs the engine", async () => {
@@ -262,7 +276,7 @@ describe.skipIf(process.platform === "win32" || !script)(
         "would-install",
       ]);
       expect(h.stderr()).toContain(
-        "Equivalent command: bash scripts/install-skill.sh --dry-run --json claude cursor",
+        "Equivalent command: node ix-cli/runtime/install-skill.mjs --dry-run --json claude cursor",
       );
     });
 
@@ -279,6 +293,75 @@ describe.skipIf(process.platform === "win32" || !script)(
       expect(decisions(h.stdout()).map((d) => d.action)).toEqual(["installed", "installed"]);
       expect(existsSync(join(menuHome, ".claude", "skills", "ix", "SKILL.md"))).toBe(true);
       expect(existsSync(join(menuHome, ".cursor", "skills-cursor", "ix"))).toBe(false);
+    });
+
+    it("restores the previous Ix skill when promotion of the staged replacement fails", () => {
+      const home = scratchHome(["claude"]);
+      const destination = join(home, ".claude", "skills", "ix");
+      mkdirSync(destination, { recursive: true });
+      writeFileSync(join(destination, "SKILL.md"), "---\nname: ix\n---\nprevious version\n", "utf8");
+      writeFileSync(join(destination, "previous.txt"), "keep this version", "utf8");
+
+      // rename #1 backs up the current skill; rename #2 promotes the staged
+      // replacement and fails; rename #3 must restore the backup.
+      const hook = join(home, "fail-promotion.mjs");
+      writeFileSync(
+        hook,
+        [
+          'import fs from "node:fs";',
+          'import { syncBuiltinESMExports } from "node:module";',
+          "const rename = fs.renameSync;",
+          "let calls = 0;",
+          'fs.renameSync = (...args) => { calls += 1; if (calls === 2) throw new Error("injected promotion failure"); return rename(...args); };',
+          "syncBuiltinESMExports();",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const engine = createSkillEngine(script as string, {
+        ...hermeticEnv(home),
+        NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`,
+      });
+
+      const result = engine(["--json", "claude"]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("injected promotion failure");
+      expect(readFileSync(join(destination, "SKILL.md"), "utf8")).toContain("previous version");
+      expect(readFileSync(join(destination, "previous.txt"), "utf8")).toBe("keep this version");
+      expect(readdirSync(join(home, ".claude", "skills")).some((name) => name.startsWith(".ix-skill-install-"))).toBe(false);
+    });
+
+    it("preserves the backup directory and reports its path when restoration also fails", () => {
+      const home = scratchHome(["claude"]);
+      const destination = join(home, ".claude", "skills", "ix");
+      mkdirSync(destination, { recursive: true });
+      writeFileSync(join(destination, "SKILL.md"), "---\nname: ix\n---\nprevious version\n", "utf8");
+
+      const hook = join(home, "fail-promotion-and-restore.mjs");
+      writeFileSync(
+        hook,
+        [
+          'import fs from "node:fs";',
+          'import { syncBuiltinESMExports } from "node:module";',
+          "const rename = fs.renameSync;",
+          "let calls = 0;",
+          'fs.renameSync = (...args) => { calls += 1; if (calls === 2 || calls === 3) throw new Error("injected rename failure"); return rename(...args); };',
+          "syncBuiltinESMExports();",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const engine = createSkillEngine(script as string, {
+        ...hermeticEnv(home),
+        NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`,
+      });
+
+      const result = engine(["--json", "claude"]);
+      const backup = /previous skill is preserved at (.+) \(restore failed:/.exec(result.stderr)?.[1];
+      expect(result.status).toBe(1);
+      expect(backup).toBeDefined();
+      expect(existsSync(backup as string)).toBe(true);
+      expect(readFileSync(join(backup as string, "SKILL.md"), "utf8")).toContain("previous version");
     });
 
     it("a foreign skill named ix is refused for that host only, and left untouched", async () => {
@@ -350,3 +433,34 @@ describe.skipIf(process.platform === "win32" || !script)(
     });
   },
 );
+
+describe("release package skill assets", () => {
+  it("locates and runs the installer from a release-like package without the source checkout", () => {
+    const home = scratchHome(["claude"]);
+    const packageRoot = join(home, "release-cli");
+    const sourcePackageRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+    const runtimeDir = join(packageRoot, "runtime");
+    const cliDir = join(packageRoot, "dist", "cli");
+    mkdirSync(packageRoot, { recursive: true });
+    mkdirSync(cliDir, { recursive: true });
+    mkdirSync(join(packageRoot, "skills"), { recursive: true });
+    cpSync(join(sourcePackageRoot, "runtime"), runtimeDir, { recursive: true });
+    cpSync(join(sourcePackageRoot, "..", "skills", "ix"), join(packageRoot, "skills", "ix"), {
+      recursive: true,
+    });
+
+    const packagedEntry = pathToFileURL(join(cliDir, "install-menu.js")).href;
+    const packagedInstaller = locateSkillInstaller(packagedEntry);
+    expect(packagedInstaller).toBe(join(runtimeDir, "install-skill.mjs"));
+
+    const result = createSkillEngine(packagedInstaller as string, hermeticEnv(home))([
+      "--json",
+      "claude",
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(decisions(result.stdout)).toEqual([
+      { id: "claude", action: "installed", detectedVia: "config-dir" },
+    ]);
+    expect(existsSync(join(home, ".claude", "skills", "ix", "SKILL.md"))).toBe(true);
+  });
+});

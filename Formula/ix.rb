@@ -31,20 +31,10 @@ class Ix < Formula
       # Install the compiled CLI and its dependencies
       libexec.install "dist", "node_modules", "package.json"
 
-      # ...and the banner inputs, which are part of the CLI, not extras.
-      # `banner.js` resolves them as join(dirname(import.meta.url), "..", "..")
-      # -- i.e. libexec -- so without these the setup notice silently falls back
-      # to the plain text heading on every Homebrew install. Silently is the
-      # problem: renderBanner() is absent-safe by design and returns null rather
-      # than failing, so a missing input looks exactly like success.
-      #
-      # Ix#605 shipped this for the npm tarball and the release staging and
-      # missed Homebrew, which is a third delivery path with its own layout.
-      # Copied file-by-file rather than as whole directories: ix-cli/scripts/
-      # also holds the CI parity checkers and the core-ingestion build script,
-      # none of which belong in an installed prefix.
-      (libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"
+      # Runtime modules imported by the compiled CLI are a single relocatable
+      # directory. This includes the banner renderer and the `ix install` engine.
       (libexec/"assets").install "assets/logo.png"
+      (libexec/"runtime").install Dir["runtime/*"]
 
       # Create a wrapper script that invokes node with the correct path
       (bin/"ix").write <<~EOS
@@ -52,6 +42,10 @@ class Ix < Formula
         exec "#{Formula["node@22"].opt_bin}/node" "#{libexec}/dist/cli/main.js" "$@"
       EOS
     end
+
+    # The harness skill is a runtime asset consumed by `ix install`.
+    (libexec/"skills").mkpath
+    cp_r "skills/ix", libexec/"skills"
 
     # Install core-ingestion runtime (parser + tree-sitter grammars)
     # The CLI loads these at runtime via a relative path from dist/cli/commands/
@@ -81,5 +75,17 @@ class Ix < Formula
     # package.json to the formula version, so this proves the built CLI runs
     # *and* that it is the version brew thinks it installed.
     assert_match version.to_s, shell_output("#{bin}/ix --version")
+    assert_path_exists libexec/"skills/ix/SKILL.md"
+    assert_path_exists libexec/"runtime/render-logo.mjs"
+    assert_path_exists libexec/"runtime/skill-harnesses.mjs"
+    banner_check = <<~JS
+      const { pathToFileURL } = await import("node:url");
+      const { renderBanner } = await import(pathToFileURL(process.argv[1]).href);
+      if (!renderBanner()) throw new Error("packaged banner renderer did not load");
+    JS
+    system Formula["node@22"].opt_bin/"node", "--input-type=module", "-e", banner_check, (libexec/"dist/cli/banner.js").to_s
+    install_report = shell_output("#{bin}/ix install --dry-run --json")
+    assert_match '"dryRun": true', install_report
+    assert_match '"hosts": [', install_report
   end
 end

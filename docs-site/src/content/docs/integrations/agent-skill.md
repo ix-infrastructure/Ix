@@ -13,7 +13,7 @@ their own skills directory.
 
 ## Install
 
-From a checkout of the Ix repository:
+From any installed Ix CLI (release archive or Homebrew):
 
 ```bash
 ix install                                # menu: pick agents, preview or apply, then confirm

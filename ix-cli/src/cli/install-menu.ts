@@ -7,12 +7,13 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 /**
- * `ix install`: a menu in front of `scripts/install-skill.sh`, never a second
- * installer (#612).
+ * `ix install`: a menu in front of the packaged Node skill installer, never a
+ * second installer (#612).
  *
- * The script stays the only engine. It owns the harness registry (through
- * `ix-cli/scripts/skill-harnesses.mjs`), the presence probes, the refusal guard
- * for a foreign skill that happens to be called `ix`, and the `--json` report.
+ * The runtime script stays the only engine. It owns the harness registry
+ * (through `ix-cli/runtime/skill-harnesses.mjs`), the presence probes, the
+ * refusal guard for a foreign skill that happens to be called `ix`, and the
+ * `--json` report.
  * This module only runs it: first with `--dry-run --json` to learn what is on
  * this machine, then once more with the flags the menu collected. Every row the
  * menu prints comes from that preview, so a harness added to the registry shows
@@ -75,30 +76,35 @@ export interface InstallMenuDeps {
   banner: () => string | null;
 }
 
-const SCRIPT_LABEL = "bash scripts/install-skill.sh";
+const SCRIPT_LABEL = "node ix-cli/runtime/install-skill.mjs";
 
 /**
- * Where the engine lives: the repository root, three levels above this file in
- * both `src/cli/` and `dist/cli/`. Only that location is tried. Looking in the
- * working directory would run whatever `scripts/install-skill.sh` the current
- * directory happens to hold.
+ * Where the engine lives: the package root, two levels above this file in both
+ * `src/cli/` and `dist/cli/`. The skill is either bundled beside the runtime
+ * (release/Homebrew) or lives in the source checkout's sibling `skills/` tree.
+ * Looking in the working directory would run arbitrary code from the caller's
+ * current directory.
  *
- * Null when the CLI was installed without the repository around it (the npm
- * package and the release archives carry neither the script nor `skills/ix`).
+ * Null only when the package is missing its runtime or skill asset.
  */
 export function locateSkillInstaller(fromUrl: string = import.meta.url): string | null {
-  const root = join(dirname(fileURLToPath(fromUrl)), "..", "..", "..");
-  const script = join(root, "scripts", "install-skill.sh");
-  return existsSync(script) && existsSync(join(root, "skills", "ix", "SKILL.md")) ? script : null;
+  const packageRoot = join(dirname(fileURLToPath(fromUrl)), "..", "..");
+  const script = join(packageRoot, "runtime", "install-skill.mjs");
+  const harnessRegistry = join(packageRoot, "runtime", "skill-harnesses.mjs");
+  const bundledSkill = join(packageRoot, "skills", "ix", "SKILL.md");
+  const checkoutSkill = join(packageRoot, "..", "skills", "ix", "SKILL.md");
+  return existsSync(script) && existsSync(harnessRegistry) && (existsSync(bundledSkill) || existsSync(checkoutSkill))
+    ? script
+    : null;
 }
 
-/** The real engine: `bash <script> <args>`, output captured. */
+/** The real engine: `node <runtime-script> <args>`, output captured. */
 export function createSkillEngine(
   script: string,
   env: NodeJS.ProcessEnv = process.env,
 ): SkillEngine {
   return (args) => {
-    const run = spawnSync("bash", [script, ...args], {
+    const run = spawnSync(process.execPath, [script, ...args], {
       encoding: "utf8",
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -109,7 +115,7 @@ export function createSkillEngine(
       return {
         status: 1,
         stdout: "",
-        stderr: `error: could not run bash (${code}); the skill installer is a bash script (on Windows, use Git Bash)\n`,
+        stderr: `error: could not run Node (${code}); the packaged skill installer could not start\n`,
       };
     }
     return { status: run.status ?? 1, stdout: run.stdout ?? "", stderr: run.stderr ?? "" };
