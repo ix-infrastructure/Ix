@@ -60,7 +60,9 @@ function assertNoSymlinkComponents(path) {
   for (const component of absolute.slice(root.length).split(sep).filter(Boolean)) {
     current = join(current, component);
     const entry = pathEntry(current);
-    if (entry?.isSymbolicLink()) {
+    // macOS reaches every TMPDIR through the system symlinks /var and /tmp,
+    // which are part of the platform rather than an attack on the destination.
+    if (entry?.isSymbolicLink() && current !== "/var" && current !== "/tmp") {
       throw new Error(`refusing to write through a symlinked destination component: ${current}`);
     }
   }
