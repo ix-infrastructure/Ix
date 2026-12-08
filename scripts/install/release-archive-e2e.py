@@ -40,7 +40,7 @@ import tempfile
 import threading
 import traceback
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePath
 from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[2]
@@ -93,6 +93,11 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def relative_posix_path(path: PurePath, root: PurePath) -> str:
+    """Return a stable archive-report path on both POSIX and Windows."""
+    return path.relative_to(root).as_posix()
 
 
 def sidecar(path: Path) -> None:
@@ -594,7 +599,11 @@ class Harness:
         # do not exercise Docker-backed backend removal.
         self.check("uninstall_preserved_user_data",
                    user_data.is_file() and user_data.read_text(encoding="utf-8") == "survives upgrade\n")
-        leftovers = sorted(str(path.relative_to(self.ix_home)) for path in self.ix_home.rglob("*")) if self.ix_home.exists() else []
+        leftovers = (
+            sorted(relative_posix_path(path, self.ix_home) for path in self.ix_home.rglob("*"))
+            if self.ix_home.exists()
+            else []
+        )
         self.check("uninstall_leftovers", leftovers == [".version-check.json", "user-data", "user-data/keep.txt"],
                    ",".join(leftovers))
         self.check("uninstall_no_backend_artifact", not (self.ix_home / "backend").exists(),
