@@ -35,7 +35,7 @@ mount --make-rprivate / 2>/dev/null || {
 
 mkdir -p "$HOME_DIR/.local/bin" "$MOUNT_DIR" "$BIND_DIR" "$ROOT/bind-source"
 chmod 700 "$IX_HOME"
-printf '%s\n' 'Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix' > "$IX_HOME/.cli-owner"
+printf '%s\n' 'Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix' > "$IX_HOME/.ix-owner"
 printf 'cli payload\n' > "$IX_HOME/cli/ix"
 printf '#!/bin/sh\nexec "%s/ix" "$@"' "$IX_HOME/cli" > "$HOME_DIR/.local/bin/ix"
 chmod 700 "$HOME_DIR/.local/bin/ix"

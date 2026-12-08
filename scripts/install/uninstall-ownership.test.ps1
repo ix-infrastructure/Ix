@@ -57,13 +57,13 @@ try {
     New-SecureIxHome $MarkerIxHome
     New-Item -ItemType Directory -Force -Path $MarkerCli | Out-Null
     Set-Content -LiteralPath (Join-Path $MarkerCli "owned.txt") -Value "Ix payload"
-    Set-Content -LiteralPath (Join-Path $MarkerIxHome ".cli-owner") -Value "Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix" -NoNewline
+    Set-Content -LiteralPath (Join-Path $MarkerIxHome ".ix-owner") -Value "Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix" -NoNewline
     $env:IX_HOME = $MarkerIxHome
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Uninstaller *> $Log
     $status = $LASTEXITCODE
     Assert ($status -eq 0) "Uninstaller did not accept the canonical CLI ownership marker (exit $status)"
     Assert (-not (Test-Path -LiteralPath $MarkerCli)) "Uninstaller did not remove CLI payload proven by ownership marker"
-    Assert (-not (Test-Path -LiteralPath (Join-Path $MarkerIxHome ".cli-owner"))) "Uninstaller did not remove the consumed ownership marker"
+    Assert (-not (Test-Path -LiteralPath (Join-Path $MarkerIxHome ".ix-owner"))) "Uninstaller did not remove the consumed ownership marker"
     Write-Output "PASS removes CLI payload using the canonical IX_HOME ownership marker"
 
     $OwnedCli = Join-Path $OwnedIxHome "cli"

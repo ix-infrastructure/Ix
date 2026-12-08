@@ -1,11 +1,11 @@
 # Copyright 2026 Ix Infrastructure Inc.
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Ix — Windows Uninstaller (PowerShell)
+# -----------------------------------------------------------------------------
+# Ix - Windows Uninstaller (PowerShell)
 #
 # Usage:
 #   irm https://ix-infra.com/uninstall.ps1 | iex
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 $ErrorActionPreference = "Stop"
 
@@ -15,7 +15,7 @@ $CliDir = Join-Path $IxHome "cli"
 $ComposeDir = Join-Path $IxHome "backend"
 $ComposeFile = Join-Path $ComposeDir "docker-compose.yml"
 $BackendVersion = Join-Path $IxHome ".backend-version"
-$CliOwnerFile = Join-Path $IxHome ".cli-owner"
+$CliOwnerFile = Join-Path $IxHome ".ix-owner"
 $CliOwnerMarker = "Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix"
 $Launcher = Join-Path $IxBin "ix.cmd"
 $Failed = $false

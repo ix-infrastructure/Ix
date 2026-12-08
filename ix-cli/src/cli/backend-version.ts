@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, writeSync } from "fs";
 import { dirname, join } from "path";
 
 import { assertNoSymlinkComponents, ixHome } from "./ix-home.js";
@@ -44,12 +44,16 @@ export const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+
 const MAX_VERSION_LENGTH = 64;
 
 export function getTrackedVersion(versionFile: string): string {
+  let fd: number | undefined;
   try {
     assertNoSymlinkComponents(versionFile);
-    if (!lstatSync(versionFile).isFile()) return "0.0.0";
-    return readFileSync(versionFile, "utf-8").trim() || "0.0.0";
+    fd = openSync(versionFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    if (!fstatSync(fd).isFile()) return "0.0.0";
+    return readFileSync(fd, "utf-8").trim() || "0.0.0";
   } catch {
     return "0.0.0";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -59,7 +63,7 @@ export function getTrackedVersion(versionFile: string): string {
  * `mkdirSync` because IX_HOME may not exist yet. A falsy version is refused: not
  * knowing which release we are on is not the same as being on none of them.
  *
- * NOT atomic, deliberately. `writeFileSync` opens with O_TRUNC, so a reader
+ * NOT atomic, deliberately. The stamp is opened with O_TRUNC, so a reader
  * landing mid-write sees "" and is told a current backend is out of date — and
  * this is now reachable from `ix status`/`ix map` while `checkForUpdate` reads
  * the file on every command. Two things make that the better trade anyway:
@@ -80,13 +84,26 @@ export function writeVersionStamp(
     assertNoSymlinkComponents(versionFile);
     mkdirSync(dirname(versionFile), { recursive: true });
     assertNoSymlinkComponents(versionFile);
+    let fd: number;
     try {
-      if (!lstatSync(versionFile).isFile()) return false;
+      fd = openSync(
+        versionFile,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+        0o644,
+      );
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // O_NOFOLLOW reports a leaf symlink/reparse point as ELOOP; refusing it is
+      // the same answer the old lstat check gave, without a check-then-use gap.
+      if ((error as NodeJS.ErrnoException).code === "ELOOP") return false;
+      throw error;
     }
-    writeFileSync(versionFile, version);
-    return true;
+    try {
+      if (!fstatSync(fd).isFile()) return false;
+      writeSync(fd, version);
+      return true;
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return false;
   }

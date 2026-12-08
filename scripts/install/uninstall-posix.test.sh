@@ -120,11 +120,11 @@ pass 'preserves startup files reached through a symlinked HOME parent'
 home="$ROOT/marker-owned-home"
 ix_home="$home/.ix"
 mkdir -p "$ix_home/cli/dist"
-printf 'Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix\n' > "$ix_home/.cli-owner"
+printf 'Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix\n' > "$ix_home/.ix-owner"
 printf 'owned payload\n' > "$ix_home/cli/dist/owned.txt"
 if ! run_uninstaller "$home" "$ix_home" env > "$ROOT/marker-owned.log" 2>&1; then fail 'ownership marker did not authorize removal of Ix CLI payload'; fi
 [ ! -e "$ix_home/cli" ] || fail 'CLI payload was not removed despite valid ownership marker'
-[ ! -e "$ix_home/.cli-owner" ] || fail 'CLI ownership marker was not removed after payload removal'
+[ ! -e "$ix_home/.ix-owner" ] || fail 'CLI ownership marker was not removed after payload removal'
 pass 'removes CLI payload using the canonical IX_HOME ownership marker'
 
 # A file named ix in the user's bin directory is not necessarily the launcher

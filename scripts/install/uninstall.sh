@@ -17,7 +17,7 @@ set -eu
 
 IX_HOME="${IX_HOME:-$HOME/.ix}"
 CLI_DIR="$IX_HOME/cli"
-CLI_OWNER_FILE="$IX_HOME/.cli-owner"
+CLI_OWNER_FILE="$IX_HOME/.ix-owner"
 CLI_OWNER_MARKER='Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix'
 COMPOSE_DIR="$IX_HOME/backend"
 COMPOSE_FILE="$COMPOSE_DIR/docker-compose.yml"
