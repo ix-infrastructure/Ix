@@ -48,14 +48,15 @@ export function verifySha256(file: string, expectedHex: string): void {
  * error, not a skip. Both requests go through curl, like the rest of
  * `ix upgrade`, so proxies and certificates behave the same for each.
  *
- * Throws ChecksumError for a bad or missing checksum; any other error is the
- * download itself failing.
+ * Returns the authenticated SHA-256 so extraction can bind its in-memory byte
+ * snapshot to the same published digest. Throws ChecksumError for a bad or
+ * missing checksum; any other error is the download itself failing.
  */
 export function downloadVerified(
   url: string,
   dest: string,
   opts: { timeoutMs: number; progress?: boolean },
-): void {
+): string {
   execFileSync("curl", ["-fsSL", ...(opts.progress ? ["--progress-bar"] : []), url, "-o", dest], {
     stdio: ["ignore", "inherit", "inherit"],
     timeout: opts.timeoutMs,
@@ -70,7 +71,9 @@ export function downloadVerified(
   } catch {
     throw new ChecksumError(`no published checksum at ${url}.sha256; refusing to install an unverified archive`);
   }
-  verifySha256(dest, parseSha256Sidecar(sidecar, basename(new URL(url).pathname)));
+  const expectedSha256 = parseSha256Sidecar(sidecar, basename(new URL(url).pathname));
+  verifySha256(dest, expectedSha256);
+  return expectedSha256;
 }
 
 /**

@@ -1,9 +1,9 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 
-import { ixHome } from "./ix-home.js";
+import { assertNoSymlinkComponents, ixHome } from "./ix-home.js";
 import { isLoopbackEndpoint } from "./endpoint.js";
 import type { IxClient } from "../client/api.js";
 import type { HealthResponse } from "../client/types.js";
@@ -45,7 +45,8 @@ const MAX_VERSION_LENGTH = 64;
 
 export function getTrackedVersion(versionFile: string): string {
   try {
-    if (!existsSync(versionFile)) return "0.0.0";
+    assertNoSymlinkComponents(versionFile);
+    if (!lstatSync(versionFile).isFile()) return "0.0.0";
     return readFileSync(versionFile, "utf-8").trim() || "0.0.0";
   } catch {
     return "0.0.0";
@@ -76,7 +77,14 @@ export function writeVersionStamp(
 ): boolean {
   if (!version) return false;
   try {
+    assertNoSymlinkComponents(versionFile);
     mkdirSync(dirname(versionFile), { recursive: true });
+    assertNoSymlinkComponents(versionFile);
+    try {
+      if (!lstatSync(versionFile).isFile()) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     writeFileSync(versionFile, version);
     return true;
   } catch {

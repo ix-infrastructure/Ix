@@ -17,6 +17,8 @@ set -eu
 
 IX_HOME="${IX_HOME:-$HOME/.ix}"
 CLI_DIR="$IX_HOME/cli"
+CLI_OWNER_FILE="$IX_HOME/.cli-owner"
+CLI_OWNER_MARKER='Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix'
 COMPOSE_DIR="$IX_HOME/backend"
 COMPOSE_FILE="$COMPOSE_DIR/docker-compose.yml"
 INSTALL_DIR="$IX_HOME/cli"
@@ -56,16 +58,199 @@ has_symlink_parent() {
   return 1
 }
 
+# Reject any symlink/reparse-like path component in the IX_HOME path, not only
+# the final directory. A path such as /home/user/link/.ix otherwise follows
+# the link and makes every cleanup operation target an external tree. Parent
+# references are rejected too: they make lexical component checks ambiguous.
+has_symlink_component() {
+  path=$1
+  case "$path" in
+    ..|../*|*/..|*/../*) return 0 ;;
+  esac
+  case "$path" in
+    /*) current="/"; rest=${path#/} ;;
+    *) current="."; rest=$path ;;
+  esac
+  while [ -n "$rest" ]; do
+    component=${rest%%/*}
+    if [ "$rest" = "$component" ]; then rest=""; else rest=${rest#*/}; fi
+    [ -n "$component" ] || continue
+    [ "$component" = "." ] && continue
+    if [ "$current" = "/" ]; then current="/$component"; else current="${current%/}/$component"; fi
+    [ -L "$current" ] && return 0
+  done
+  return 1
+}
+
+# Snapshot the platform mount table. Linux mountinfo includes mount IDs, so it
+# detects bind mounts even when they share the parent filesystem's device ID.
+# macOS exposes its active table in fstab format through `mount -p`.
+mount_snapshot() {
+  case "$(uname -s)" in
+    Linux) [ -r /proc/self/mountinfo ] && cat /proc/self/mountinfo ;;
+    Darwin) command -v mount >/dev/null 2>&1 && mount -p ;;
+    *) return 1 ;;
+  esac
+}
+
+# Parse one mount table snapshot. The same parser is applied to both snapshots
+# so the guard cannot accidentally accept a format change between reads.
+parse_mount_snapshot() {
+  MOUNT_FORMAT=$1 MOUNT_TARGET=$2 awk '
+    function decode(s, out, i, c, e, code) {
+      out = ""
+      for (i = 1; i <= length(s);) {
+        c = substr(s, i, 1)
+        if (c != sprintf("%c", 92)) { out = out c; i++; continue }
+        e = substr(s, i + 1, 3)
+        if (length(e) != 3 || e !~ /^[0-7][0-7][0-7]$/ ||
+            (e != "040" && e != "011" && e != "012" && e != "134")) {
+          bad = 1
+          return ""
+        }
+        code = substr(e, 1, 1) * 64 + substr(e, 2, 1) * 8 + substr(e, 3, 1)
+        out = out sprintf("%c", code)
+        i += 4
+      }
+      return out
+    }
+    function beneath(path, root) {
+      if (path == root) return 1
+      if (root == "/") return substr(path, 1, 1) == "/"
+      return substr(path, 1, length(root) + 1) == root "/"
+    }
+    BEGIN {
+      target = ENVIRON["MOUNT_TARGET"]
+      format = ENVIRON["MOUNT_FORMAT"]
+      if (target == "" || substr(target, 1, 1) != "/") bad = 1
+    }
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == "" || (format == "fstab" && line ~ /^#/)) next
+      records++
+      if (format == "linux") {
+        separator = index(line, " - ")
+        if (!separator) { bad = 1; next }
+        before = split(substr(line, 1, separator - 1), left, /[[:space:]]+/)
+        after = split(substr(line, separator + 3), right, /[[:space:]]+/)
+        if (before < 6 || after < 3 || left[1] !~ /^[0-9]+$/ ||
+            left[2] !~ /^[0-9]+$/ || left[3] !~ /^[0-9]+:[0-9]+$/) {
+          bad = 1
+          next
+        }
+        raw = left[5]
+      } else if (format == "fstab") {
+        count = split(line, fields, /[[:space:]]+/)
+        if (count != 6) { bad = 1; next }
+        raw = fields[2]
+      } else { bad = 1; next }
+      mount_path = decode(raw)
+      if (bad || substr(mount_path, 1, 1) != "/") { bad = 1; next }
+      if (beneath(mount_path, target)) found = 1
+    }
+    END {
+      if (bad || records == 0) exit 2
+      if (found) exit 1
+      exit 0
+    }
+  '
+}
+
+# Refuse recursive cleanup if CLI_DIR itself or any descendant is a mount.
+# Decode the kernel/fstab octal escapes before comparing path components. Read
+# the table twice and require an identical snapshot to reduce (not eliminate)
+# the check-to-delete race. Any unsupported OS, missing tool, malformed record,
+# unreadable table or changing snapshot fails closed.
+assert_no_nested_mounts() {
+  target=$1
+  os=$(uname -s) || return 1
+  command -v awk >/dev/null 2>&1 || return 1
+  case "$os" in
+    Linux) format=linux ;;
+    Darwin) format=fstab ;;
+    *) return 1 ;;
+  esac
+
+  first=$(mount_snapshot) || return 1
+  [ -n "$first" ] || return 1
+  if ! printf '%s\n' "$first" | parse_mount_snapshot "$format" "$target"; then return 1; fi
+
+  second=$(mount_snapshot) || return 1
+  [ "$first" = "$second" ] || return 1
+  printf '%s\n' "$second" | parse_mount_snapshot "$format" "$target" || return 1
+}
+
 # IX_HOME is the ownership boundary for every payload path below. Refuse a
 # symlink (including a dangling one) before touching the launcher or backend:
 # otherwise a caller-provided IX_HOME could redirect cleanup into user data.
-if [ -L "$IX_HOME" ]; then
-  warn "Refusing to uninstall through an IX_HOME symlink: $IX_HOME"
+if has_symlink_component "$IX_HOME"; then
+  warn "Refusing to uninstall through a symlinked or ambiguous IX_HOME path: $IX_HOME"
   exit 1
 fi
 if [ -e "$IX_HOME" ] && [ ! -d "$IX_HOME" ]; then
   warn "Refusing to uninstall: IX_HOME is not a directory: $IX_HOME"
   exit 1
+fi
+if [ -d "$IX_HOME" ]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      # NTFS ACLs are checked by uninstall.ps1; POSIX stat bits are not an
+      # authoritative ownership/permission view on these shells.
+      ;;
+    *)
+      if ! command -v id >/dev/null 2>&1 || ! command -v stat >/dev/null 2>&1; then
+        warn "Cannot verify IX_HOME ownership and permissions without id and stat."
+        exit 1
+      fi
+      IX_CURRENT_UID=$(id -u) || exit 1
+      if IX_HOME_OWNER=$(stat -c '%u' "$IX_HOME" 2>/dev/null) && IX_HOME_MODE=$(stat -c '%a' "$IX_HOME" 2>/dev/null); then
+        :
+      else
+        IX_HOME_OWNER=$(stat -f '%u' "$IX_HOME" 2>/dev/null) || { warn "Cannot determine IX_HOME owner: $IX_HOME"; exit 1; }
+        IX_HOME_MODE=$(stat -f '%Lp' "$IX_HOME" 2>/dev/null) || { warn "Cannot determine IX_HOME permissions: $IX_HOME"; exit 1; }
+      fi
+      case "$IX_HOME_OWNER" in ""|*[!0-9]*) warn "IX_HOME owner metadata is invalid: $IX_HOME"; exit 1 ;; esac
+      case "$IX_HOME_MODE" in ""|*[!0-7]*) warn "IX_HOME permission metadata is invalid: $IX_HOME"; exit 1 ;; esac
+      if [ "$IX_HOME_OWNER" != "$IX_CURRENT_UID" ]; then
+        warn "Refusing to uninstall: IX_HOME belongs to uid $IX_HOME_OWNER, not current uid $IX_CURRENT_UID: $IX_HOME"
+        exit 1
+      fi
+      IX_HOME_MODE_VALUE=$((0$IX_HOME_MODE))
+      if [ $((IX_HOME_MODE_VALUE & 07022)) -ne 0 ]; then
+        warn "Refusing to uninstall from group/world-writable or special-mode IX_HOME: $IX_HOME (mode $IX_HOME_MODE)"
+        exit 1
+      fi
+      ;;
+  esac
+fi
+
+# Check mount boundaries before removing launchers, stopping Docker or touching
+# any managed payload. A nested mount may contain user data unrelated to Ix;
+# `rm -rf` can delete its contents before failing to remove the mountpoint.
+if [ -L "$CLI_DIR" ]; then
+  warn "Refusing to uninstall through a symlinked CLI directory: $CLI_DIR"
+  exit 1
+elif [ -d "$CLI_DIR" ]; then
+  if has_symlink_component "$CLI_DIR"; then
+    warn "Refusing to uninstall through an ambiguous CLI path: $CLI_DIR"
+    exit 1
+  fi
+  IX_HOME_REAL_RAW=$(CDPATH='' cd -P "$IX_HOME" && pwd -P && printf X) || {
+    warn "Cannot resolve IX_HOME before checking mount boundaries: $IX_HOME"
+    exit 1
+  }
+  IX_HOME_REAL=${IX_HOME_REAL_RAW%?X}
+  CLI_DIR_REAL_RAW=$(CDPATH='' cd -P "$CLI_DIR" && pwd -P && printf X) || {
+    warn "Cannot resolve the CLI directory before checking mount boundaries: $CLI_DIR"
+    exit 1
+  }
+  CLI_DIR_REAL=${CLI_DIR_REAL_RAW%?X}
+  if [ "$CLI_DIR_REAL" != "$IX_HOME_REAL/cli" ] || ! assert_no_nested_mounts "$CLI_DIR_REAL"; then
+    warn "Refusing to uninstall because the CLI path is unexpected or contains a mount boundary: $CLI_DIR"
+    exit 1
+  fi
 fi
 
 echo ""
@@ -79,15 +264,28 @@ echo ""
 echo ""
 echo "── Removing ix CLI ──"
 
+# A CLI tree is removable only when one of the conventional launchers proves
+# that this IX_HOME is the target of an installer-generated Ix shim. A custom
+# IX_HOME may contain an unrelated `cli` directory; its location/name alone is
+# not evidence that the installer owns its contents.
+CLI_OWNED=0
+FOREIGN_LAUNCHER=0
+if [ -f "$CLI_OWNER_FILE" ] && [ ! -L "$CLI_OWNER_FILE" ] && [ "$(cat "$CLI_OWNER_FILE" 2>/dev/null)" = "$CLI_OWNER_MARKER" ]; then
+  CLI_OWNED=1
+fi
+
 # Remove only a launcher whose contents match the wrapper written by install.sh.
 for ix_path in "/usr/local/bin/ix" "$HOME/.local/bin/ix"; do
   if [ -L "$ix_path" ]; then
     warn "Kept launcher symlink because it is not an Ix-managed wrapper: $ix_path"
+    FOREIGN_LAUNCHER=1
   elif { [ -e "$ix_path" ] || [ -L "$ix_path" ]; } && has_symlink_parent "$ix_path"; then
     warn "Refusing to inspect or remove a launcher through a symlinked parent directory: $ix_path"
     FAILED=1
+    FOREIGN_LAUNCHER=1
   elif [ -f "$ix_path" ]; then
     if is_ix_launcher "$ix_path"; then
+      CLI_OWNED=1
       if rm -f "$ix_path" 2>/dev/null; then
         info "Removed $ix_path"
       else
@@ -96,16 +294,28 @@ for ix_path in "/usr/local/bin/ix" "$HOME/.local/bin/ix"; do
       fi
     else
       warn "Kept existing command because it is not the Ix launcher for $INSTALL_DIR: $ix_path"
+      FOREIGN_LAUNCHER=1
     fi
   fi
 done
 
-if [ -L "$CLI_DIR" ]; then
+# A foreign command at a conventional launcher path may intentionally depend
+# on the existing payload. Do not remove the tree merely because an ownership
+# marker remains from an earlier install.
+if [ "$FOREIGN_LAUNCHER" = "1" ]; then CLI_OWNED=0; fi
+
+if [ "$CLI_OWNED" != "1" ] && { [ -e "$CLI_DIR" ] || [ -L "$CLI_DIR" ]; }; then
+  warn "Kept CLI payload because no Ix-managed launcher proves ownership: $CLI_DIR"
+  FAILED=1
+elif [ -L "$CLI_DIR" ]; then
   warn "Kept CLI payload because it is a symlink: $CLI_DIR"
   FAILED=1
 elif [ -d "$CLI_DIR" ]; then
   if rm -rf "$CLI_DIR"; then
     info "Removed $CLI_DIR"
+    if [ -f "$CLI_OWNER_FILE" ] && [ ! -L "$CLI_OWNER_FILE" ] && [ "$(cat "$CLI_OWNER_FILE" 2>/dev/null)" = "$CLI_OWNER_MARKER" ]; then
+      rm -f "$CLI_OWNER_FILE" || { warn "Could not remove CLI ownership marker: $CLI_OWNER_FILE"; FAILED=1; }
+    fi
   else
     warn "Could not remove CLI payload: $CLI_DIR"
     FAILED=1
@@ -113,6 +323,8 @@ elif [ -d "$CLI_DIR" ]; then
 elif [ -e "$CLI_DIR" ]; then
   warn "Kept CLI payload because it is not a directory: $CLI_DIR"
   FAILED=1
+elif [ "$CLI_OWNED" = "1" ] && [ -f "$CLI_OWNER_FILE" ] && [ ! -L "$CLI_OWNER_FILE" ]; then
+  rm -f "$CLI_OWNER_FILE" || { warn "Could not remove CLI ownership marker: $CLI_OWNER_FILE"; FAILED=1; }
 fi
 
 # The installer owns this version stamp at the IX_HOME root. Remove only a
@@ -142,7 +354,10 @@ elif [ -d "$COMPOSE_DIR" ]; then
     warn "Kept backend because its compose file is a symlink: $COMPOSE_FILE"
     FAILED=1
   elif [ -f "$COMPOSE_FILE" ]; then
-    if ! command -v docker >/dev/null 2>&1; then
+    if ! grep -Fqx '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix' "$COMPOSE_FILE"; then
+      warn "Kept unmarked Compose file because Ix cannot prove it owns this backend: $COMPOSE_FILE"
+      FAILED=1
+    elif ! command -v docker >/dev/null 2>&1; then
       warn "Docker is unavailable; kept $COMPOSE_FILE so the backend can be removed later"
       FAILED=1
     else
@@ -181,6 +396,10 @@ remove_ix_path_block() {
     [ -f "$rc" ] || continue
     if [ -L "$rc" ]; then
       warn "Kept shell startup file because it is a symlink: $rc"
+      FAILED=1
+      continue
+    elif has_symlink_parent "$rc"; then
+      warn "Kept shell startup file because its parent path contains a symlink: $rc"
       FAILED=1
       continue
     fi

@@ -1,0 +1,62 @@
+#!/bin/sh
+# Version stamps must never write through symlinked paths or hardlinks.
+
+set -eu
+
+SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+INSTALLER="$SCRIPT_DIR/install.sh"
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ix-stamp-guard.XXXXXX")
+trap 'rm -rf "$ROOT"' EXIT HUP INT TERM
+
+fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
+pass() { printf 'PASS: %s\n' "$1"; }
+
+path_helper=$(sed -n '/^ix_path_has_symlink_component() {/,/^}/p' "$INSTALLER")
+[ -n "$path_helper" ] || fail 'ix_path_has_symlink_component helper not found'
+eval "$path_helper"
+stamp_helper=$(sed -n '/^write_version_stamp() {/,/^}/p' "$INSTALLER")
+[ -n "$stamp_helper" ] || fail 'write_version_stamp helper not found'
+eval "$stamp_helper"
+
+mkdir -p "$ROOT/ix-home" "$ROOT/external"
+IX_HOME="$ROOT/ix-home"
+external="$ROOT/external/keep.txt"
+printf 'user-owned data\n' > "$external"
+
+ln -s "$external" "$IX_HOME/.backend-version"
+if write_version_stamp "$IX_HOME/.backend-version" '9.9.9'; then
+  fail 'accepted a live symlink backend stamp'
+fi
+[ -L "$IX_HOME/.backend-version" ] || fail 'replaced the live symlink'
+[ "$(cat "$external")" = 'user-owned data' ] || fail 'wrote through the live symlink'
+pass 'rejects a live symlink destination without modifying its target'
+
+rm "$IX_HOME/.backend-version"
+ln -s "$ROOT/external/missing.txt" "$IX_HOME/.backend-version"
+if write_version_stamp "$IX_HOME/.backend-version" '9.9.9'; then
+  fail 'accepted a dangling symlink backend stamp'
+fi
+[ -L "$IX_HOME/.backend-version" ] || fail 'replaced the dangling symlink'
+[ ! -e "$ROOT/external/missing.txt" ] || fail 'created a file through the dangling symlink'
+pass 'rejects a dangling symlink destination'
+
+ln -s "$ROOT/external" "$ROOT/linked-parent"
+if write_version_stamp "$ROOT/linked-parent/.version" '9.9.9'; then
+  fail 'accepted a symlinked ancestor for the Compass stamp'
+fi
+[ ! -e "$ROOT/external/.version" ] || fail 'wrote through a symlinked ancestor'
+pass 'rejects a symlinked ancestor for the Compass stamp'
+
+printf 'shared inode data\n' > "$ROOT/external/hardlink-target"
+rm "$IX_HOME/.backend-version"
+ln "$ROOT/external/hardlink-target" "$IX_HOME/.backend-version"
+write_version_stamp "$IX_HOME/.backend-version" '9.9.9' || fail 'could not replace a regular hardlink stamp safely'
+[ "$(cat "$ROOT/external/hardlink-target")" = 'shared inode data' ] || fail 'modified the external hardlink target'
+[ "$(cat "$IX_HOME/.backend-version")" = '9.9.9' ] || fail 'did not write the new backend stamp'
+pass 'replaces a hardlink stamp without modifying its other link'
+
+grep -Fq 'write_version_stamp "$IX_HOME/.backend-version" "$BACKEND_VER"' "$INSTALLER" || fail 'backend stamp does not use the safe writer'
+grep -Fq 'write_version_stamp "$IX_HOME/cli/compass/.version" "$VERSION+release"' "$INSTALLER" || fail 'Compass stamp does not use the safe writer'
+pass 'both POSIX version stamps use the guarded writer'
+
+printf '\nSTAMP_GUARD_TESTS=5/5\n'
