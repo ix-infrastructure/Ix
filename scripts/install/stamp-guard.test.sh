@@ -61,7 +61,9 @@ write_version_stamp "$IX_HOME/.backend-version" '9.9.9' || fail 'could not repla
 [ "$(cat "$IX_HOME/.backend-version")" = '9.9.9' ] || fail 'did not write the new backend stamp'
 pass 'replaces a hardlink stamp without modifying its other link'
 
+# shellcheck disable=SC2016 # the single quotes are the point: match the literal installer source
 grep -Fq 'write_version_stamp "$IX_HOME/.backend-version" "$BACKEND_VER"' "$INSTALLER" || fail 'backend stamp does not use the safe writer'
+# shellcheck disable=SC2016 # the single quotes are the part of the installer line being matched
 grep -Fq 'write_version_stamp "$IX_HOME/cli/compass/.version" "$VERSION+release"' "$INSTALLER" || fail 'Compass stamp does not use the safe writer'
 pass 'both POSIX version stamps use the guarded writer'
 

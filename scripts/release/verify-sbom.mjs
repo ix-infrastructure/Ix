@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Copyright 2026 Ix Infrastructure Inc.
 
-import { readFileSync } from "node:fs";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { constants, readFileSync } from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Ajv from "ajv";
@@ -13,6 +13,22 @@ const validateSpdx23Schema = ajv.compile(spdx23Schema);
 
 function fail(message) {
   throw new Error(message);
+}
+
+const READ_NOFOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+
+/** Read a JSON manifest through one descriptor opened no-follow, so the file
+ * that is checked is the file that is parsed even if the path is replaced in
+ * between (a check-then-use race static analysis correctly flags). */
+async function readRegularManifest(file, notRegularMessage) {
+  const handle = await open(file, READ_NOFOLLOW);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) fail(notRegularMessage);
+    return JSON.parse(await handle.readFile("utf8"));
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function collectPackages(nodeModules, inventory = new Map(), required = true) {
@@ -45,11 +61,7 @@ export async function collectPackages(nodeModules, inventory = new Map(), requir
     }
     const manifest = join(directory, "package.json");
     try {
-      const manifestStat = await lstat(manifest);
-      if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
-        fail(`shipped package manifest is not a regular file: ${manifest}`);
-      }
-      const pkg = JSON.parse(await readFile(manifest, "utf8"));
+      const pkg = await readRegularManifest(manifest, `shipped package manifest is not a regular file: ${manifest}`);
       if (typeof pkg.name !== "string" || !pkg.name || typeof pkg.version !== "string" || !pkg.version) {
         fail(`invalid package name or version in shipped manifest ${manifest}`);
       }
@@ -83,11 +95,7 @@ export async function verifyDeclaredProductionDependencies(stagingRoot) {
     const manifestPath = join(projectRoot, "package.json");
     let projectManifest;
     try {
-      const manifestStat = await lstat(manifestPath);
-      if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
-        fail(`shipped project manifest is not a regular file: ${manifestPath}`);
-      }
-      projectManifest = JSON.parse(await readFile(manifestPath, "utf8"));
+      projectManifest = await readRegularManifest(manifestPath, `shipped project manifest is not a regular file: ${manifestPath}`);
     } catch (error) {
       if (error?.code === "ENOENT") fail(`shipped project manifest is missing: ${manifestPath}`);
       throw new Error(`invalid shipped project manifest ${manifestPath}: ${error.message}`);
@@ -101,11 +109,7 @@ export async function verifyDeclaredProductionDependencies(stagingRoot) {
       for (const name of Object.keys(declared).sort((a, b) => a.localeCompare(b, "en"))) {
         const packageManifest = join(projectRoot, "node_modules", ...name.split("/"), "package.json");
         try {
-          const packageStat = await lstat(packageManifest);
-          if (packageStat.isSymbolicLink() || !packageStat.isFile()) {
-            fail(`declared ${kind === "optionalDependencies" ? "optional dependency" : "production dependency"} ${name} is not a regular shipped package manifest`);
-          }
-          const installed = JSON.parse(await readFile(packageManifest, "utf8"));
+          const installed = await readRegularManifest(packageManifest, `declared ${kind === "optionalDependencies" ? "optional dependency" : "production dependency"} ${name} is not a regular shipped package manifest`);
           if (installed.name !== name || typeof installed.version !== "string" || !installed.version) {
             fail(`declared ${kind === "optionalDependencies" ? "optional dependency" : "production dependency"} ${name} is missing or has invalid installed identity`);
           }

@@ -14,6 +14,7 @@ import {
   openSync,
   readSync,
   readdirSync,
+  realpathSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
@@ -656,7 +657,21 @@ export function verifyPinnedArchiveSha256(archiveBytes, expectedSha256) {
 
 /** Verify and extract one pinned TAR.GZ byte snapshot through tar's stdin. */
 export async function extractTarArchive(archivePathOrBytes, destination, expectedRoot, expectedSha256) {
-  const destinationPath = resolve(destination);
+  const requestedPath = resolve(destination);
+  const requestedInfo = lstatSync(requestedPath);
+  if (!requestedInfo.isDirectory() || requestedInfo.isSymbolicLink()) {
+    reject("tar extraction destination must be an existing, non-symlink directory");
+  }
+  // Resolve the caller's path before walking ancestors: macOS reaches every
+  // TMPDIR through the system symlinks /var and /tmp, and those are not an
+  // attack on the destination. The leaf itself was just checked, and the
+  // extracted directory is still pinned by descriptor below.
+  let destinationPath;
+  try {
+    destinationPath = realpathSync(requestedPath);
+  } catch {
+    reject("tar extraction destination cannot be resolved to a real path");
+  }
   const destinationInfo = lstatSync(destinationPath);
   if (!destinationInfo.isDirectory() || destinationInfo.isSymbolicLink()) {
     reject("tar extraction destination must be an existing, non-symlink directory");
@@ -708,7 +723,20 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   return result;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** Whether this file is the module node was asked to run. Compare real paths:
+ * on macOS a TMPDIR like /var/folders/... is reached through the /var symlink,
+ * so the argv path and import.meta.url disagree textually while naming the same
+ * file -- and the CLI silently did nothing. */
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
   const [, , kind, archivePath, destinationOrRoot, expectedRoot, expectedSha256] = process.argv;
   const extractMode = kind === "extract-tar.gz" || kind === "extract-zip";
   if (!kind || !archivePath || !["zip", "tar.gz", "extract-tar.gz", "extract-zip"].includes(kind) || (extractMode && (!destinationOrRoot || !/^[0-9a-f]{64}$/i.test(expectedSha256 ?? "")))) {
