@@ -290,6 +290,8 @@ files marked `linguist-generated` in `.gitattributes` are excluded. Existing
 third-party notices are never removed: a notice without an Ix header is reported
 for manual review, while notices alongside a correctly placed Ix header are
 preserved. Convert invalid UTF-8 files to UTF-8 before rerunning the check.
+For this boolean attribute, the checker accepts Git's truthy values `set`,
+`true`, `1`, and `yes`.
 
 The standard-library regression suite is already listed in
 [Before you open a PR](#before-you-open-a-pr).

@@ -225,6 +225,14 @@ class RepoTest(unittest.TestCase):
             path.read_text(encoding="utf-8"),
             "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n" + SH_HEADER + "\n\nprint(1)\n")
 
+    def test_ruby_coding_declaration_stays_within_line_two(self):
+        path = self.write("tool.rb", "#!/usr/bin/env ruby\n# coding: UTF-8\nputs 'hello'\n")
+        self.stage()
+        self.assert_passes("--fix")
+        self.assertEqual(
+            path.read_text(encoding="utf-8"),
+            "#!/usr/bin/env ruby\n# coding: UTF-8\n" + SH_HEADER + "\n\nputs 'hello'\n")
+
     def test_python_first_line_coding_declaration_uses_hash_rule(self):
         path = self.write("tool.py", "# -*- coding: utf-8 -*-\nprint(1)\n")
         self.stage()
@@ -510,6 +518,99 @@ class RepoTest(unittest.TestCase):
         self.assertIn("exact header below the first five lines", proc.stdout)
         self.assertIn("src/escaped-heredoc.sh", proc.stdout)
 
+    def test_header_after_mixed_quoted_shell_heredoc_is_detected_as_misplaced(self):
+        text = ("# note\n" * 6 + 'cat <<E"OF"\npayload\nEOF\n'
+                + SH_HEADER + "\necho done\n")
+        path = self.write("src/mixed-quoted-heredoc.sh", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertNotIn("missing the copyright header", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_perl_heredoc_is_not_a_comment(self):
+        text = ("my $banner = <<'EOF';\n" + SH_HEADER + "\nEOF\n"
+                + "print $banner;\n")
+        path = self.write("src/heredoc.pl", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_perl_pod_is_not_a_comment(self):
+        text = "=pod\n" + SH_HEADER + "\n=cut\nprint 'done';\n"
+        path = self.write("src/pod.pl", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_perl_pod_third_party_notice_below_line_five_is_preserved(self):
+        text = ("# note\n" * 6 + "=pod\nCopyright 2020 Third Party\n=cut\n"
+                + "print 'done';\n")
+        path = self.write("src/pod-notice.pl", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_perl_quote_operator_is_not_a_comment(self):
+        text = ("my $banner = q{\n" + SH_HEADER + "\n};\n"
+                + "print $banner;\n")
+        path = self.write("src/quote-operator.pl", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_unquoted_perl_heredoc_is_not_a_comment(self):
+        text = ("my $banner = <<EOF;\n" + SH_HEADER + "\nEOF\n"
+                + "print $banner;\n")
+        path = self.write("src/unquoted-heredoc.pl", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_perl_shift_operator_does_not_open_a_heredoc(self):
+        text = "# note\n" * 6 + "my $value = $mask << 2;\n" + SH_HEADER + "\n"
+        self.write("src/shift.pl", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+
     def test_shell_arithmetic_expansion_with_correct_header_is_not_a_heredoc(self):
         text = ("#!/bin/sh\n"
                 "mask=$((1 << 2))\n"
@@ -606,6 +707,26 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_go_raw_string_backslash_does_not_escape_closing_backtick(self):
+        text = ("package main\n"
+                "var banner = `literal " + chr(92) + "`\n"
+                "var x = 1\n"
+                "var y = 2\n"
+                "var z = 3\n"
+                "var w = 4\n"
+                "// " + HEADER + "\n"
+                "func main() {}\n")
+        path = self.write("src/raw-string.go", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_header_text_inside_multiline_double_quoted_shell_string_is_not_a_comment(self):
         text = 'value="\n' + SH_HEADER + '\n"\nprintf \'done\\n\'\n'
         path = self.write("src/multiline-double-quote.sh", text)
@@ -641,6 +762,19 @@ class RepoTest(unittest.TestCase):
                 + "// " + HEADER + "\n"
                 + 'still raw text"##;\nfn main() {}\n')
         path = self.write("src/byte-raw-string.rs", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_swift_raw_multiline_string_is_not_a_comment(self):
+        text = ('let banner = #"""\n"""\n// ' + HEADER + '\n"""#\n')
+        path = self.write("src/raw-string.swift", text)
         self.stage()
         before = path.read_bytes()
 
@@ -694,6 +828,19 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_header_text_inside_ruby_percent_string_is_not_a_comment(self):
+        text = "banner = %q(\n# " + HEADER + "\n)\nputs 'done'\n"
+        path = self.write("src/percent-string.rb", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_header_text_inside_powershell_here_string_is_not_a_comment(self):
         text = ('$banner = @"\nembedded " quote\n# ' + HEADER + '\nstill literal\n"@\n'
                 + 'Write-Output "done"\n')
@@ -713,6 +860,46 @@ class RepoTest(unittest.TestCase):
         text = ("$banner = @'\nembedded ' quote\n# " + HEADER + "\nstill literal\n'@\n"
                 + "Write-Output 'done'\n")
         path = self.write("src/single-here-string.ps1", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_powershell_block_comment_is_not_a_comment(self):
+        text = "<#\n# " + HEADER + "\n#>\nWrite-Output 'done'\n"
+        path = self.write("src/block-comment.ps1", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_powershell_block_comment_third_party_notice_below_line_five_is_preserved(self):
+        text = ("# note\n" * 6 + "<#\nCopyright 2020 Third Party\n#>\n"
+                + "Write-Output 'done'\n")
+        path = self.write("src/block-notice.ps1", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_nested_powershell_block_comment_is_not_a_comment(self):
+        text = "<# outer\n<# inner #>\n# " + HEADER + "\n#>\nWrite-Output 'done'\n"
+        path = self.write("src/nested-block-comment.ps1", text)
         self.stage()
         before = path.read_bytes()
 
@@ -764,6 +951,45 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_header_text_inside_jsx_text_node_is_not_a_comment(self):
+        text = "const view = <div>\n// " + HEADER + "\n</div>;\n"
+        path = self.write("src/view.tsx", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_jsx_text_node_in_jsx_file_is_not_a_comment(self):
+        text = "const view = <div>\n// " + HEADER + "\n</div>;\n"
+        path = self.write("src/view.jsx", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_scala_xml_text_node_is_not_a_comment(self):
+        text = "val view = <div>\n// " + HEADER + "\n</div>\n"
+        path = self.write("src/view.scala", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_prose_mention_of_copyright_is_not_a_notice(self):
         self.write("src/prose.ts", TS_HEADER + "\n\n"
                    "// This copyright policy is documented elsewhere.\n")
@@ -789,6 +1015,20 @@ class RepoTest(unittest.TestCase):
         self.stage()
         before = path.read_bytes()
         self.assert_passes("--fix")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_unstarred_notice_inside_multiline_block_comment_is_not_fixed(self):
+        text = ("/* preface */\n" * 6 + "/*\nCopyright 2020 Third Party\n*/\n"
+                + "export const x = 1;\n")
+        path = self.write("src/block-notice.ts", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
 
     def test_ordinary_copyright_comment_after_ix_header_is_allowed(self):

@@ -48,8 +48,10 @@ SHELL_HEREDOC_EXTS = {".sh", ".bash", ".zsh"}
 CPP_RAW_STRING_EXTS = {".h", ".hpp", ".cc", ".cpp"}
 RUST_RAW_STRING_EXTS = {".rs"}
 RUBY_HEREDOC_EXTS = {".rb"}
+PERL_HEREDOC_EXTS = {".pl"}
 POWERSHELL_HERE_STRING_EXTS = {".ps1", ".psm1"}
 BACKTICK_STRING_EXTS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rb", ".pl"}
+XML_LITERAL_EXTS = {".jsx", ".tsx", ".scala", ".sc"}
 
 EXCLUDE_RE = re.compile(
     r"(^|/)(node_modules|dist|build|out|target|vendor|third_party|\.yarn|coverage)(/|$)"
@@ -94,8 +96,8 @@ def tracked_files():
 def linguist_generated(paths):
     """Files the repo itself declares generated. Let git do the glob matching.
 
-    `linguist-generated` is a boolean attribute, so git reports `set` for a bare
-    name and the literal value for `linguist-generated=true`.
+    `linguist-generated` is a boolean attribute. Accept Git's `set` value for
+    a bare name and the truthy values `true`, `1`, and `yes`.
     """
     if not paths:
         return set()
@@ -129,7 +131,7 @@ def insert_at(lines, ext):
         # `@echo off` must stay first or the REM echoes to the console
         return 1 if ECHOOFF_RE.match(lines[0]) else 0
     if SHEBANG_RE.match(lines[0]):
-        if ext == ".py" and len(lines) > 1 and CODING_RE.match(lines[1]):
+        if ext in {".py", ".rb"} and len(lines) > 1 and CODING_RE.match(lines[1]):
             return 2
         return 1
     if ext in HASH and CODING_RE.match(lines[0]):
@@ -162,22 +164,160 @@ def write_text(rel, text, had_bom):
         fh.write(data)
 
 
+def shell_heredoc(candidate, index):
+    """Return (delimiter, strip_tabs, end_index) after shell quote removal.
+
+    Shell delimiter words can concatenate quoted and unquoted fragments, as in
+    `<<E"OF"`. Parse those fragments rather than treating quote characters as
+    part of the delimiter; parameter expansion is not performed in this word.
+    """
+    if candidate.startswith("<<<", index):
+        return None
+    opening = re.match(r"<<(-)?[ \t]*", candidate[index:])
+    if not opening:
+        return None
+
+    cursor = index + opening.end()
+    strip_tabs = bool(opening.group(1))
+    delimiter = []
+    while cursor < len(candidate):
+        char = candidate[cursor]
+        if char in " \t;&|<>()":
+            break
+        if char == "'":
+            end = candidate.find("'", cursor + 1)
+            if end < 0:
+                return None
+            delimiter.append(candidate[cursor + 1:end])
+            cursor = end + 1
+            continue
+        if char == '"':
+            cursor += 1
+            while cursor < len(candidate) and candidate[cursor] != '"':
+                if (candidate[cursor] == chr(92) and cursor + 1 < len(candidate)
+                        and candidate[cursor + 1] in '$`"\\'):
+                    delimiter.append(candidate[cursor + 1])
+                    cursor += 2
+                else:
+                    delimiter.append(candidate[cursor])
+                    cursor += 1
+            if cursor >= len(candidate):
+                return None
+            cursor += 1
+            continue
+        if char == chr(92):
+            if cursor + 1 >= len(candidate):
+                return None
+            delimiter.append(candidate[cursor + 1])
+            cursor += 2
+            continue
+        delimiter.append(char)
+        cursor += 1
+
+    word = "".join(delimiter)
+    if not word:
+        return None
+    return word, strip_tabs, cursor
+
+
+def consume_delimited(candidate, index, opening, closing, depth=1):
+    """Consume one possibly nested, backslash-escaped delimited literal."""
+    while index < len(candidate):
+        char = candidate[index]
+        if char == chr(92):
+            index += 2
+            continue
+        if opening != closing and char == opening:
+            depth += 1
+        elif char == closing:
+            depth -= 1
+            if depth == 0:
+                return None, index + 1
+        index += 1
+    return (opening, closing, depth), len(candidate)
+
+
+def xml_tag_end(candidate, start):
+    """Find a tag's closing > while respecting quoted attributes and braces."""
+    quote = None
+    brace_depth = 0
+    index = start + 1
+    while index < len(candidate):
+        char = candidate[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "'\"" and brace_depth == 0:
+            quote = char
+        elif char == "{":
+            brace_depth += 1
+        elif char == "}" and brace_depth:
+            brace_depth -= 1
+        elif char == ">" and brace_depth == 0:
+            return index
+        index += 1
+    return None
+
+
+def consume_xml_tags(candidate, index, depth):
+    """Update a shallow JSX/Scala-XML element depth from the remaining line."""
+    brace_depth = 0
+    while index < len(candidate):
+        if candidate[index] == "{":
+            brace_depth += 1
+            index += 1
+            continue
+        if candidate[index] == "}" and brace_depth:
+            brace_depth -= 1
+            index += 1
+            continue
+        if brace_depth:
+            index += 1
+            continue
+        if candidate.startswith("<!--", index):
+            end = candidate.find("-->", index + 4)
+            if end < 0:
+                return depth, len(candidate)
+            index = end + 3
+            continue
+        if candidate[index] != "<":
+            index += 1
+            continue
+        end = xml_tag_end(candidate, index)
+        if end is None:
+            return depth, len(candidate)
+        tag = candidate[index + 1:end].strip()
+        if tag.startswith("/"):
+            depth = max(0, depth - 1)
+        elif tag and not tag.startswith(("!", "?")) and not tag.endswith("/"):
+            depth += 1
+        index = end + 1
+    return depth, index
+
+
 
 def line_contexts(lines, ext):
     """Yield source lines with incoming string, heredoc and block-comment state.
 
     This is deliberately a small lexical pass, not a language parser. It handles
     multiline constructs that can make a comment-looking line literal: triple
-    strings, backtick-delimited strings, C++ and Rust raw strings, shell and Ruby
-    heredocs, and PowerShell here-strings. It also distinguishes shell arithmetic
-    shifts from here-document operators.
+    strings, C++/Rust/Swift raw strings, Go raw strings, Ruby percent strings and
+    heredocs, Perl heredocs/POD/quote operators, PowerShell here-strings and block
+    comments, shell heredocs, and JSX/Scala XML text. It also distinguishes shell
+    arithmetic shifts from here-document operators.
     """
     quote = None
     block_comment = False
     heredocs = []
     ruby_heredocs = []
+    perl_heredocs = []
+    perl_pod = False
+    perl_quote_state = None
+    ruby_percent_state = None
     powershell_here_string_end = None
+    powershell_block_comment_depth = 0
     raw_string_end = None
+    xml_depth = 0
     shell_arithmetic_depth = 0
     triple_single = chr(39) * 3
     triple_double = chr(34) * 3
@@ -188,6 +328,12 @@ def line_contexts(lines, ext):
             yield candidate, True, False
             if candidate.rstrip() == powershell_here_string_end:
                 powershell_here_string_end = None
+            continue
+
+        if perl_pod:
+            yield candidate, False, True
+            if re.match(r"^=cut\b", candidate):
+                perl_pod = False
             continue
 
         if heredocs:
@@ -206,10 +352,44 @@ def line_contexts(lines, ext):
                 ruby_heredocs.pop(0)
             continue
 
-        yield candidate, quote is not None or raw_string_end is not None, block_comment
+        if perl_heredocs:
+            delimiter, allow_indent = perl_heredocs[0]
+            yield candidate, True, False
+            terminator = candidate.lstrip() if allow_indent else candidate
+            if terminator == delimiter:
+                perl_heredocs.pop(0)
+            continue
+
+        if perl_quote_state is not None:
+            yield candidate, True, False
+            perl_quote_state, _ = consume_delimited(candidate, 0, *perl_quote_state)
+            continue
+
+        if ruby_percent_state is not None:
+            yield candidate, True, False
+            ruby_percent_state, _ = consume_delimited(candidate, 0, *ruby_percent_state)
+            continue
+
+        yield (candidate, quote is not None or raw_string_end is not None or xml_depth > 0,
+               block_comment or powershell_block_comment_depth > 0)
 
         index = 0
         while index < len(candidate):
+            if xml_depth:
+                xml_depth, index = consume_xml_tags(candidate, index, xml_depth)
+                continue
+
+            if ext in POWERSHELL_HERE_STRING_EXTS and powershell_block_comment_depth:
+                if candidate.startswith("<#", index):
+                    powershell_block_comment_depth += 1
+                    index += 2
+                elif candidate.startswith("#>", index):
+                    powershell_block_comment_depth -= 1
+                    index += 2
+                else:
+                    index += 1
+                continue
+
             if raw_string_end is not None:
                 close_index = candidate.find(raw_string_end, index)
                 if close_index < 0:
@@ -229,7 +409,13 @@ def line_contexts(lines, ext):
                     else:
                         index += 1
                 elif quote == template_delimiter:
-                    if candidate[index] == chr(92):
+                    if ext == ".go":
+                        # Go raw strings treat backslashes literally; a backtick
+                        # always closes the literal, even when preceded by one.
+                        if candidate[index] == template_delimiter:
+                            quote = None
+                        index += 1
+                    elif candidate[index] == chr(92):
                         index += 2
                     elif candidate[index] == template_delimiter:
                         quote = None
@@ -280,6 +466,24 @@ def line_contexts(lines, ext):
                     index += 1
                 continue
 
+            if ext in POWERSHELL_HERE_STRING_EXTS and candidate.startswith("<#", index):
+                powershell_block_comment_depth = 1
+                index += 2
+                continue
+
+            if ext == ".swift":
+                raw = re.match(r"(#+)\"\"\"", candidate[index:])
+                if raw:
+                    raw_string_end = '"""' + raw.group(1)
+                    index += raw.end()
+                    close_index = candidate.find(raw_string_end, index)
+                    if close_index < 0:
+                        index = len(candidate)
+                    else:
+                        index = close_index + len(raw_string_end)
+                        raw_string_end = None
+                    continue
+
             if ext in CPP_RAW_STRING_EXTS:
                 raw = re.match(r'(?:u8|u|U|L)?R"([^ ()\\\t)]{0,16})\(', candidate[index:])
                 if raw:
@@ -315,6 +519,26 @@ def line_contexts(lines, ext):
                     index = len(candidate)
                     continue
 
+            if ext in XML_LITERAL_EXTS and candidate[index] == "<":
+                prefix = candidate[:index].rstrip()
+                starts_expression = (
+                    not prefix or prefix.endswith((
+                        "=", "=>", "(", "[", "{", ",", ";", "return", "yield",
+                        "case", "&&", "||", "?", ":",
+                    ))
+                )
+                end = xml_tag_end(candidate, index)
+                if starts_expression and end is not None:
+                    raw_tag = candidate[index + 1:end]
+                    tag = raw_tag.strip()
+                    if (raw_tag == raw_tag.lstrip()
+                            and not tag.startswith(("/", "!", "?"))
+                            and (not tag or re.match(r"[A-Za-z_][\w.:-]*(?:\s|/|$)", tag))
+                            and not tag.endswith("/")):
+                        xml_depth = 1
+                        xml_depth, index = consume_xml_tags(candidate, end + 1, xml_depth)
+                        continue
+
             if ext in SLASH:
                 if candidate.startswith("//", index):
                     break
@@ -326,6 +550,68 @@ def line_contexts(lines, ext):
             if ext in HASH:
                 if candidate[index] == "#":
                     break
+                if ext in RUBY_HEREDOC_EXTS and candidate[index] == "%":
+                    previous = candidate[index - 1] if index else ""
+                    percent_literal = re.match(r"%(?:[qQwWiIxrXsS])([^\w\s])", candidate[index:])
+                    if percent_literal and (
+                        not previous or not (previous.isalnum() or previous in "_$@%")
+                    ):
+                        opening = percent_literal.group(1)
+                        closing = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(
+                            opening, opening
+                        )
+                        ruby_percent_state, index = consume_delimited(
+                            candidate, index + percent_literal.end(), opening, closing
+                        )
+                        continue
+
+                if ext in PERL_HEREDOC_EXTS:
+                    if index == 0 and re.match(
+                        r"^=(?:pod|head\d*|over|item|begin|for|encoding|back)\b", candidate
+                    ):
+                        perl_pod = True
+                        index = len(candidate)
+                        continue
+
+                    previous = candidate[index - 1] if index else ""
+                    quote_operator = re.match(
+                        r"(?:qq|qr|qw|qx|q)([^\w\s])", candidate[index:]
+                    )
+                    if quote_operator and (
+                        not previous or not (previous.isalnum() or previous in "_$@%")
+                    ):
+                        opening = quote_operator.group(1)
+                        closing = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(
+                            opening, opening
+                        )
+                        perl_quote_state, index = consume_delimited(
+                            candidate, index + quote_operator.end(), opening, closing
+                        )
+                        continue
+
+                    if candidate.startswith("<<", index):
+                        prefix = candidate[:index].rstrip()
+                        last_word = re.search(r"([A-Za-z_]\w*)$", prefix)
+                        perl_keywords = {"print", "printf", "say", "return", "die", "warn"}
+                        previous_operand = re.search(
+                            r"(?:[$@%][A-Za-z_]\w*(?:::\w+)*|[A-Za-z_]\w*|\)|\]|\})$",
+                            prefix,
+                        )
+                        is_keyword = last_word and last_word.group(1) in perl_keywords
+                        if not previous_operand or is_keyword:
+                            perl_heredoc = re.match(
+                                r"<<(~?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|`([^`]*)`|([A-Za-z_]\w*))",
+                                candidate[index:],
+                            )
+                            if perl_heredoc:
+                                delimiter = next(
+                                    value for value in perl_heredoc.groups()[1:]
+                                    if value is not None
+                                )
+                                perl_heredocs.append((delimiter, bool(perl_heredoc.group(1))))
+                                index += perl_heredoc.end()
+                                continue
+
                 if ext in RUBY_HEREDOC_EXTS and candidate.startswith("<<", index):
                     previous = candidate[index - 1] if index else ""
                     # A bare <<IDENT is ambiguous with Ruby's shift operator;
@@ -370,23 +656,12 @@ def line_contexts(lines, ext):
                             index += 2
                             continue
 
-                    if candidate.startswith("<<", index) and not candidate.startswith("<<<", index):
-                        heredoc = re.match(
-                            r"""<<(-)?[ \t]*(?:'([^']*)'|"([^"]*)"|((?:\\.|[^ \t;&|<>])+))""",
-                            candidate[index:],
-                        )
+                    if candidate.startswith("<<", index):
+                        heredoc = shell_heredoc(candidate, index)
                         if heredoc:
-                            delimiter = next(
-                                value for value in heredoc.groups()[1:] if value is not None
-                            )
-                            if heredoc.group(4) is not None:
-                                # Shell quote removal strips backslashes from an
-                                # unquoted here-document delimiter (for example,
-                                # `<<\\EOF` terminates on `EOF`, not `\\EOF`).
-                                delimiter = re.sub(r"\\(.)", r"\1", delimiter)
-                            if delimiter:
-                                heredocs.append((delimiter, bool(heredoc.group(1))))
-                            index += heredoc.end()
+                            delimiter, strip_tabs, end_index = heredoc
+                            heredocs.append((delimiter, strip_tabs))
+                            index = end_index
                             continue
 
             if ext in CMD and index == len(candidate) - len(candidate.lstrip()):
@@ -451,8 +726,24 @@ def scan():
         contexts = list(line_contexts(lines, ext))
         notices = [
             candidate for candidate, in_string, in_block_comment in contexts
-            if not in_string and COPYRIGHT_RE.search(candidate)
-            and (not in_block_comment or (ext in SLASH and candidate.lstrip().startswith("*")))
+            if not in_string and (
+                (COPYRIGHT_RE.search(candidate) and (
+                    not in_block_comment
+                    or (ext in SLASH and candidate.lstrip().startswith("*"))
+                    or (ext in POWERSHELL_HERE_STRING_EXTS and candidate.lstrip().startswith("#"))
+                ))
+                or (in_block_comment and ext in SLASH and re.match(
+                    r"^\s*(?:Copyright\b|SPDX-FileCopyrightText\s*:)", candidate, re.I
+                ))
+                or (in_block_comment and ext in POWERSHELL_HERE_STRING_EXTS and re.match(
+                    r"^\s*(?:#\s*)?(?:Copyright\b|SPDX-FileCopyrightText\s*:)",
+                    candidate, re.I,
+                ))
+                or (in_block_comment and ext in PERL_HEREDOC_EXTS and re.match(
+                    r"^\s*(?:#\s*)?(?:Copyright\b|SPDX-FileCopyrightText\s*:)",
+                    candidate, re.I,
+                ))
+            )
         ]
         if any(
             candidate.rstrip() == line and not in_string and not in_block_comment
