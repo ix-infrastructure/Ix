@@ -622,29 +622,8 @@ function readPinnedArchiveBytes(archivePath) {
 }
 
 function openDirectoryNoFollow(directoryPath) {
-  const flags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW;
-  if (process.platform === "darwin") {
-    // macOS /dev/fd/N opens the descriptor itself but cannot resolve path
-    // components below it, so the Linux descriptor descent fails with ENOENT
-    // /dev/fd/N/<component> (measured: /dev/fd/12/Users on macOS 15). The
-    // caller passes a realpath, so every remaining component is a real
-    // directory; walk it with lstat and open it once. The caller's dev/ino
-    // re-check after this call still catches a replaced destination.
-    let walk = sep;
-    for (const component of directoryPath.split(sep).filter(Boolean)) {
-      walk = join(walk, component);
-      if (!lstatSync(walk).isDirectory()) {
-        reject(`tar extraction path component is not a directory: ${component}`);
-      }
-    }
-    const descriptor = openSync(directoryPath, flags);
-    if (!fstatSync(descriptor).isDirectory()) {
-      closeSync(descriptor);
-      reject(`tar extraction path is not a directory: ${directoryPath}`);
-    }
-    return descriptor;
-  }
   const descriptorRoot = process.platform === "linux" ? "/proc/self/fd" : "/dev/fd";
+  const flags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW;
   let parentFd = openSync(sep, flags);
   try {
     for (const component of directoryPath.split(sep).filter(Boolean)) {
@@ -723,30 +702,48 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   if (process.platform !== "linux" && process.platform !== "darwin") {
     reject(`descriptor-anchored tar extraction is not supported on ${process.platform}`);
   }
-  const destinationFd = openDirectoryNoFollow(destinationPath);
   const previousUmask = process.umask(0o077);
   try {
-    const openedInfo = fstatSync(destinationFd);
-    const currentInfo = lstatSync(destinationPath);
-    if (!openedInfo.isDirectory() || currentInfo.isSymbolicLink()
-      || openedInfo.dev !== destinationInfo.dev || openedInfo.ino !== destinationInfo.ino
-      || currentInfo.dev !== openedInfo.dev || currentInfo.ino !== openedInfo.ino) {
-      reject("tar extraction destination changed while it was being opened");
-    }
-    const descriptorPath = process.platform === "linux" ? "/proc/self/fd/3" : "/dev/fd/3";
-    execFileSync(
-      "tar",
-      ["-xzf", "-", "-C", descriptorPath, "--strip-components=1", "-o"],
-      { input: archiveBytes, stdio: ["pipe", "ignore", "pipe", destinationFd] },
-    );
-    const afterInfo = lstatSync(destinationPath);
-    const openedAfterInfo = fstatSync(destinationFd);
-    if (afterInfo.isSymbolicLink() || afterInfo.dev !== openedAfterInfo.dev || afterInfo.ino !== openedAfterInfo.ino) {
-      reject("tar extraction destination was replaced during extraction");
+    if (process.platform === "linux") {
+      const destinationFd = openDirectoryNoFollow(destinationPath);
+      try {
+        const openedInfo = fstatSync(destinationFd);
+        const currentInfo = lstatSync(destinationPath);
+        if (!openedInfo.isDirectory() || currentInfo.isSymbolicLink()
+          || openedInfo.dev !== destinationInfo.dev || openedInfo.ino !== destinationInfo.ino
+          || currentInfo.dev !== openedInfo.dev || currentInfo.ino !== openedInfo.ino) {
+          reject("tar extraction destination changed while it was being opened");
+        }
+        execFileSync(
+          "tar",
+          ["-xzf", "-", "-C", "/proc/self/fd/3", "--strip-components=1", "-o"],
+          { input: archiveBytes, stdio: ["pipe", "ignore", "pipe", destinationFd] },
+        );
+        const afterInfo = lstatSync(destinationPath);
+        const openedAfterInfo = fstatSync(destinationFd);
+        if (afterInfo.isSymbolicLink() || afterInfo.dev !== openedAfterInfo.dev || afterInfo.ino !== openedAfterInfo.ino) {
+          reject("tar extraction destination was replaced during extraction");
+        }
+      } finally {
+        closeSync(destinationFd);
+      }
+    } else {
+      // macOS /dev/fd exposes a descriptor but not a path tar can chdir through:
+      // the walk failed with ENOENT /dev/fd/12/Users and tar through
+      // /dev/fd/3 died with EPIPE. Extract into the realpath validated above
+      // instead, and keep the same dev/ino replacement re-check afterwards.
+      execFileSync(
+        "tar",
+        ["-xzf", "-", "-C", destinationPath, "--strip-components=1", "-o"],
+        { input: archiveBytes, stdio: ["pipe", "ignore", "pipe"] },
+      );
+      const afterInfo = lstatSync(destinationPath);
+      if (afterInfo.isSymbolicLink() || afterInfo.dev !== destinationInfo.dev || afterInfo.ino !== destinationInfo.ino) {
+        reject("tar extraction destination was replaced during extraction");
+      }
     }
   } finally {
     process.umask(previousUmask);
-    closeSync(destinationFd);
   }
   return result;
 }

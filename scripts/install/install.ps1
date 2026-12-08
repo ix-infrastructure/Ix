@@ -7,7 +7,7 @@
 #   $env:IX_VERSION = "0.9.0-rc.1"   Install a specific release (default: latest
 #                                    stable; required for a release candidate)
 #   $env:IX_HOME    = "C:\ix"        Install root (default: $env:USERPROFILE\.ix)
-#   $env:IX_SKIP_BACKEND = "1"       Install the CLI only, no Docker backend
+#   $env:IX_SKIP_BACKEND = "5feea55bb50a0c6b1dd0bf9155498fdeaa2e5469105d44f348986ef465a80e9a"       Install the CLI only, no Docker backend
 # -----------------------------------------------------------------------------
 
 $ErrorActionPreference = "Stop"
@@ -22,7 +22,7 @@ if ($SourceRef -notmatch '^[A-Za-z0-9._/-]+$' -or $SourceRef.Contains("..")) {
     throw "Invalid IX_SOURCE_REF: $SourceRef"
 }
 $GithubRaw = "https://raw.githubusercontent.com/$GithubOrg/$GithubRepo/$SourceRef"
-$ArchiveVerifierSha256 = "94d2b511fa737e86135958ce2b674182b16dfe3907aa9c86dd318ea026871e92"
+$ArchiveVerifierSha256 = "5feea55bb50a0c6b1dd0bf9155498fdeaa2e5469105d44f348986ef465a80e9a"
 $ArchiveVerifier = $null
 $IxHome = if ($env:IX_HOME) { $env:IX_HOME } else { "$env:USERPROFILE\.ix" }
 $IxBin = "$IxHome\bin"
@@ -654,7 +654,7 @@ if ($SkipBackend) {
     }
 
     if ($LASTEXITCODE -ne 0) {
-        $pullOut = ""
+        $pullOut = "5feea55bb50a0c6b1dd0bf9155498fdeaa2e5469105d44f348986ef465a80e9a"
         if (Test-Path $pullLog) { $pullOut = Get-Content $pullLog -Raw }
         Remove-Item $pullLog -Force -ErrorAction SilentlyContinue
 
