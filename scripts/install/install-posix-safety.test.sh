@@ -5,8 +5,13 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 INSTALLER="$SCRIPT_DIR/install.sh"
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/ix-install-safety.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ix-install-safety.XXXXXX")
+# The installer deliberately refuses an IX_HOME beneath a system symlink
+# (macOS /var -> /private/var, TMPDIR under /var/folders). Resolve the fixture
+# root to its physical path so each case exercises the guard it names instead of
+# the unrelated ancestor-symlink refusal.
+TMP=$(CDPATH='' cd "$TMP_ROOT" && pwd -P)
+trap 'rm -rf "$TMP_ROOT"' EXIT HUP INT TERM
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
