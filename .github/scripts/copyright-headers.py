@@ -27,8 +27,8 @@ Safety guarantees (each has a test):
     the inserted lines;
   * a file without the Ix header but with an existing copyright notice is
     reported rather than auto-fixed; notices alongside the Ix header survive;
-  * header-looking text inside multiline strings, C++ raw strings and shell
-    here-document bodies is not treated as a comment;
+  * header-looking text inside multiline strings, C++/Rust raw strings, shell
+    and Ruby heredocs, and PowerShell here-strings is not treated as a comment;
   * a scan that finds no candidate file is an error, not a pass: a wrong
     working directory must not turn the gate green.
 """
@@ -46,6 +46,9 @@ HASH = {".sh", ".bash", ".zsh", ".ps1", ".psm1", ".py", ".rb", ".pl"}
 CMD = {".cmd", ".bat"}
 SHELL_HEREDOC_EXTS = {".sh", ".bash", ".zsh"}
 CPP_RAW_STRING_EXTS = {".h", ".hpp", ".cc", ".cpp"}
+RUST_RAW_STRING_EXTS = {".rs"}
+RUBY_HEREDOC_EXTS = {".rb"}
+POWERSHELL_HERE_STRING_EXTS = {".ps1", ".psm1"}
 
 EXCLUDE_RE = re.compile(
     r"(^|/)(node_modules|dist|build|out|target|vendor|third_party|\.yarn|coverage)(/|$)"
@@ -164,12 +167,15 @@ def line_contexts(lines, ext):
 
     This is deliberately a small lexical pass, not a language parser. It handles
     multiline constructs that can make a comment-looking line literal: triple
-    strings, JavaScript templates, C++ raw strings and shell here-documents. It
-    also distinguishes shell arithmetic shifts from here-document operators.
+    strings, JavaScript/Go templates, C++ and Rust raw strings, shell and Ruby
+    heredocs, and PowerShell here-strings. It also distinguishes shell arithmetic
+    shifts from here-document operators.
     """
     quote = None
     block_comment = False
     heredocs = []
+    ruby_heredocs = []
+    powershell_here_string_end = None
     raw_string_end = None
     shell_arithmetic_depth = 0
     triple_single = chr(39) * 3
@@ -177,12 +183,26 @@ def line_contexts(lines, ext):
     template_delimiter = chr(96)
 
     for candidate in lines:
+        if powershell_here_string_end is not None:
+            yield candidate, True, False
+            if candidate.rstrip() == powershell_here_string_end:
+                powershell_here_string_end = None
+            continue
+
         if heredocs:
             delimiter, strip_tabs = heredocs[0]
             yield candidate, True, False
             terminator = candidate.lstrip("\t") if strip_tabs else candidate
             if terminator == delimiter:
                 heredocs.pop(0)
+            continue
+
+        if ruby_heredocs:
+            delimiter, allow_indent = ruby_heredocs[0]
+            yield candidate, True, False
+            terminator = candidate.lstrip() if allow_indent else candidate
+            if terminator == delimiter:
+                ruby_heredocs.pop(0)
             continue
 
         yield candidate, quote is not None or raw_string_end is not None, block_comment
@@ -246,6 +266,28 @@ def line_contexts(lines, ext):
                         raw_string_end = None
                     continue
 
+            if ext in RUST_RAW_STRING_EXTS:
+                previous = candidate[index - 1] if index else ""
+                if not previous or not (previous.isalnum() or previous == "_"):
+                    raw = re.match(r'(?:br|cr|r)(#{0,255})"', candidate[index:])
+                    if raw:
+                        raw_string_end = '"' + raw.group(1)
+                        index += raw.end()
+                        close_index = candidate.find(raw_string_end, index)
+                        if close_index < 0:
+                            index = len(candidate)
+                        else:
+                            index = close_index + len(raw_string_end)
+                            raw_string_end = None
+                        continue
+
+            if ext in POWERSHELL_HERE_STRING_EXTS and candidate[index] == "@":
+                here_string = re.match(r'@(["\'])\s*$', candidate[index:])
+                if here_string:
+                    powershell_here_string_end = here_string.group(1) + "@"
+                    index = len(candidate)
+                    continue
+
             if ext in SLASH:
                 if candidate.startswith("//", index):
                     break
@@ -257,6 +299,18 @@ def line_contexts(lines, ext):
             if ext in HASH:
                 if candidate[index] == "#":
                     break
+                if ext in RUBY_HEREDOC_EXTS and candidate.startswith("<<", index):
+                    ruby_heredoc = re.match(
+                        r"<<([~-])(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z_]\w*))",
+                        candidate[index:],
+                    )
+                    if ruby_heredoc:
+                        delimiter = next(
+                            value for value in ruby_heredoc.groups()[1:] if value is not None
+                        )
+                        ruby_heredocs.append((delimiter, True))
+                        index += ruby_heredoc.end()
+                        continue
                 if ext in SHELL_HEREDOC_EXTS:
                     if shell_arithmetic_depth:
                         if candidate[index] == chr(92):
@@ -316,7 +370,7 @@ def line_contexts(lines, ext):
             else:
                 index += 1
 
-        if quote in (chr(39), chr(34)):
+        if quote in (chr(39), chr(34)) and ext not in HASH:
             trailing_backslashes = len(candidate) - len(candidate.rstrip(chr(92)))
             if trailing_backslashes % 2 == 0:
                 quote = None

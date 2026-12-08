@@ -592,6 +592,80 @@ class RepoTest(unittest.TestCase):
         self.assert_passes("--fix")
         self.assertTrue(path.read_text(encoding="utf-8").startswith(TS_HEADER))
 
+    def test_header_text_inside_multiline_single_quoted_shell_string_is_not_a_comment(self):
+        text = "value='\n" + SH_HEADER + "\n'\nprintf 'done\\n'\n"
+        path = self.write("src/multiline-single-quote.sh", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_multiline_double_quoted_shell_string_is_not_a_comment(self):
+        text = 'value="\n' + SH_HEADER + '\n"\nprintf \'done\\n\'\n'
+        path = self.write("src/multiline-double-quote.sh", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_rust_raw_string_is_not_a_comment(self):
+        text = ('const VALUE: &str = r#"embedded " quote\n'
+                + "// " + HEADER + "\n"
+                + 'still raw text"#;\nfn main() {}\n')
+        path = self.write("src/raw-string.rs", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_ruby_heredoc_is_not_a_comment(self):
+        text = ("banner = <<~TEXT\n# " + HEADER + "\n"
+                + 'embedded " quote and # text\nTEXT\nputs "done"\n')
+        path = self.write("src/heredoc.rb", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_powershell_here_string_is_not_a_comment(self):
+        text = ('$banner = @"\nembedded " quote\n# ' + HEADER + '\nstill literal\n"@\n'
+                + 'Write-Output "done"\n')
+        path = self.write("src/here-string.ps1", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_prose_mention_of_copyright_is_not_a_notice(self):
         self.write("src/prose.ts", TS_HEADER + "\n\n"
                    "// This copyright policy is documented elsewhere.\n")
