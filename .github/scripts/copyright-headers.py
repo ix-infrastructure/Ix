@@ -874,6 +874,7 @@ def line_contexts(lines, ext):
     raw_string_end = None
     xml_depth = 0
     shell_arithmetic_depth = 0
+    embedded_data = False
     triple_single = chr(39) * 3
     triple_double = chr(34) * 3
     template_delimiter = chr(96)
@@ -891,6 +892,12 @@ def line_contexts(lines, ext):
         ) = ruby_scope_context(lines)
 
     for line_number, candidate in enumerate(lines):
+        if embedded_data:
+            # Everything after a column-0 __END__/__DATA__ marker is data, not
+            # code: a copyright-looking line there is not a comment.
+            yield candidate, True, False
+            continue
+
         continued_heredoc_delimiter = False
         continued_heredoc_end = 0
         if shell_heredoc_pending_word is not None:
@@ -968,6 +975,15 @@ def line_contexts(lines, ext):
             ruby_regex_state, _ = consume_ruby_regex(candidate, 0, ruby_regex_state)
             continue
 
+        clean_at_start = (quote is None and raw_string_end is None
+                          and xml_depth == 0 and not heredocs
+                          and not ruby_heredocs and not perl_heredocs
+                          and not perl_pod and not ruby_percent_state
+                          and not perl_quote_state and ruby_regex_state is None
+                          and shell_heredoc_pending_word is None
+                          and powershell_here_string_end is None
+                          and powershell_block_comment_depth == 0
+                          and shell_arithmetic_depth == 0)
         yield (candidate, quote is not None or raw_string_end is not None or xml_depth > 0,
                block_comment or powershell_block_comment_depth > 0)
 
@@ -1157,11 +1173,17 @@ def line_contexts(lines, ext):
                         break
                 if ext in RUBY_HEREDOC_EXTS and candidate[index] == "%":
                     previous = candidate[index - 1] if index else ""
-                    percent_literal = re.match(r"%(?:[qQwWiIxrXsS])([^\w\s])", candidate[index:])
+                    # The lettered form keeps Ruby's full delimiter class;
+                    # the bare form accepts the same class except `=`, which
+                    # is the %= assignment operator.
+                    percent_literal = re.match(
+                        r"%(?:[qQwWiIxrXsS]([^\w\s])|([^\w\s=]))",
+                        candidate[index:],
+                    )
                     if percent_literal and (
                         not previous or not (previous.isalnum() or previous in "_$@%")
                     ):
-                        opening = percent_literal.group(1)
+                        opening = percent_literal.group(1) or percent_literal.group(2)
                         closing = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(
                             opening, opening
                         )
@@ -1180,13 +1202,19 @@ def line_contexts(lines, ext):
 
                     previous = candidate[index - 1] if index else ""
                     quote_operator = re.match(
-                        r"(?:qq|qr|qw|qx|q|m|s|tr|y)([^\w\s])", candidate[index:]
+                        r"(?:qq|qr|qw|qx|q|m|s|tr|y)([ 	]*)([^\w\s])",
+                        candidate[index:],
                     )
-                    if quote_operator and (
-                        not previous or not (previous.isalnum() or previous in "_$@%")
-                    ):
-                        operator = quote_operator.group(0)[:-1]
-                        opening = quote_operator.group(1)
+                    if (quote_operator
+                            and (not previous
+                                 or not (previous.isalnum() or previous in "_$@%"))
+                            # Whitespace after the operator is valid before
+                            # any delimiter except `=`, as in `q (hello)` and
+                            # `q /hello/`; `q =>` is not a literal.
+                            and (not quote_operator.group(1)
+                                 or quote_operator.group(2) != "=")):
+                        operator = quote_operator.group(0)[:-1].rstrip(" 	")
+                        opening = quote_operator.group(2)
                         closing = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(
                             opening, opening
                         )
@@ -1340,6 +1368,10 @@ def line_contexts(lines, ext):
             trailing_backslashes = len(candidate) - len(candidate.rstrip(chr(92)))
             if trailing_backslashes % 2 == 0:
                 quote = None
+
+        if (ext in RUBY_HEREDOC_EXTS or ext in PERL_HEREDOC_EXTS) and clean_at_start:
+            if candidate.rstrip() in ("__END__", "__DATA__"):
+                embedded_data = True
 
 
 def has_exact_comment_line(lines, expected, ext):

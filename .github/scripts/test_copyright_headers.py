@@ -872,6 +872,108 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_header_text_inside_bare_ruby_percent_string_is_not_a_comment(self):
+        text = "banner = %(\n# " + HEADER + "\n)\nputs 'done'\n"
+        path = self.write("src/bare-percent-string.rb", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_bang_delimited_ruby_percent_string_is_not_a_comment(self):
+        text = "banner = %!\n# " + HEADER + "\n!\nputs 'done'\n"
+        path = self.write("src/bang-percent-string.rb", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_other_ruby_percent_delimiters_is_not_a_comment(self):
+        cases = (("%q/", "q-slash"), ("%r/", "r-slash"), ("%w/", "w-slash"),
+                 ("%i/", "i-slash"), ("%q-", "q-dash"))
+        before = {}
+        for operator, name in cases:
+            text = ("banner = " + operator + "\n# " + HEADER + "\n"
+                    + operator[-1] + "\nputs 'done'\n")
+            before[name] = self.write("src/" + name + ".rb", text).read_bytes()
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        for name in before:
+            path = self.root / "src" / (name + ".rb")
+            self.assertEqual(path.read_bytes(), before[name])
+
+    def test_header_text_inside_spaced_perl_quote_operators_is_not_a_comment(self):
+        cases = (("q (", "(", "paren"), ("q /", "/", "slash"),
+                 ('q "', '"', "double"), ("q '", "'", "single"))
+        before = {}
+        for opener, closer, name in cases:
+            text = ("my $banner = " + opener + "\n" + SH_HEADER + "\n"
+                    + closer + ";\nprint $banner;\n")
+            before[name] = self.write("src/spaced-" + name + ".pl", text).read_bytes()
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        for name in before:
+            path = self.root / "src" / ("spaced-" + name + ".pl")
+            self.assertEqual(path.read_bytes(), before[name])
+
+    def test_header_text_after_ruby_end_marker_is_not_a_comment(self):
+        text = "__END__\n# " + HEADER + "\n"
+        path = self.write("src/end-marker.rb", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_after_perl_data_marker_is_not_a_comment(self):
+        text = "__DATA__\n# " + SH_HEADER + "\n"
+        path = self.write("src/data-marker.pl", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_ruby_percent_assignment_is_not_a_percent_literal(self):
+        text = "# " + HEADER + "\n\nvalue = 1\nvalue %= (limit)\n"
+        self.write("src/percent-assignment.rb", text)
+        self.stage()
+        self.assert_passes()
+
+    def test_perl_q_arrow_is_not_a_quote_operator(self):
+        text = "# " + HEADER + "\n\nmy %h = (q => 1);\n"
+        self.write("src/q-arrow.pl", text)
+        self.stage()
+        self.assert_passes()
+
     def test_header_text_inside_powershell_here_string_is_not_a_comment(self):
         text = ('$banner = @"\nembedded " quote\n# ' + HEADER + '\nstill literal\n"@\n'
                 + 'Write-Output "done"\n')
