@@ -40,6 +40,13 @@ export function registerInstallCommand(program: Command): void {
       ].join("\n"),
     )
     .action(async (ids: string[], opts: InstallCommandOptions) => {
+      // The banner comes first, before any check. A layout that is missing its
+      // runtime still gets the same first-install surface as a healthy one, and
+      // the error below is what a person actually reads.
+      const { renderBanner } = await import("../banner.js");
+      const banner = renderBanner();
+      if (banner) process.stderr.write(`${banner}\n`);
+
       const menu = await import("../install-menu.js");
       const script = menu.locateSkillInstaller();
       if (!script) {
@@ -53,7 +60,6 @@ export function registerInstallCommand(program: Command): void {
       const interactive = Boolean(process.stdin.isTTY && process.stderr.isTTY) && !opts.yes;
       const terminal = interactive ? menu.terminalAsk() : null;
       try {
-        const { renderBanner } = await import("../banner.js");
         process.exitCode = await menu.runInstallMenu(
           { ids, dryRun: opts.dryRun, force: opts.force, json: opts.json, yes: opts.yes },
           {
@@ -62,7 +68,8 @@ export function registerInstallCommand(program: Command): void {
             ask: terminal ? terminal.ask : async () => null,
             out: (text) => process.stdout.write(text),
             err: (text) => process.stderr.write(text.endsWith("\n") ? text : `${text}\n`),
-            banner: renderBanner,
+            // Already printed above, on every path.
+            banner: () => null,
           },
         );
       } finally {

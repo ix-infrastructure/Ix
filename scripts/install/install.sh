@@ -381,6 +381,10 @@ detect_platform() {
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   arch="$(uname -m)"
 
+  # WSL answers `linux`; force it rather than trusting a patched uname, so the
+  # archive chosen here is always the Linux one.
+  if is_wsl; then os="linux"; fi
+
   case "$os" in
     darwin)
       os="darwin"
@@ -414,6 +418,9 @@ VERSION=$(resolve_version) || err "Could not find the latest Ix release: GitHub 
 PLATFORM=$(detect_platform)
 echo "  Version:  $VERSION"
 echo "  Platform: $PLATFORM"
+if is_wsl; then
+  echo "  WSL:      ${WSL_DISTRO_NAME:-Linux} — the Windows-side ix is a separate install"
+fi
 
 # -- Step 0: System prerequisites --
 

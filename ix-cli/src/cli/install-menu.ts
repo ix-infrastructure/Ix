@@ -244,8 +244,11 @@ export async function runInstallMenu(opts: InstallOptions, deps: InstallMenuDeps
     return passThrough(deps, engineArgs(opts));
   }
 
-  err(deps.banner() ?? "  Ix");
-  err("");
+  const banner = deps.banner();
+  if (banner) {
+    err(banner);
+    err("");
+  }
 
   // No --force here even when it was passed: the first look has to show which
   // destinations hold someone else's skill, so the force question can name them.
