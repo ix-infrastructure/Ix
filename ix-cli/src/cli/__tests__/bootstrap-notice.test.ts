@@ -247,8 +247,15 @@ describe("runtime deliverability (the inputs must ship)", () => {
 
   it("normalizes Windows path separators in the Windows harness smoke assertion", () => {
     const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "ci.yml"), "utf8");
-    expect(wf).toContain('const normalizedDest = claude?.dest?.replaceAll("\\\\", "/");');
-    expect(wf).toContain('if (!normalizedDest?.endsWith("/.claude/skills/ix"))');
+    const windowsJob = wf.slice(wf.indexOf("harness-install-smoke-windows:"));
+    expect(windowsJob).toContain("normalized_install_out=$(printf");
+    expect(windowsJob).toContain("tr '\\\\' '/'");
+    expect(windowsJob).toContain("grep -Eq '^would install \\[claude\\]: .*/\\.claude/skills/ix$'");
+    expect(windowsJob).toContain('const dest = join(process.env.HOME, ".claude/skills", "ix");');
+    expect(windowsJob).toContain('const normalizedDest = claude?.dest?.replaceAll("\\\\", "/");');
+    expect(windowsJob).toContain('if (!normalizedDest?.endsWith("/.claude/skills/ix"))');
+    expect(windowsJob).toContain('shell_json=$(bash scripts/install-skill.sh --dry-run --json) || json_status=$?');
+    expect(windowsJob).toContain('if [ "$json_status" -ne 0 ]; then');
   });
 });
 
