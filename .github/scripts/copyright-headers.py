@@ -7,7 +7,7 @@
 
 On Windows, use `python` when `python3` is not on PATH.
 
-Run from the repository root. CI runs the check; contributors run --fix.
+CI runs the check; contributors run --fix.
 The check's own tests are in `.github/scripts/test_copyright_headers.py`.
 
 Deliberately NOT covered, because a header there is wrong rather than missing:
@@ -25,8 +25,9 @@ Safety guarantees (each has a test):
   * a check run never modifies a file;
   * --fix is idempotent and preserves BOMs, CRLF line endings and bytes after
     the inserted lines;
-  * a file that already names a copyright holder is reported, never given a
-    second header — two notices would assert two owners;
+  * a file without the Ix header but with an existing copyright notice is
+    reported rather than auto-fixed; notices alongside the Ix header survive;
+  * header-looking text inside multiline strings is not treated as a comment;
   * a scan that finds no candidate file is an error, not a pass: a wrong
     working directory must not turn the gate green.
 """
@@ -54,9 +55,14 @@ EXCLUDE_RE = re.compile(
 SHEBANG_RE = re.compile(r"^#!")
 CODING_RE = re.compile(r"^#.*coding[:=]")
 ECHOOFF_RE = re.compile(r"^\s*@echo\s+off", re.I)
-# A notice, not merely the word in prose: a comment marker followed by
-# "Copyright". The covered languages all use line comments.
-COPYRIGHT_RE = re.compile(r"^\s*(?://+|#+|@REM\b)\s*Copyright\b", re.I)
+# A notice, not merely the word in prose. Recognize the line-comment forms used
+# by the covered languages plus block-comment and SPDX copyright notices.
+COPYRIGHT_RE = re.compile(
+    r"^\s*(?:(?://+\s*(?:\(c\)\s*)?)|(?:/\*+\s*)|(?:\*+\s*)|"
+    r"(?:#+\s*(?:\(c\)\s*)?)|(?:@?REM\b\s+))"
+    r"(?:Copyright\b|SPDX-FileCopyrightText\s*:)",
+    re.I,
+)
 
 BOM = b"\xef\xbb\xbf"
 
@@ -74,7 +80,8 @@ def comment(ext):
 def tracked_files():
     """Tracked paths, NUL-separated so spaces and unicode are preserved."""
     out = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
-    return [p for p in out.decode("utf-8", "surrogateescape").split("\0") if p]
+    paths = [p for p in out.decode("utf-8", "surrogateescape").split("\0") if p]
+    return list(dict.fromkeys(paths))
 
 
 def linguist_generated(paths):
@@ -91,6 +98,12 @@ def linguist_generated(paths):
     payload = b"\0".join(p.encode("utf-8", "surrogateescape") for p in paths) + b"\0"
     proc = subprocess.run(["git", "check-attr", "-z", "--stdin", "linguist-generated"],
                           input=payload, capture_output=True)
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(
+            f"git check-attr failed with exit code {proc.returncode}: "
+            f"{detail or 'no diagnostic was returned'}"
+        )
     fields = proc.stdout.split(b"\0")
     result = set()
     for i in range(0, len(fields) - 2, 3):
@@ -111,8 +124,6 @@ def insert_at(lines, ext):
     if SHEBANG_RE.match(lines[0]):
         if ext == ".py" and len(lines) > 1 and CODING_RE.match(lines[1]):
             return 2
-        return 1
-    if ext == ".py" and CODING_RE.match(lines[0]):
         return 1
     if ext in HASH and CODING_RE.match(lines[0]):
         # A coding declaration is only honoured on line 1 or 2; it must stay.
@@ -144,15 +155,102 @@ def write_text(rel, text, had_bom):
         fh.write(data)
 
 
+
+def line_contexts(lines, ext):
+    """Yield source lines with incoming string and block-comment state."""
+    quote = None
+    block_comment = False
+    triple_single = chr(39) * 3
+    triple_double = chr(34) * 3
+    template_delimiter = chr(96)
+
+    for candidate in lines:
+        yield candidate, quote is not None, block_comment
+
+        index = 0
+        while index < len(candidate):
+            if quote is not None:
+                if quote in (triple_single, triple_double):
+                    if candidate.startswith(quote, index):
+                        quote = None
+                        index += 3
+                    elif candidate[index] == chr(92):
+                        index += 2
+                    else:
+                        index += 1
+                elif quote == template_delimiter:
+                    if candidate[index] == chr(92):
+                        index += 2
+                    elif candidate[index] == template_delimiter:
+                        quote = None
+                        index += 1
+                    else:
+                        index += 1
+                else:
+                    if candidate[index] == chr(92):
+                        index += 2
+                    elif candidate[index] == quote:
+                        quote = None
+                        index += 1
+                    else:
+                        index += 1
+                continue
+
+            if block_comment:
+                if candidate.startswith("*/", index):
+                    block_comment = False
+                    index += 2
+                else:
+                    index += 1
+                continue
+
+            if ext in SLASH:
+                if candidate.startswith("//", index):
+                    break
+                if candidate.startswith("/*", index):
+                    block_comment = True
+                    index += 2
+                    continue
+            if ext in HASH and candidate[index] == "#":
+                break
+            if ext in CMD and index == len(candidate) - len(candidate.lstrip()):
+                if re.match(r"@?REM\b", candidate[index:], re.I):
+                    break
+
+            if candidate.startswith(triple_single, index):
+                quote = triple_single
+                index += 3
+            elif candidate.startswith(triple_double, index):
+                quote = triple_double
+                index += 3
+            elif candidate[index] in (chr(39), chr(34), template_delimiter):
+                quote = candidate[index]
+                index += 1
+            else:
+                index += 1
+
+        if quote in (chr(39), chr(34)):
+            trailing_backslashes = len(candidate) - len(candidate.rstrip(chr(92)))
+            if trailing_backslashes % 2 == 0:
+                quote = None
+
+
+def has_exact_comment_line(lines, expected, ext):
+    return any(
+        candidate.rstrip() == expected and not in_string and not in_block_comment
+        for candidate, in_string, in_block_comment in line_contexts(lines, ext)
+    )
+
+
 def scan():
     """Classify every tracked file once.
 
-    Returns (candidates, missing, misplaced, wrong, duplicate, unreadable).
+    Returns (candidates, missing, misplaced, wrong, unreadable).
     candidates counts files the policy covers, so an empty scope is detectable.
     """
     files = tracked_files()
     generated = linguist_generated(files)
-    missing, misplaced, wrong, duplicate, unreadable = [], [], [], [], []
+    missing, misplaced, wrong, unreadable = [], [], [], []
     candidates = 0
 
     for rel in files:
@@ -172,25 +270,32 @@ def scan():
         candidates += 1
         lines = [candidate.rstrip("\r") for candidate in text.split("\n")]
         head = [candidate.rstrip() for candidate in lines[:5]]
-        notices = [candidate for candidate in lines if COPYRIGHT_RE.search(candidate)]
-        if line in head:
-            # A correct header does not excuse a second notice lower down.
-            if len(notices) > 1:
-                duplicate.append(rel)
+        contexts = list(line_contexts(lines, ext))
+        notices = [
+            candidate for candidate, in_string, in_block_comment in contexts
+            if not in_string and COPYRIGHT_RE.search(candidate)
+            and (not in_block_comment or (ext in SLASH and candidate.lstrip().startswith("*")))
+        ]
+        if any(
+            candidate.rstrip() == line and not in_string and not in_block_comment
+            for candidate, in_string, in_block_comment in contexts[:5]
+        ):
+            # Additional third-party notices may be legally required. A correct
+            # Ix header must not make those notices a failure.
             continue
-        # A full-file search catches a correct header that starts too low (or a
-        # copied notice) before --fix inserts a duplicate above it.
-        if any(HEADER in candidate for candidate in lines):
+        # A misplaced header is an exact comment line, not header text embedded
+        # in a string literal or ordinary source line.
+        if has_exact_comment_line(lines, line, ext):
             misplaced.append(rel)
             continue
-        # Any other copyright line, anywhere in the file, is never auto-"fixed":
-        # inserting a second header would leave the file asserting two owners.
-        if notices:
+        # Preserve the original first-five-lines guard, then use the expanded
+        # whole-file notice recognizer for notices that occur later in a file.
+        if any("Copyright" in candidate for candidate in head) or notices:
             wrong.append(rel)
             continue
         missing.append(rel)
 
-    return candidates, missing, misplaced, wrong, duplicate, unreadable
+    return candidates, missing, misplaced, wrong, unreadable
 
 
 def insert(rel):
@@ -234,37 +339,34 @@ def main(argv):
         return 1
     os.chdir(os.fsdecode(root.rstrip(b"\r\n")))
 
-    candidates, missing, misplaced, wrong, duplicate, unreadable = scan()
-
-    if candidates == 0 and not missing and not misplaced and not wrong and not duplicate and not unreadable:
-        print("::error::no source files found — the scan was empty, so nothing was "
-              "checked. Run from the repository root.", file=sys.stderr)
+    try:
+        candidates, missing, misplaced, wrong, unreadable = scan()
+    except RuntimeError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
         return 1
 
-    if not missing and not misplaced and not wrong and not duplicate and not unreadable:
+    if candidates == 0 and not missing and not misplaced and not wrong and not unreadable:
+        print("::error::no source files found — the scan was empty, so nothing was "
+              "checked. Verify the checkout and the configured source-file policy.",
+              file=sys.stderr)
+        return 1
+
+    if not missing and not misplaced and not wrong and not unreadable:
         print(f"All {candidates} checked source files carry the header: {HEADER}")
         return 0
 
     if unreadable:
         print(f"{len(unreadable)} source file(s) are not valid UTF-8 and were not "
-              "modified:\n")
+              "modified. Convert each file to UTF-8 before rerunning the check:\n")
         for path in unreadable:
-            print(f"  {path}")
+            print(f"  {ascii(path)}")
         print()
-
-    if duplicate:
-        print(f"{len(duplicate)} source file(s) contain more than one copyright"
-              " notice:\n")
-        for path in duplicate:
-            print(f"  {path}")
-        print("\nRemove the extra notice(s). --fix will not touch these files, because"
-              "\nremoving or rewriting a notice needs a per-file judgement.\n")
 
     if wrong:
         print(f"{len(wrong)} source file(s) carry a copyright line that is not"
               f' exactly "{HEADER}" anywhere in the file:\n')
         for path in wrong:
-            print(f"  {path}")
+            print(f"  {ascii(path)}")
         print("\nFix these by hand — --fix will not touch them, because inserting a"
               "\nsecond header would leave the file naming two owners.\n")
 
@@ -272,7 +374,7 @@ def main(argv):
         print(f"{len(misplaced)} source file(s) contain the exact header below the "
               "first five lines:\n")
         for path in misplaced:
-            print(f"  {path}")
+            print(f"  {ascii(path)}")
         print("\nMove the existing header to the top (after a shebang or coding"
               "\ndeclaration). --fix will not insert a second one.\n")
 
@@ -281,22 +383,22 @@ def main(argv):
             added = [path for path in missing if insert(path)]
             print(f"Added the header to {len(added)} file(s):")
             for path in added:
-                print(f"  {path}")
+                print(f"  {ascii(path)}")
             failed = [path for path in missing if path not in added]
             if failed:
                 print(f"\n{len(failed)} file(s) could not be fixed:\n")
                 for path in failed:
-                    print(f"  {path}")
+                    print(f"  {ascii(path)}")
                 return 1
         else:
             print(f"{len(missing)} source file(s) are missing the copyright header:\n")
             for path in missing:
-                print(f"  {path}")
+                print(f"  {ascii(path)}")
             print(f'\nEvery source file must start with "{HEADER}"'
                   " in that language's comment syntax.\nFix them all with:\n"
                   "\n    python3 .github/scripts/copyright-headers.py --fix\n")
 
-    if fix and not wrong and not misplaced and not duplicate and not unreadable:
+    if fix and not wrong and not misplaced and not unreadable:
         return 0
     return 1
 
