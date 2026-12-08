@@ -622,8 +622,29 @@ function readPinnedArchiveBytes(archivePath) {
 }
 
 function openDirectoryNoFollow(directoryPath) {
-  const descriptorRoot = process.platform === "linux" ? "/proc/self/fd" : "/dev/fd";
   const flags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW;
+  if (process.platform === "darwin") {
+    // macOS /dev/fd/N opens the descriptor itself but cannot resolve path
+    // components below it, so the Linux descriptor descent fails with ENOENT
+    // /dev/fd/N/<component> (measured: /dev/fd/12/Users on macOS 15). The
+    // caller passes a realpath, so every remaining component is a real
+    // directory; walk it with lstat and open it once. The caller's dev/ino
+    // re-check after this call still catches a replaced destination.
+    let walk = sep;
+    for (const component of directoryPath.split(sep).filter(Boolean)) {
+      walk = join(walk, component);
+      if (!lstatSync(walk).isDirectory()) {
+        reject(`tar extraction path component is not a directory: ${component}`);
+      }
+    }
+    const descriptor = openSync(directoryPath, flags);
+    if (!fstatSync(descriptor).isDirectory()) {
+      closeSync(descriptor);
+      reject(`tar extraction path is not a directory: ${directoryPath}`);
+    }
+    return descriptor;
+  }
+  const descriptorRoot = process.platform === "linux" ? "/proc/self/fd" : "/dev/fd";
   let parentFd = openSync(sep, flags);
   try {
     for (const component of directoryPath.split(sep).filter(Boolean)) {
@@ -696,7 +717,9 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   // Open the destination itself before invoking an external extractor. Passing
   // this directory descriptor to tar prevents a pathname replacement between
   // validation and extraction from redirecting writes through a symlink. GNU
-  // tar resolves /proc/self/fd/N; BSD/macOS tar resolves /dev/fd/N.
+  // tar resolves /proc/self/fd/N. macOS tar resolves /dev/fd/N for the fd
+  // itself, which is all the stdio handoff needs; the /dev/fd path is never
+  // used to descend (that causes ENOENT /dev/fd/N/<component>).
   if (process.platform !== "linux" && process.platform !== "darwin") {
     reject(`descriptor-anchored tar extraction is not supported on ${process.platform}`);
   }
