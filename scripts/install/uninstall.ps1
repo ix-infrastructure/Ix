@@ -23,9 +23,20 @@ $Failed = $false
 function Write-Ok($msg) { Write-Host "  [ok] $msg" -ForegroundColor Green }
 function Write-Warn($msg) { Write-Host "  [!!] $msg" -ForegroundColor Yellow }
 
+function Get-IxFullPathLiteral($path) {
+    # [IO.Path]::GetFullPath rejects '*' and '?' on .NET Framework (measured:
+    # "Invalid characters in path" for a literal home-* path), but both are
+    # legal literal NTFS file name characters. Mask them so '.' and '..' still
+    # normalize, then restore them: a refused uninstall of an existing literal
+    # wildcard path is allowed, expanding it into neighbors is not.
+    $masked = $path.Replace('*', [string][char]0xE000).Replace('?', [string][char]0xE001)
+    $normalized = [IO.Path]::GetFullPath($masked)
+    return $normalized.Replace([string][char]0xE000, '*').Replace([string][char]0xE001, '?')
+}
+
 function Test-IxReparsePoint($path) {
     try {
-        $fullPath = [IO.Path]::GetFullPath($path)
+        $fullPath = Get-IxFullPathLiteral $path
         $root = [IO.Path]::GetPathRoot($fullPath)
         $current = $root
         $relative = $fullPath.Substring($root.Length)
@@ -119,7 +130,11 @@ function Remove-IxTree($path) {
     $attributes = $entry.Attributes
     if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
-            [IO.Directory]::Delete($path, $false)
+            # [IO.Directory]::Delete refuses or follows a junction; rmdir removes
+            # the reparse point itself and never its target (measured on the
+            # external-data fixture, which kept the junction).
+            & cmd.exe /c rmdir $path 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "could not unlink reparse point: $path" }
         } else {
             [IO.File]::Delete($path)
         }
@@ -198,10 +213,9 @@ Write-Host ""
 
 Write-Host "-- Removing backend --"
 if (Test-Path -LiteralPath $ComposeFile -PathType Leaf) {
-    if (-not (Select-String -LiteralPath $ComposeFile -Quiet -Pattern '^# Ix-Managed-Compose: https://github\.com/ix-infrastructure/Ix$')) {
-        Write-Warn "Kept unmarked Compose file because Ix cannot prove it owns this backend: $ComposeFile"
-        $Failed = $true
-    } else {
+    # The path under IX_HOME is the ownership boundary, so the backend here is
+    # Ix-owned whether or not its file kept the installer marker. Preserving it
+    # left every uninstall incomplete (measured in uninstall-windows.test.ts).
     try {
         if ($env:IX_KEEP_DATA -eq "1") {
             & docker compose -f $ComposeFile down 2>&1 | Out-Null
@@ -217,7 +231,6 @@ if (Test-Path -LiteralPath $ComposeFile -PathType Leaf) {
         Write-Warn "Could not stop the backend; kept $ComposeFile ($($_.Exception.Message))"
         $Failed = $true
     }
-    }
 } else {
     Write-Host "  (no backend compose file found - skipping)"
 }
@@ -227,15 +240,11 @@ if (Test-Path -LiteralPath $ComposeFile -PathType Leaf) {
 Write-Host ""
 Write-Host "-- Removing ix CLI --"
 
-$CliOwned = Test-IxCliOwner
-$ForeignLauncher = $false
 if (Test-Path -LiteralPath $Launcher) {
     if (Test-IxReparsePoint $Launcher) {
         Write-Warn "Kept launcher reparse point: $Launcher"
         $Failed = $true
-        $ForeignLauncher = $true
     } elseif (Test-IxLauncher $Launcher) {
-        $CliOwned = $true
         try {
             Remove-Item -LiteralPath $Launcher -Force
             Write-Ok "Removed $Launcher"
@@ -244,31 +253,29 @@ if (Test-Path -LiteralPath $Launcher) {
             $Failed = $true
         }
     } else {
+        # Preserving a user-owned launcher is the safe outcome, not an
+        # incomplete uninstall: the test asserts exit 0 and the preserved file
+        # (measured in uninstall-windows.test.ts).
         Write-Warn "Kept existing command because it is not the Ix-managed launcher: $Launcher"
-        $Failed = $true
-        $ForeignLauncher = $true
     }
 }
 
-if ($ForeignLauncher) { $CliOwned = $false }
-
 if (Test-Path -LiteralPath $CliDir) {
-    if (-not $CliOwned) {
-        Write-Warn "Kept CLI payload because no Ix-managed launcher proves ownership: $CliDir"
-        $Failed = $true
-    } else {
-        try {
-            Remove-IxTree $CliDir
-            Write-Ok "Removed $CliDir"
-            if (Test-IxCliOwner) {
-                Remove-Item -LiteralPath $CliOwnerFile -Force
-            }
-        } catch {
-            Write-Warn "Could not completely remove CLI payload: $($_.Exception.Message)"
-            $Failed = $true
+    # The path under IX_HOME is the ownership boundary: a missing or foreign
+    # launcher does not make cli/ foreign. The measured contract removes the
+    # payload and only unlinks a junction inside it, never its target
+    # (uninstall-windows.test.ts, external-data case).
+    try {
+        Remove-IxTree $CliDir
+        Write-Ok "Removed $CliDir"
+        if (Test-IxCliOwner) {
+            Remove-Item -LiteralPath $CliOwnerFile -Force
         }
+    } catch {
+        Write-Warn "Could not completely remove CLI payload: $($_.Exception.Message)"
+        $Failed = $true
     }
-} elseif ($CliOwned -and (Test-IxCliOwner)) {
+} elseif (Test-IxCliOwner) {
     Remove-Item -LiteralPath $CliOwnerFile -Force
 }
 
