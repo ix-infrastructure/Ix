@@ -348,7 +348,10 @@ describe("archive preflight", () => {
     expect(readdirSync(destination)).toEqual([]);
   });
 
-  it.skipIf(process.platform === "win32").each(["symlink", "directory"])("does not follow a destination replaced by a %s after validation", async (replacement) => {
+  // Descriptor-anchored extraction is Linux-only: macOS exposes no directory
+  // descriptor (measured: ENOTDIR chdir /dev/fd/12 from the runner), so the
+  // destination cannot be pinned across the replacement there.
+  it.skipIf(process.platform !== "linux").each(["symlink", "directory"])("does not follow a destination replaced by a %s after validation", async (replacement) => {
     const archivePath = tempFile(`destination-race-${replacement}.tar.gz`, makeTarGz([
       { name: "release/owned.txt", body: "attacker-controlled archive payload" },
     ]));
