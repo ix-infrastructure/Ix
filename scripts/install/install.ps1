@@ -20,7 +20,10 @@ $GithubRepo = "Ix"
 $GithubRaw = "https://raw.githubusercontent.com/$GithubOrg/$GithubRepo/main"
 $IxHome = if ($env:IX_HOME) { $env:IX_HOME } else { "$env:USERPROFILE\.ix" }
 $IxBin = "$IxHome\bin"
+$InstallDir = "$IxHome\cli"
+$Launcher = Join-Path $IxBin "ix.cmd"
 $ComposeDir = "$IxHome\backend"
+$BackendVersion = Join-Path $IxHome ".backend-version"
 $HealthUrl = "http://localhost:8090/v1/health"
 $NodeMinMajor = 22
 
@@ -136,6 +139,32 @@ function Write-Err($msg) {
     exit 1
 }
 
+function Test-IxReparsePoint($path) {
+    try {
+        $entry = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        return (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+    } catch {
+        return $false
+    }
+}
+
+function Test-IxLauncher($path) {
+    if (Test-IxReparsePoint $path) { return $false }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    $content = [IO.File]::ReadAllText($path)
+    # Current launchers carry an explicit marker. Accept the exact recovery
+    # sentence emitted by the previous installer as a legacy ownership
+    # signature so existing installations remain upgradeable/removable.
+    $hasOwnershipMarker = $content -match '(?m)^REM Ix installer-managed launcher\r?$'
+    $hasLegacyOwnershipSignature = $content -match "(?m)^echo   An 'ix upgrade' from a version before 0\.9\.0 moved the CLI and left\r?$"
+    return (
+        ($hasOwnershipMarker -or $hasLegacyOwnershipSignature) -and
+        ($content -match '(?m)^if not exist ".*cli\\ix\.cmd" goto :ix_missing\r?$') -and
+        ($content -match '(?m)^".*cli\\ix\.cmd" %\*\r?$') -and
+        ($content -match '(?m)^:ix_missing\r?$')
+    )
+}
+
 trap {
     Write-Host ""
     Write-Host "Ix installer failed." -ForegroundColor Red
@@ -145,6 +174,38 @@ trap {
     Write-Host ""
     Pause-On-Failure
     exit 1
+}
+
+# Refuse reparse points before any backend or CLI writes. The uninstaller uses
+# the same ownership boundary, so installation must not populate an external
+# target that a later safe uninstall would correctly refuse to traverse.
+if (Test-IxReparsePoint $IxHome) {
+    Write-Warn "Refusing to install through an IX_HOME reparse point: $IxHome"
+    exit 1
+}
+if ((Test-Path -LiteralPath $IxHome) -and -not (Test-Path -LiteralPath $IxHome -PathType Container)) {
+    Write-Warn "Refusing to install because IX_HOME is not a directory: $IxHome"
+    exit 1
+}
+foreach ($ownedDirectory in @($IxBin, $InstallDir, $ComposeDir)) {
+    if (Test-IxReparsePoint $ownedDirectory) {
+        Write-Warn "Refusing to install through an Ix-owned directory reparse point: $ownedDirectory"
+        exit 1
+    }
+    if ((Test-Path -LiteralPath $ownedDirectory) -and -not (Test-Path -LiteralPath $ownedDirectory -PathType Container)) {
+        Write-Warn "Refusing to install because an Ix-owned directory path is not a directory: $ownedDirectory"
+        exit 1
+    }
+}
+if (Test-IxReparsePoint $BackendVersion) {
+    Write-Warn "Refusing to overwrite a backend version stamp reparse point: $BackendVersion"
+    exit 1
+}
+if (Test-Path -LiteralPath $Launcher) {
+    if ((Test-IxReparsePoint $Launcher) -or -not (Test-IxLauncher $Launcher)) {
+        Write-Warn "Refusing to overwrite an existing command that is not the Ix-managed launcher: $Launcher"
+        exit 1
+    }
 }
 
 function Test-Healthy {
@@ -405,7 +466,6 @@ Write-Host "`n-- CLI --"
 $Tarball = "ix-$Version-windows-amd64.zip"
 $Url = "https://github.com/$GithubOrg/$GithubRepo/releases/download/v$Version/$Tarball"
 $tmp = "$IxHome\.cli-staging-$PID.zip"
-$InstallDir = "$IxHome\cli"
 
 New-Item -ItemType Directory -Force -Path $IxBin | Out-Null
 
@@ -564,6 +624,7 @@ Remove-Item -LiteralPath $tmp -Force
 # the recovery instruction has to live here. `^|` is an escaped pipe.
 @"
 @echo off
+REM Ix installer-managed launcher
 if not exist "%~dp0..\cli\ix.cmd" goto :ix_missing
 "%~dp0..\cli\ix.cmd" %*
 exit /b %errorlevel%
@@ -578,7 +639,7 @@ echo(
 echo     irm https://ix-infra.com/install.ps1 ^| iex
 echo(
 exit /b 1
-"@ | Out-File -LiteralPath "$IxBin\ix.cmd" -Encoding ascii
+"@ | Out-File -LiteralPath $Launcher -Encoding ascii
 
 $userPath = [Environment]::GetEnvironmentVariable("PATH","User")
 if ($userPath -notlike "*$IxBin*") {

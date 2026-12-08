@@ -35,9 +35,11 @@ NODE_MIN_MAJOR=22
 #
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
+      # shellcheck disable=SC2329 # Called through the docker-compose command helper.
     dc() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker compose "$@"; }
     ;;
   *)
+      # shellcheck disable=SC2329 # Called through the docker-compose command helper.
     dc() { docker compose "$@"; }
     ;;
 esac
@@ -320,16 +322,16 @@ if ! command -v rg >/dev/null 2>&1; then
   case "$(uname -s)" in
     Darwin)
       if command -v brew >/dev/null 2>&1; then
-        brew install ripgrep < /dev/null 2>/dev/null
+        brew install ripgrep < /dev/null 2>/dev/null || true
       fi
       ;;
     Linux)
       if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get install -y ripgrep < /dev/null 2>/dev/null
+        sudo apt-get install -y ripgrep < /dev/null 2>/dev/null || true
       elif command -v dnf >/dev/null 2>&1; then
-        sudo dnf install -y ripgrep < /dev/null 2>/dev/null
+        sudo dnf install -y ripgrep < /dev/null 2>/dev/null || true
       elif command -v apk >/dev/null 2>&1; then
-        sudo apk add ripgrep < /dev/null 2>/dev/null
+        sudo apk add ripgrep < /dev/null 2>/dev/null || true
       fi
       ;;
   esac
@@ -653,6 +655,7 @@ start_docker_daemon() {
       if ! docker info < /dev/null >/dev/null 2>&1; then
         if sudo docker info < /dev/null >/dev/null 2>&1; then
           echo "  Docker requires sudo (group not yet active). Using sudo for this session."
+          # shellcheck disable=SC2329 # Selected at runtime when Docker requires sudo.
           dc() { sudo docker compose "$@"; }
         fi
       fi
@@ -794,23 +797,25 @@ arango_ok() {
   [ -z "$_arango_health" ] || [ "$_arango_health" = "healthy" ]
 }
 
+# Do not terminate a process merely because it listens on Ix's default port.
+# Port ownership does not establish that a listener belongs to Ix; killing an
+# unrelated user service here is destructive. Report the conflict and let
+# Docker Compose fail with its own bind diagnostic if the port remains busy.
+warn_port_conflict() {
+  command -v lsof >/dev/null 2>&1 || return 0
+  occupied_pids=$(lsof -ti :8090 2>/dev/null || true)
+  [ -n "$occupied_pids" ] || return 0
+  occupied_pids=$(printf '%s' "$occupied_pids" | tr '\n' ' ')
+  warn "Port 8090 is already in use (PID(s): ${occupied_pids}). The installer will not terminate another process; stop the service or resolve the port conflict, then re-run."
+}
+
 if [ "${IX_SKIP_BACKEND:-}" = "1" ]; then
   echo "  (skipped via IX_SKIP_BACKEND=1)"
 else
   if _fetch "$HEALTH_URL" >/dev/null 2>&1 && arango_ok; then
     info "Backend is already running and healthy"
   else
-    if command -v lsof >/dev/null 2>&1; then
-      stale_pid=$(lsof -ti :8090 2>/dev/null || true)
-      if [ -n "$stale_pid" ]; then
-        stale_cmd=$(ps -p "$stale_pid" -o comm= 2>/dev/null || true)
-        if [ "$stale_cmd" != "com.docker.ba" ] && [ "$stale_cmd" != "docker" ]; then
-          warn "Killing stale process on port 8090 (PID $stale_pid: $stale_cmd)"
-          kill "$stale_pid" 2>/dev/null || true
-          sleep 1
-        fi
-      fi
-    fi
+    warn_port_conflict
 
     mkdir -p "$COMPOSE_DIR"
 
@@ -921,12 +926,37 @@ fi
 TARBALL_URL="https://github.com/${GITHUB_ORG}/${GITHUB_REPO}/releases/download/v${VERSION}/${TARBALL_NAME}"
 INSTALL_DIR="$IX_HOME/cli"
 
-# Remove any stale ix from other locations
-for old_ix in "$HOME/.local/bin/ix" "/usr/local/bin/ix"; do
-  if [ "$old_ix" != "$IX_BIN/ix" ] && [ -f "$old_ix" ]; then
-    rm -f "$old_ix" 2>/dev/null || true
+# Match the exact shim this installer writes. A file or symlink named `ix` may
+# belong to the user or another package; never execute, overwrite or remove it
+# merely because it occupies a conventional launcher path.
+is_ix_launcher() {
+  has_symlink_parent "$1" && return 1
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  if [ "$PLATFORM" = "windows-amd64" ]; then
+    expected=$(printf '#!/bin/sh\nexec node "%s/cli/dist/cli/main.js" "$@"' "$INSTALL_DIR")
+  else
+    expected=$(printf '#!/bin/sh\nexec "%s/ix" "$@"' "$INSTALL_DIR")
   fi
-done
+  actual=$(cat "$1") || return 1
+  [ "$actual" = "$expected" ]
+}
+
+has_symlink_parent() {
+  path_dir=${1%/*}
+  [ "$path_dir" != "$1" ] || return 1
+  case "$path_dir" in
+    /*) current="/"; rest=${path_dir#/} ;;
+    *) current=""; rest=$path_dir ;;
+  esac
+  while [ -n "$rest" ]; do
+    component=${rest%%/*}
+    if [ "$rest" = "$component" ]; then rest=""; else rest=${rest#*/}; fi
+    [ -n "$component" ] || continue
+    if [ "$current" = "/" ]; then current="/$component"; else current="${current%/}/$component"; fi
+    [ -L "$current" ] && return 0
+  done
+  return 1
+}
 
 # Check if already installed at correct version
 # On Windows, avoid invoking the shim (calls cmd.exe, hangs in sh subshell)
@@ -979,6 +1009,30 @@ if [ "$PLATFORM" = "darwin-amd64" ] && [ -z "${IX_VERSION:-}" ]; then
     echo ""
     err "No darwin-amd64 release asset. Install the CLI with Homebrew (above), then re-run this script to set up the backend."
   fi
+fi
+
+if [ "$SKIP_CLI_INSTALL" = "0" ]; then
+  if has_symlink_parent "$IX_BIN/ix"; then
+    err "Refusing to install or remove a launcher through a symlinked bin directory: $IX_BIN"
+  fi
+  if [ -e "$IX_BIN/ix" ] || [ -L "$IX_BIN/ix" ]; then
+    if ! is_ix_launcher "$IX_BIN/ix"; then
+      err "Refusing to execute or overwrite an existing command that is not an Ix-managed launcher: $IX_BIN/ix. Move it aside or choose another installation path."
+    fi
+  fi
+
+  # Remove a stale launcher from the other conventional location only when
+  # its contents prove that it points to this IX_HOME's release launcher.
+  for old_ix in "$HOME/.local/bin/ix" "/usr/local/bin/ix"; do
+    [ "$old_ix" = "$IX_BIN/ix" ] && continue
+    if [ -e "$old_ix" ] || [ -L "$old_ix" ]; then
+      if is_ix_launcher "$old_ix"; then
+        rm -f "$old_ix" 2>/dev/null || warn "Could not remove stale Ix launcher: $old_ix"
+      else
+        warn "Leaving existing command untouched because it is not the Ix launcher for $INSTALL_DIR: $old_ix"
+      fi
+    fi
+  done
 fi
 
 if [ "$SKIP_CLI_INSTALL" = "0" ] && [ -x "$IX_BIN/ix" ]; then

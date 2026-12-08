@@ -717,6 +717,7 @@ function rmQuiet(target: string): void {
 export function windowsShimBody(inner: string): string {
   return [
     "@echo off",
+    "REM Ix installer-managed launcher",
     `if not exist "${inner}" goto :ix_missing`,
     `"${inner}" %*`,
     "exit /b %errorlevel%",
