@@ -164,21 +164,10 @@ def write_text(rel, text, had_bom):
         fh.write(data)
 
 
-def shell_heredoc(candidate, index):
-    """Return (delimiter, strip_tabs, end_index) after shell quote removal.
-
-    Shell delimiter words can concatenate quoted and unquoted fragments, as in
-    `<<E"OF"`. Parse those fragments rather than treating quote characters as
-    part of the delimiter; parameter expansion is not performed in this word.
-    """
-    if candidate.startswith("<<<", index):
-        return None
-    opening = re.match(r"<<(-)?[ \t]*", candidate[index:])
-    if not opening:
-        return None
-
-    cursor = index + opening.end()
-    strip_tabs = bool(opening.group(1))
+def shell_heredoc_word(candidate, cursor, strip_tabs=False):
+    """Parse a shell here-document delimiter word after quote removal."""
+    while cursor < len(candidate) and candidate[cursor] in " \t":
+        cursor += 1
     delimiter = []
     while cursor < len(candidate):
         char = candidate[cursor]
@@ -220,6 +209,23 @@ def shell_heredoc(candidate, index):
     return word, strip_tabs, cursor
 
 
+def shell_heredoc(candidate, index):
+    """Return (delimiter, strip_tabs, end_index) after shell quote removal.
+
+    Shell delimiter words can concatenate quoted and unquoted fragments, as in
+    `<<E"OF"`. Parse those fragments rather than treating quote characters as
+    part of the delimiter; parameter expansion is not performed in this word.
+    """
+    if candidate.startswith("<<<", index):
+        return None
+    opening = re.match(r"<<(-)?[ \t]*", candidate[index:])
+    if not opening:
+        return None
+    return shell_heredoc_word(
+        candidate, index + opening.end(), bool(opening.group(1))
+    )
+
+
 def consume_delimited(candidate, index, opening, closing, depth=1):
     """Consume one possibly nested, backslash-escaped delimited literal."""
     while index < len(candidate):
@@ -235,6 +241,99 @@ def consume_delimited(candidate, index, opening, closing, depth=1):
                 return None, index + 1
         index += 1
     return (opening, closing, depth), len(candidate)
+
+
+def consume_delimited_segments(candidate, index, segments):
+    """Consume one or more adjacent Perl quote-like operator segments."""
+    pending = list(segments)
+    while pending:
+        opening, closing, depth, expect_opening = pending[0]
+        if expect_opening:
+            if index >= len(candidate) or candidate[index] != opening:
+                return pending, index
+            index += 1
+        state, end = consume_delimited(candidate, index, opening, closing, depth)
+        if state is not None:
+            pending[0] = (*state, False)
+            return pending, end
+        pending.pop(0)
+        index = end
+    return None, index
+
+
+def consume_ruby_regex(candidate, index, state=None):
+    """Consume a Ruby /.../ literal without closing inside classes or #{...}."""
+    if state is None:
+        class_depth = 0
+        class_first = False
+        interpolation_depth = 0
+        interpolation_quote = None
+        interpolation_escaped = False
+    else:
+        (class_depth, class_first, interpolation_depth,
+         interpolation_quote, interpolation_escaped) = state
+
+    while index < len(candidate):
+        char = candidate[index]
+        following = candidate[index + 1] if index + 1 < len(candidate) else ""
+
+        if interpolation_depth:
+            if interpolation_quote is not None:
+                if interpolation_escaped:
+                    interpolation_escaped = False
+                elif char == chr(92):
+                    interpolation_escaped = True
+                elif char == interpolation_quote:
+                    interpolation_quote = None
+            elif char in "'\"`":
+                interpolation_quote = char
+            elif char == "#":
+                # A Ruby comment inside interpolation runs to the line end.
+                break
+            elif char == "{":
+                interpolation_depth += 1
+            elif char == "}":
+                interpolation_depth -= 1
+            index += 1
+            continue
+
+        if char == chr(92):
+            index += 2
+            continue
+        if char == "#" and following == "{":
+            interpolation_depth = 1
+            index += 2
+            continue
+        if class_depth:
+            if char == "[" and (
+                following in ":.=" or (index > 0 and candidate[index - 1] == "&")
+            ):
+                class_depth += 1
+                class_first = True
+            elif char == "]":
+                if class_first:
+                    class_first = False
+                else:
+                    class_depth -= 1
+            elif char == "^" and class_first:
+                pass
+            else:
+                class_first = False
+            index += 1
+            continue
+        if char == "[":
+            class_depth = 1
+            class_first = True
+            index += 1
+            continue
+        if char == "/":
+            return None, index + 1
+        index += 1
+
+    return (
+        class_depth, class_first, interpolation_depth,
+        interpolation_quote, interpolation_escaped,
+    ), index
 
 
 def xml_tag_end(candidate, start):
@@ -257,6 +356,459 @@ def xml_tag_end(candidate, start):
             return index
         index += 1
     return None
+
+
+def tsx_top_level_arrow_positions(source):
+    """Return top-level arrows, colons and question marks in a TSX type tail."""
+    positions = []
+    colons = []
+    questions = []
+    paren_depth = bracket_depth = brace_depth = angle_depth = 0
+    quote = None
+    escaped = False
+    line_comment = False
+    block_comment = False
+    index = 0
+    while index < len(source):
+        char = source[index]
+        following = source[index + 1] if index + 1 < len(source) else ""
+        if line_comment:
+            if char == "\n":
+                line_comment = False
+            index += 1
+            continue
+        if block_comment:
+            if char == "*" and following == "/":
+                block_comment = False
+                index += 2
+            else:
+                index += 1
+            continue
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == chr(92):
+                escaped = True
+            elif char == quote:
+                quote = None
+            index += 1
+            continue
+        if source.startswith("//", index):
+            line_comment = True
+            index += 2
+            continue
+        if source.startswith("/*", index):
+            block_comment = True
+            index += 2
+            continue
+        if source.startswith("=>", index):
+            if not (paren_depth or bracket_depth or brace_depth or angle_depth):
+                positions.append(index)
+            index += 2
+            continue
+        if not (paren_depth or bracket_depth or brace_depth or angle_depth):
+            if char == ":":
+                colons.append(index)
+            elif char == "?":
+                questions.append(index)
+        if char in "'\"`":
+            quote = char
+        elif char == "(":
+            paren_depth += 1
+        elif char == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif char == "[":
+            bracket_depth += 1
+        elif char == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif char == "{":
+            brace_depth += 1
+        elif char == "}":
+            brace_depth = max(0, brace_depth - 1)
+        elif char == "<":
+            angle_depth += 1
+        elif char == ">" and angle_depth:
+            angle_depth -= 1
+        index += 1
+    return positions, colons, questions
+
+
+def tsx_skip_trivia(source):
+    """Skip whitespace and comments between TSX generic parameters and `(`."""
+    index = 0
+    while index < len(source):
+        if source[index].isspace():
+            index += 1
+            continue
+        if source.startswith("//", index):
+            newline = source.find("\n", index + 2)
+            return "" if newline < 0 else tsx_skip_trivia(source[newline + 1:])
+        if source.startswith("/*", index):
+            close = source.find("*/", index + 2)
+            if close < 0:
+                return ""
+            index = close + 2
+            continue
+        break
+    return source[index:]
+
+
+def tsx_generic_arrow(lines, line_number, tag_end, raw_tag):
+    """Recognize common TSX generic-arrow parameter lists, not JSX tags."""
+    tag = raw_tag.strip()
+    if not re.match(r"^[A-Za-z_$][\w$]*(?:\s+extends\b|[=,])", tag):
+        return False
+
+    remainder = lines[line_number][tag_end + 1:] + "\n" + "\n".join(
+        lines[line_number + 1:]
+    )
+    # xml_tag_end stops at the first >, which can close a nested generic type.
+    while remainder.lstrip().startswith(">"):
+        remainder = remainder.lstrip()[1:]
+    remainder = tsx_skip_trivia(remainder)
+    if not remainder.startswith("("):
+        return False
+
+    depth = 0
+    quote = None
+    escaped = False
+    line_comment = False
+    block_comment = False
+    index = 0
+    while index < len(remainder):
+        char = remainder[index]
+        following = remainder[index + 1] if index + 1 < len(remainder) else ""
+        if line_comment:
+            if char == "\n":
+                line_comment = False
+            index += 1
+            continue
+        if block_comment:
+            if char == "*" and following == "/":
+                block_comment = False
+                index += 2
+            else:
+                index += 1
+            continue
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == chr(92):
+                escaped = True
+            elif char == quote:
+                quote = None
+            index += 1
+            continue
+        if char == "/" and following == "/":
+            line_comment = True
+            index += 2
+            continue
+        if char == "/" and following == "*":
+            block_comment = True
+            index += 2
+            continue
+        if char in "'\"`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                suffix = remainder[index + 1:].lstrip()
+                while suffix.startswith("//"):
+                    newline = suffix.find("\n")
+                    suffix = "" if newline < 0 else suffix[newline + 1:].lstrip()
+                while suffix.startswith("/*"):
+                    close = suffix.find("*/", 2)
+                    if close < 0:
+                        return False
+                    suffix = suffix[close + 2:].lstrip()
+                if suffix.startswith("=>"):
+                    return True
+                if not suffix.startswith(":"):
+                    return False
+
+                return_type = suffix[1:].lstrip()
+                arrows, colons, questions = tsx_top_level_arrow_positions(return_type)
+                if not arrows:
+                    return False
+                if (len(arrows) == 1
+                        and any(colon > arrows[0] for colon in colons)
+                        and not any(question > arrows[0] for question in questions)):
+                    # In a conditional type, `=>` can be part of the true branch;
+                    # the following top-level colon closes that conditional.
+                    return False
+                if return_type.startswith("("):
+                    type_depth = 0
+                    type_quote = None
+                    type_escaped = False
+                    for type_index, type_char in enumerate(return_type):
+                        if type_quote is not None:
+                            if type_escaped:
+                                type_escaped = False
+                            elif type_char == chr(92):
+                                type_escaped = True
+                            elif type_char == type_quote:
+                                type_quote = None
+                            continue
+                        if type_char in "'\"`":
+                            type_quote = type_char
+                        elif type_char == "(":
+                            type_depth += 1
+                        elif type_char == ")":
+                            type_depth -= 1
+                            if type_depth == 0:
+                                type_group = return_type[1:type_index]
+                                after_type_group = return_type[type_index + 1:].lstrip()
+                                if after_type_group.startswith("=>"):
+                                    return "=>" in type_group or len(arrows) > 1
+                                break
+
+                conditional_colons = [
+                    colon for colon in colons
+                    if any(question < colon for question in questions)
+                ]
+                if conditional_colons and not any(
+                    arrow < colon for arrow in arrows for colon in conditional_colons
+                ):
+                    tag_name = re.match(r"[A-Za-z_$][\w$]*", tag)
+                    body = return_type[arrows[-1] + 2:].lstrip()
+                    if (tag_name and body and body[0] not in "<{"
+                            and re.search(
+                                rf"</\s*{re.escape(tag_name.group(0))}\s*>", body
+                            )):
+                        # A closing tag after a plain-text conditional false
+                        # branch means this is JSX child text, not an arrow.
+                        return False
+                return True
+        index += 1
+    return False
+
+
+def ruby_multiline_command_regex(
+    lines, line_number, prefix, candidate, index, scope_ids,
+    scope_lines_by_scope, top_level_scope_lines, block_paths, assignment_cache,
+):
+    """Recognize a command-style Ruby regex after a bare method/local token."""
+    identifier = re.search(r"\b([A-Za-z_][\w!?]*)\s*$", prefix)
+    if not identifier or index == 0 or not candidate[index - 1].isspace():
+        return False
+    name = identifier.group(1)
+    scope_id = scope_ids[line_number]
+    scope_lines = (
+        scope_lines_by_scope.get(scope_id, [])
+        if scope_id is not None else top_level_scope_lines
+    )
+    block_path = block_paths[line_number]
+    cache_key = (scope_id, block_path, name)
+    if cache_key not in assignment_cache:
+        assignment_cache[cache_key] = any(
+            ruby_line_assigns_name(line, name)
+            for line, candidate_path in scope_lines
+            if (len(candidate_path) <= len(block_path)
+                and block_path[:len(candidate_path)] == candidate_path)
+        )
+    if assignment_cache[cache_key]:
+        return False
+
+    escaped = False
+    in_character_class = False
+    for line_index in range(line_number, len(lines)):
+        line = lines[line_index]
+        start = index + 1 if line_index == line_number else 0
+        for char_index in range(start, len(line)):
+            char = line[char_index]
+            if escaped:
+                escaped = False
+                continue
+            if char == chr(92):
+                escaped = True
+                continue
+            if char == "[" and not in_character_class:
+                in_character_class = True
+                continue
+            if char == "]" and in_character_class:
+                in_character_class = False
+                continue
+            if char == "/" and not in_character_class:
+                suffix = line[char_index + 1:]
+                flags = re.match(r"[imxounes]*", suffix)
+                suffix = suffix[flags.end():]
+                suffix = suffix.lstrip()
+                if not suffix or suffix[0] in ".,;)]}":
+                    return True
+    return False
+
+
+def ruby_line_assigns_name(line, name):
+    """Detect local bindings without matching strings, comments or hash rockets."""
+    definition = re.match(
+        r"^\s*def\s+(?:self\.)?[A-Za-z_][\w!?=]*\s*(?:\((.*)\)|(.*))",
+        line,
+    )
+    if definition:
+        parameters = (
+            definition.group(1)
+            if definition.group(1) is not None
+            else definition.group(2)
+        )
+        if re.search(
+            rf"(?:^|,)\s*(?:\*\*?|&)?{re.escape(name)}(?=\s*(?:=|:|,|\)|$))",
+            parameters,
+        ):
+            return True
+
+    assignment = re.compile(
+        rf"^\s*{re.escape(name)}\s*(?:\|\|=|&&=|<<=|>>=|\+=|-=|\*=|/=|%=|\*\*=|=(?!=|>))"
+    )
+    destructuring = re.compile(
+        rf"^\s*[^=]*\b{re.escape(name)}\b[^=]*(?<![=!<>])=(?![=>~])"
+    )
+    parameter = re.compile(
+        rf"(?:^|,|;|\(|\[)\s*(?:\*\*?|&)?{re.escape(name)}"
+        rf"(?=\s*(?:=|:|,|;|\||\)|\]|$))"
+    )
+    segments = []
+    current = []
+    quote = None
+    escaped = False
+    for index, char in enumerate(line):
+        if quote is not None:
+            current.append(" ")
+            if escaped:
+                escaped = False
+            elif char == chr(92):
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in "'\"`":
+            quote = char
+            current.append(" ")
+        elif char == "#":
+            break
+        elif char == ";":
+            segments.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    segments.append("".join(current))
+
+    for segment in segments:
+        if assignment.search(segment) or destructuring.search(segment):
+            return True
+        for block_parameters in re.findall(r"\bdo\s*\|([^|]*)\|", segment):
+            if parameter.search(block_parameters):
+                return True
+        for block_parameters in re.findall(r"\{\s*\|([^|]*)\|", segment):
+            if parameter.search(block_parameters):
+                return True
+        for lambda_parameters in re.findall(r"->\s*\(([^)]*)\)", segment):
+            if parameter.search(lambda_parameters):
+                return True
+        for_loop = re.search(r"^\s*for\s+(.+?)\s+in\b", segment)
+        if for_loop and re.search(
+            rf"(?:^|,|\(|\[)\s*{re.escape(name)}\b", for_loop.group(1)
+        ):
+            return True
+    return False
+
+
+def ruby_structure_code(line):
+    """Remove quoted strings and comments before tracking Ruby block keywords."""
+    result = []
+    quote = None
+    escaped = False
+    for char in line:
+        if quote is not None:
+            result.append(" ")
+            if escaped:
+                escaped = False
+            elif char == chr(92):
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "'\"`":
+            quote = char
+            result.append(" ")
+        elif char == "#":
+            break
+        else:
+            result.append(char)
+    return "".join(result)
+
+
+def ruby_scope_context(lines):
+    """Precompute Ruby method scopes and nested do/brace block scopes."""
+    active = []
+    end_stack = []
+    scope_ids = []
+    scope_lines_by_scope = {}
+    top_level_scope_lines = []
+    block_paths = []
+    next_block_id = 0
+    for index, line in enumerate(lines):
+        opener = re.match(r"^([ \t]*)(?:def|class|module)\b", line)
+        if opener:
+            active.append((index, opener.group(1)))
+        code = ruby_structure_code(line)
+        tokens = list(re.finditer(
+            r"\b(?:do|end|def|class|module|if|unless|case|begin|while|until|for)\b|[{};]",
+            code,
+        ))
+        loop_opener = any(
+            token.group(0) in ("for", "while", "until")
+            and not code[:token.start()].strip()
+            for token in tokens
+        )
+        line_block_path = tuple(
+            block_id for _, block_id in end_stack if block_id is not None
+        )
+        for token in tokens:
+            word = token.group(0)
+            before = code[:token.start()]
+            statement_start = not before.strip() or before.rstrip().endswith(";")
+            if word == "{":
+                next_block_id += 1
+                end_stack.append(("brace", next_block_id))
+            elif word == "}":
+                for position in range(len(end_stack) - 1, -1, -1):
+                    if end_stack[position][0] == "brace":
+                        end_stack.pop(position)
+                        break
+            elif word == "end":
+                for position in range(len(end_stack) - 1, -1, -1):
+                    if end_stack[position][0] == "end":
+                        end_stack.pop(position)
+                        break
+            elif word == "do":
+                if not loop_opener:
+                    next_block_id += 1
+                    end_stack.append(("end", next_block_id))
+            elif word in ("def", "class", "module", "if", "unless", "case",
+                          "begin", "while", "until", "for") and statement_start:
+                end_stack.append(("end", None))
+            current_block_path = tuple(
+                block_id for _, block_id in end_stack if block_id is not None
+            )
+            if len(current_block_path) > len(line_block_path):
+                line_block_path = current_block_path
+
+        scope_id = active[-1] if active else None
+        block_path = line_block_path
+        scope_ids.append(scope_id)
+        if scope_id is None:
+            top_level_scope_lines.append((line, block_path))
+        else:
+            scope_lines_by_scope.setdefault(scope_id, []).append((line, block_path))
+        block_paths.append(block_path)
+        closer = re.match(r"^([ \t]*)end\b", line)
+        if closer:
+            for position in range(len(active) - 1, -1, -1):
+                if active[position][1] == closer.group(1):
+                    active = active[:position]
+                    break
+    return scope_ids, scope_lines_by_scope, top_level_scope_lines, block_paths
 
 
 def consume_xml_tags(candidate, index, depth):
@@ -314,6 +866,9 @@ def line_contexts(lines, ext):
     perl_pod = False
     perl_quote_state = None
     ruby_percent_state = None
+    ruby_regex_state = None
+    shell_heredoc_pending_word = None
+    shell_heredoc_pending_strip_tabs = False
     powershell_here_string_end = None
     powershell_block_comment_depth = 0
     raw_string_end = None
@@ -322,8 +877,46 @@ def line_contexts(lines, ext):
     triple_single = chr(39) * 3
     triple_double = chr(34) * 3
     template_delimiter = chr(96)
+    ruby_scope_ids = None
+    ruby_scope_lines_by_scope = {}
+    ruby_top_level_scope_lines = []
+    ruby_block_paths = []
+    ruby_assignment_cache = {}
+    if ext in RUBY_HEREDOC_EXTS:
+        (
+            ruby_scope_ids,
+            ruby_scope_lines_by_scope,
+            ruby_top_level_scope_lines,
+            ruby_block_paths,
+        ) = ruby_scope_context(lines)
 
-    for candidate in lines:
+    for line_number, candidate in enumerate(lines):
+        continued_heredoc_delimiter = False
+        continued_heredoc_end = 0
+        if shell_heredoc_pending_word is not None:
+            trailing_backslashes = (
+                len(candidate) - len(candidate.rstrip(chr(92)))
+            )
+            if trailing_backslashes % 2 == 1:
+                shell_heredoc_pending_word += candidate[:-1]
+                yield candidate, False, False
+                continue
+
+            pending_length = len(shell_heredoc_pending_word)
+            continued = shell_heredoc_word(
+                shell_heredoc_pending_word + candidate,
+                0,
+                shell_heredoc_pending_strip_tabs,
+            )
+            if continued:
+                delimiter, strip_tabs, continued_heredoc_end = continued
+                heredocs.append((delimiter, strip_tabs))
+                continued_heredoc_delimiter = True
+                continued_heredoc_end = max(0, continued_heredoc_end - pending_length)
+                shell_heredoc_pending_word = None
+            else:
+                shell_heredoc_pending_word = None
+
         if powershell_here_string_end is not None:
             yield candidate, True, False
             if candidate.rstrip() == powershell_here_string_end:
@@ -336,7 +929,7 @@ def line_contexts(lines, ext):
                 perl_pod = False
             continue
 
-        if heredocs:
+        if heredocs and not continued_heredoc_delimiter:
             delimiter, strip_tabs = heredocs[0]
             yield candidate, True, False
             terminator = candidate.lstrip("\t") if strip_tabs else candidate
@@ -362,7 +955,7 @@ def line_contexts(lines, ext):
 
         if perl_quote_state is not None:
             yield candidate, True, False
-            perl_quote_state, _ = consume_delimited(candidate, 0, *perl_quote_state)
+            perl_quote_state, _ = consume_delimited_segments(candidate, 0, perl_quote_state)
             continue
 
         if ruby_percent_state is not None:
@@ -370,10 +963,15 @@ def line_contexts(lines, ext):
             ruby_percent_state, _ = consume_delimited(candidate, 0, *ruby_percent_state)
             continue
 
+        if ruby_regex_state is not None:
+            yield candidate, True, False
+            ruby_regex_state, _ = consume_ruby_regex(candidate, 0, ruby_regex_state)
+            continue
+
         yield (candidate, quote is not None or raw_string_end is not None or xml_depth > 0,
                block_comment or powershell_block_comment_depth > 0)
 
-        index = 0
+        index = continued_heredoc_end
         while index < len(candidate):
             if xml_depth:
                 xml_depth, index = consume_xml_tags(candidate, index, xml_depth)
@@ -531,7 +1129,11 @@ def line_contexts(lines, ext):
                 if starts_expression and end is not None:
                     raw_tag = candidate[index + 1:end]
                     tag = raw_tag.strip()
-                    if (raw_tag == raw_tag.lstrip()
+                    generic_arrow = ext == ".tsx" and tsx_generic_arrow(
+                        lines, line_number, end, raw_tag
+                    )
+                    if (not generic_arrow
+                            and raw_tag == raw_tag.lstrip()
                             and not tag.startswith(("/", "!", "?"))
                             and (not tag or re.match(r"[A-Za-z_][\w.:-]*(?:\s|/|$)", tag))
                             and not tag.endswith("/")):
@@ -549,7 +1151,10 @@ def line_contexts(lines, ext):
 
             if ext in HASH:
                 if candidate[index] == "#":
-                    break
+                    if (ext not in SHELL_HEREDOC_EXTS or index == 0
+                            or candidate[index - 1].isspace()
+                            or candidate[index - 1] in ";|&(<>"):
+                        break
                 if ext in RUBY_HEREDOC_EXTS and candidate[index] == "%":
                     previous = candidate[index - 1] if index else ""
                     percent_literal = re.match(r"%(?:[qQwWiIxrXsS])([^\w\s])", candidate[index:])
@@ -575,17 +1180,21 @@ def line_contexts(lines, ext):
 
                     previous = candidate[index - 1] if index else ""
                     quote_operator = re.match(
-                        r"(?:qq|qr|qw|qx|q)([^\w\s])", candidate[index:]
+                        r"(?:qq|qr|qw|qx|q|m|s|tr|y)([^\w\s])", candidate[index:]
                     )
                     if quote_operator and (
                         not previous or not (previous.isalnum() or previous in "_$@%")
                     ):
+                        operator = quote_operator.group(0)[:-1]
                         opening = quote_operator.group(1)
                         closing = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(
                             opening, opening
                         )
-                        perl_quote_state, index = consume_delimited(
-                            candidate, index + quote_operator.end(), opening, closing
+                        segments = [(opening, closing, 1, False)]
+                        if operator in {"s", "tr", "y"}:
+                            segments.append((opening, closing, 1, opening != closing))
+                        perl_quote_state, index = consume_delimited_segments(
+                            candidate, index + quote_operator.end(), segments
                         )
                         continue
 
@@ -632,6 +1241,36 @@ def line_contexts(lines, ext):
                         ruby_heredocs.append((delimiter, bool(ruby_heredoc.group(1))))
                         index += ruby_heredoc.end()
                         continue
+
+                if ext in RUBY_HEREDOC_EXTS and candidate[index] == "/":
+                    prefix = candidate[:index].rstrip()
+                    regex_context = (
+                        not prefix
+                        or prefix.endswith((
+                            "=", "=>", "(", "[", "{", ",", ";", ":", "!",
+                            "&&", "||", "==", "=~", "!~", "+", "-", "*",
+                            "%", "?", "|", "&", "^", "~",
+                        ))
+                        or re.search(
+                            r"\b(?:puts|print|p|pp|warn|raise|fail|abort|require|load|eval|exec|system)\s*$",
+                            prefix,
+                        ) is not None
+                        or ruby_multiline_command_regex(
+                            lines, line_number, prefix, candidate, index,
+                            ruby_scope_ids, ruby_scope_lines_by_scope,
+                            ruby_top_level_scope_lines, ruby_block_paths,
+                            ruby_assignment_cache,
+                        )
+                        or re.search(
+                            r"\b(?:return|yield|when|if|unless|while|until|case|and|or|not)\s*$",
+                            prefix,
+                        ) is not None
+                    )
+                    if regex_context:
+                        ruby_regex_state, index = consume_ruby_regex(
+                            candidate, index + 1
+                        )
+                        continue
                 if ext in SHELL_HEREDOC_EXTS:
                     if shell_arithmetic_depth:
                         if candidate[index] == chr(92):
@@ -663,6 +1302,21 @@ def line_contexts(lines, ext):
                             heredocs.append((delimiter, strip_tabs))
                             index = end_index
                             continue
+                        trailing_backslashes = (
+                            len(candidate) - len(candidate.rstrip(chr(92)))
+                        )
+                        if trailing_backslashes % 2 == 1:
+                            continued_opening = re.match(
+                                r"<<(-)?[ \t]*", candidate[index:]
+                            )
+                            if continued_opening:
+                                word_start = index + continued_opening.end()
+                                shell_heredoc_pending_word = candidate[word_start:-1]
+                                shell_heredoc_pending_strip_tabs = bool(
+                                    continued_opening.group(1)
+                                )
+                                index = len(candidate)
+                                continue
 
             if ext in CMD and index == len(candidate) - len(candidate.lstrip()):
                 if re.match(r"@?REM\b", candidate[index:], re.I):
