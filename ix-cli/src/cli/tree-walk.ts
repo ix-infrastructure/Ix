@@ -46,11 +46,16 @@ export type Limiter = <T>(task: () => Promise<T>) => Promise<T>;
  */
 export const EXPAND_CONCURRENCY = 8;
 
-export function createLimiter(max: number): Limiter {
+/**
+ * At most `max` tasks at once. `max` may be a function, read each time a slot
+ * could be handed out, for a bound that can grow mid-walk (`expandWidth`).
+ */
+export function createLimiter(max: number | (() => number)): Limiter {
   let active = 0;
   const waiting: Array<() => void> = [];
+  const bound = typeof max === "function" ? max : () => max;
   const pump = (): void => {
-    while (active < max && waiting.length > 0) {
+    while (active < bound() && waiting.length > 0) {
       active++;
       waiting.shift()!();
     }
