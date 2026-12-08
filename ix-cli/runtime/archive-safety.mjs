@@ -662,10 +662,9 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   if (!requestedInfo.isDirectory() || requestedInfo.isSymbolicLink()) {
     reject("tar extraction destination must be an existing, non-symlink directory");
   }
-  // Resolve the caller's path before walking ancestors: macOS reaches every
-  // TMPDIR through the system symlinks /var and /tmp, and those are not an
-  // attack on the destination. The leaf itself was just checked, and the
-  // extracted directory is still pinned by descriptor below.
+  // Resolve the caller's path for the descriptor-pinned extraction below. The
+  // ancestor walk still runs on the caller's path so a symlinked ancestor is
+  // visible, with the macOS system symlinks /var and /tmp allowed.
   let destinationPath;
   try {
     destinationPath = realpathSync(requestedPath);
@@ -677,10 +676,16 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
     reject("tar extraction destination must be an existing, non-symlink directory");
   }
   if (readdirSync(destinationPath).length !== 0) reject("tar extraction destination must be empty");
-  let ancestor = destinationPath;
+  // Walk the caller's path, not the realpath: realpathSync above would hide a
+  // symlinked ancestor. macOS reaches every TMPDIR through the system symlinks
+  // /var and /tmp; those are part of the platform, not an attack on the
+  // destination. Every other symlinked ancestor is still rejected.
+  let ancestor = requestedPath;
   while (true) {
     const info = lstatSync(ancestor);
-    if (info.isSymbolicLink()) reject(`tar extraction destination has a symlink component: ${ancestor}`);
+    if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") {
+      reject(`tar extraction destination has a symlink component: ${ancestor}`);
+    }
     const parent = dirname(ancestor);
     if (parent === ancestor) break;
     ancestor = parent;
