@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Ix Infrastructure Inc.
+
 # Linux integration regression for nested mounts in the real POSIX uninstaller.
 # It runs only in a private user/mount namespace and never targets a host install.
 
@@ -16,6 +18,9 @@ if [ "${1:-}" != "--inner" ]; then
 fi
 
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ix-uninstall-mount.XXXXXX")
+# macOS TMPDIR sits under /var -> /private/var; resolve the fixture root so the
+# installer/uninstaller guard sees the physical path.
+ROOT=$(CDPATH='' cd "$ROOT" && pwd -P)
 HOME_DIR="$ROOT/home"
 IX_HOME="$HOME_DIR/.ix"
 MOUNT_DIR="$IX_HOME/cli/mounted"

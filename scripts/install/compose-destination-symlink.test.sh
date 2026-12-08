@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Ix Infrastructure Inc.
+
 # The backend and Compose paths must be rejected when any component is a link.
 
 set -eu
@@ -6,6 +8,9 @@ set -eu
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 INSTALLER="$SCRIPT_DIR/install.sh"
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ix-compose-guard.XXXXXX")
+# macOS TMPDIR sits under /var -> /private/var; resolve the fixture root so the
+# installer guard sees the physical path.
+ROOT=$(CDPATH='' cd "$ROOT" && pwd -P)
 trap 'rm -rf "$ROOT"' EXIT HUP INT TERM
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
