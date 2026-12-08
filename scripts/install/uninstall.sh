@@ -84,11 +84,12 @@ has_symlink_component() {
 
 # Snapshot the platform mount table. Linux mountinfo includes mount IDs, so it
 # detects bind mounts even when they share the parent filesystem's device ID.
-# macOS exposes its active table in fstab format through `mount -p`.
+# macOS has no `mount -p` (measured: illegal option -- p on macOS 15); its
+# default table lists `device on mount-point (type, options)`.
 mount_snapshot() {
   case "$(uname -s)" in
     Linux) [ -r /proc/self/mountinfo ] && cat /proc/self/mountinfo ;;
-    Darwin) command -v mount >/dev/null 2>&1 && mount -p ;;
+    Darwin) command -v mount >/dev/null 2>&1 && mount ;;
     *) return 1 ;;
   esac
 }
@@ -141,6 +142,13 @@ parse_mount_snapshot() {
           next
         }
         raw = left[5]
+      } else if (format == "darwin") {
+        separator = index(line, " on ")
+        if (!separator) { bad = 1; next }
+        rest = substr(line, separator + 4)
+        opening = index(rest, " (")
+        if (!opening) { bad = 1; next }
+        raw = substr(rest, 1, opening - 1)
       } else if (format == "fstab") {
         count = split(line, fields, /[[:space:]]+/)
         if (count != 6) { bad = 1; next }
@@ -169,7 +177,7 @@ assert_no_nested_mounts() {
   command -v awk >/dev/null 2>&1 || return 1
   case "$os" in
     Linux) format=linux ;;
-    Darwin) format=fstab ;;
+    Darwin) format=darwin ;;
     *) return 1 ;;
   esac
 
