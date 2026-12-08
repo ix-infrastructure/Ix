@@ -1,3 +1,5 @@
+# Copyright 2026 Ix Infrastructure Inc.
+
 """Focused tests for cross-platform path reporting in the archive E2E harness."""
 
 import importlib.util
