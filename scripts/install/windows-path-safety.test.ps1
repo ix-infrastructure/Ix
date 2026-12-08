@@ -211,3 +211,11 @@ try {
     }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }
+
+# pwsh otherwise adopts the last native command's exit code as the process
+# exit code. The last native command above is an uninstaller invocation that
+# is expected to refuse with a non-zero exit, so a run where every assertion
+# passed was still reported as failed (measured: 8/8 then exit code 1 at head
+# 3da8d06e14). Every assertion and the cleanup have completed here; a
+# cleanup or transport failure would have thrown before this line.
+exit 0
