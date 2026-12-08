@@ -204,5 +204,10 @@ try {
     )) {
         if (Test-Path -LiteralPath $path) { [IO.Directory]::Delete($path, $false) }
     }
+    # A dangling junction makes Test-Path return false while Remove-Item would
+    # still follow it and throw. Delete it as a leaf unconditionally.
+    if ($danglingHome) {
+        try { [IO.Directory]::Delete($danglingHome, $false) } catch { }
+    }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }
