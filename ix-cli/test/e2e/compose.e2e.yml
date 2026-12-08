@@ -50,7 +50,7 @@ services:
   memory-layer:
     # Literal, so Dependabot can propose bumps. Set IX_E2E_BACKEND_IMAGE to run
     # another image (stack.mjs then adds compose.image-override.yml).
-    image: ghcr.io/ix-infrastructure/ix-memory-layer:1.0.35@sha256:a1871df0e0e21b4a693609790b4e482f8ca435d160c3ed0cf61cc6219e142cf5
+    image: ghcr.io/ix-infrastructure/ix-memory-layer:1.0.36@sha256:e34d5ca9627ab29c7cc7368527463045988fee93b51d03c2141fbbf2e8234386
     networks: [backend]
     ports:
       - "127.0.0.1:${IX_E2E_BACKEND_PORT:-8290}:8090"
