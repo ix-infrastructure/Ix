@@ -59,11 +59,13 @@ export function assertNoSymlinkComponents(path: string): string {
     }
     // macOS reaches every TMPDIR through the system symlinks /var and /tmp.
     // They are part of the platform, not an attacker-controlled ancestor, so
-    // they are allowed; every other symlinked ancestor is still refused.
-    if (stat.isSymbolicLink() && current !== "/var" && current !== "/tmp") {
+    // they are allowed and the directory check is skipped for them (lstat of a
+    // symlink is not a directory); every other symlinked ancestor is refused.
+    const allowedSystemSymlink = stat.isSymbolicLink() && (current === "/var" || current === "/tmp");
+    if (stat.isSymbolicLink() && !allowedSystemSymlink) {
       throw new Error(`refusing path with a symbolic-link/reparse component: ${current}`);
     }
-    if (index < components.length - 1 && !stat.isDirectory()) {
+    if (index < components.length - 1 && !stat.isDirectory() && !allowedSystemSymlink) {
       throw new Error(`path component is not a directory: ${current}`);
     }
   }
