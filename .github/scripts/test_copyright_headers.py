@@ -92,7 +92,8 @@ class RepoTest(unittest.TestCase):
         return proc
 
     def run_main(self, *args):
-        # Direct in-process calls must be isolated just like subprocess tests.
+        # The test harness isolates direct calls just like child processes.
+        # This does not claim that CHECKER.main() sanitizes its caller's env.
         with mock.patch.dict(os.environ, clean_git_env(), clear=True):
             return CHECKER.main(list(args))
 
@@ -409,7 +410,7 @@ class RepoTest(unittest.TestCase):
         self.assertIn("git check-attr", stderr.getvalue())
         self.assertEqual(path.read_bytes(), before)
 
-    def test_direct_main_call_clears_inherited_git_environment(self):
+    def test_direct_main_call_uses_clean_git_environment(self):
         path = self.write("src/direct-main.ts", "export const x = 1;\n")
         self.stage()
 
@@ -437,6 +438,40 @@ class RepoTest(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertTrue(path.read_text(encoding="utf-8").startswith(TS_HEADER))
             self.assertEqual(foreign_index.read_bytes(), index_before)
+
+    def test_header_text_inside_first_five_line_shell_heredoc_is_not_accepted(self):
+        text = ("#!/bin/sh\n"
+                "cat <<'EOF'\n"
+                + SH_HEADER + "\n"
+                "EOF\n"
+                "printf 'done\\n'\n")
+        path = self.write("src/first-five-heredoc.sh", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_text_inside_first_five_line_cpp_raw_string_is_not_accepted(self):
+        text = ('const char *value = R"tag(" embedded quote\n'
+                + "// " + HEADER + "\n"
+                + ')tag";\nint main() { return 0; }\n')
+        path = self.write("src/first-five-raw-string.cpp", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_header_text_inside_quoted_shell_heredoc_is_not_a_comment(self):
         text = "# note\n" * 6 + "cat <<'EOF'\n" + SH_HEADER + "\nEOF\n"
