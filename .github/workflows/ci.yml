@@ -486,7 +486,8 @@ jobs:
             const claude = byId.get("claude");
             if (claude?.action !== "would-install") throw new Error("claude not would-install in shell report");
             if (claude?.detectedVia !== "toolscan") throw new Error("claude detection source not toolscan in shell report");
-            if (!claude?.dest.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
+            const normalizedDest = claude?.dest?.replaceAll("\\", "/");
+            if (!normalizedDest?.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
             for (const id of ["codex", "agents", "cursor"]) {
               const h = byId.get(id);
               if (h?.action !== "skip") throw new Error(id + " not skipped in shell report");
