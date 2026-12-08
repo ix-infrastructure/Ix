@@ -1,3 +1,5 @@
+// Copyright 2026 Ix Infrastructure Inc.
+
 export interface ArchivePreflightResult {
   root: string;
   entries: number;

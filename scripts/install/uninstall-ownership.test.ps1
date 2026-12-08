@@ -1,3 +1,5 @@
+# Copyright 2026 Ix Infrastructure Inc.
+
 $ErrorActionPreference = "Stop"
 $Uninstaller = Join-Path $PSScriptRoot "uninstall.ps1"
 # Use the user's LocalAppData, not the machine TEMP root: the latter inherits

@@ -7,6 +7,9 @@
 set -eu
 
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ix-uninstall-posix.XXXXXX")"
+# macOS TMPDIR sits under /var -> /private/var; resolve the fixture root so the
+# installer/uninstaller guard sees the physical path.
+ROOT=$(CDPATH='' cd "$ROOT" && pwd -P)
 SCRIPT_DIR="$(CDPATH='' cd "$(dirname "$0")" && pwd)"
 UNINSTALLER="$SCRIPT_DIR/uninstall.sh"
 FAKE_BIN="$ROOT/fake-bin"
