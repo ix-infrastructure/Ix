@@ -127,8 +127,13 @@ jobs:
             scripts/install/uninstall.sh \
             scripts/install/checksum-failure.test.sh \
             scripts/install/uninstall-posix.test.sh \
+            scripts/install/uninstall-mount-boundary.test.sh \
             scripts/install/port-conflict.test.sh \
+            scripts/install/stamp-guard.test.sh \
             scripts/install-skill.sh
+      - name: POSIX uninstaller refuses nested mounts
+        if: runner.os == 'Linux'
+        run: sudo unshare -m sh scripts/install/uninstall-mount-boundary.test.sh --inner
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
@@ -192,6 +197,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Windows installer and uninstaller reparse-point safety
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install/windows-path-safety.test.ps1
+      - name: Windows version-stamp reparse-point safety
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install/version-stamp-reparse.test.ps1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}

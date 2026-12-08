@@ -1,6 +1,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -299,7 +301,7 @@ describe.skipIf(!script)(
       const home = scratchHome(["claude"]);
       const destination = join(home, ".claude", "skills", "ix");
       mkdirSync(destination, { recursive: true });
-      writeFileSync(join(destination, "SKILL.md"), "---\nname: ix\n---\nprevious version\n", "utf8");
+      writeFileSync(join(destination, "SKILL.md"), "---\nname: ix\nmetadata:\n  source: https://github.com/ix-infrastructure/Ix\n---\nprevious version\n", "utf8");
       writeFileSync(join(destination, "previous.txt"), "keep this version", "utf8");
 
       // rename #1 backs up the current skill; rename #2 promotes the staged
@@ -335,7 +337,7 @@ describe.skipIf(!script)(
       const home = scratchHome(["claude"]);
       const destination = join(home, ".claude", "skills", "ix");
       mkdirSync(destination, { recursive: true });
-      writeFileSync(join(destination, "SKILL.md"), "---\nname: ix\n---\nprevious version\n", "utf8");
+      writeFileSync(join(destination, "SKILL.md"), "---\nname: ix\nmetadata:\n  source: https://github.com/ix-infrastructure/Ix\n---\nprevious version\n", "utf8");
 
       const hook = join(home, "fail-promotion-and-restore.mjs");
       writeFileSync(
@@ -364,6 +366,69 @@ describe.skipIf(!script)(
       expect(readFileSync(join(backup as string, "SKILL.md"), "utf8")).toContain("previous version");
     });
 
+    it("refuses a skill destination below a symlinked parent without writing to its target", () => {
+      const home = scratchHome(["claude"]);
+      const external = mkdtempSync(join(tmpdir(), "ix-skill-external-"));
+      scratch.push(external);
+      const skillsLink = join(home, ".claude", "skills");
+      mkdirSync(external, { recursive: true });
+      writeFileSync(join(external, "protected.txt"), "external user data", "utf8");
+      symlinkSync(external, skillsLink, process.platform === "win32" ? "junction" : "dir");
+
+      const result = realEngine(home)(["--json", "claude"]);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("symlinked destination component");
+      expect(readFileSync(join(external, "protected.txt"), "utf8")).toBe("external user data");
+      expect(existsSync(join(external, "ix"))).toBe(false);
+      expect(existsSync(skillsLink)).toBe(true);
+    });
+
+    it("refuses to replace an Ix skill tree containing a nested symlink", () => {
+      const home = scratchHome(["claude"]);
+      const destination = join(home, ".claude", "skills", "ix");
+      const external = mkdtempSync(join(tmpdir(), "ix-skill-nested-link-"));
+      scratch.push(external);
+      mkdirSync(destination, { recursive: true });
+      writeFileSync(join(destination, "SKILL.md"), "---\nname: ix\nmetadata:\n  source: https://github.com/ix-infrastructure/Ix\n---\nprevious version\n", "utf8");
+      writeFileSync(join(external, "protected.txt"), "external user data", "utf8");
+      symlinkSync(external, join(destination, "redirect"), process.platform === "win32" ? "junction" : "dir");
+
+      const result = realEngine(home)(["--json", "claude"]);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("symlinked skill tree entry");
+      expect(readFileSync(join(destination, "SKILL.md"), "utf8")).toContain("previous version");
+      expect(readFileSync(join(external, "protected.txt"), "utf8")).toBe("external user data");
+      expect(readdirSync(dirname(destination)).some((name) => name.startsWith(".ix-skill-install-"))).toBe(false);
+    });
+
+    it.skipIf(process.platform === "win32")("refuses a group/world-writable skill destination parent", () => {
+      const home = scratchHome(["claude"]);
+      const parent = join(home, ".claude", "skills");
+      mkdirSync(parent, { recursive: true });
+      chmodSync(parent, 0o777);
+
+      const result = realEngine(home)(["--json", "claude"]);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("group/world-writable skill destination directory");
+      expect(existsSync(join(parent, "ix"))).toBe(false);
+    });
+
+    it.skipIf(process.platform === "win32")("refuses a group/world-writable ancestor of the skill destination", () => {
+      const home = scratchHome(["claude"]);
+      const config = join(home, ".claude");
+      mkdirSync(join(config, "skills"), { recursive: true });
+      chmodSync(config, 0o777);
+
+      const result = realEngine(home)(["--json", "claude"]);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("group/world-writable skill destination directory");
+      expect(existsSync(join(config, "skills", "ix"))).toBe(false);
+    });
+
     it("a foreign skill named ix is refused for that host only, and left untouched", async () => {
       const home = scratchHome(["claude", "codex"]);
       const foreign = join(home, ".claude", "skills", "ix");
@@ -379,6 +444,20 @@ describe.skipIf(!script)(
       expect(byId.get("claude")).toBe("refused");
       expect(byId.get("codex")).toBe("installed");
       expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toContain("someone-elses");
+    });
+
+    it("does not treat a foreign skill with name ix as installer-owned without the canonical source marker", () => {
+      const home = scratchHome(["claude"]);
+      const foreign = join(home, ".claude", "skills", "ix");
+      mkdirSync(foreign, { recursive: true });
+      const foreignSkill = "---\nname: ix\ndescription: unrelated skill\nmetadata:\n  source: https://example.invalid/not-ix\n---\nforeign content\n";
+      writeFileSync(join(foreign, "SKILL.md"), foreignSkill, "utf8");
+
+      const result = realEngine(home)(["--json", "claude"]);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("exists and is not an Ix skill install");
+      expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe(foreignSkill);
     });
 
     it("--json stdout parses and carries no banner; the banner goes to stderr", async () => {

@@ -35,6 +35,7 @@ on:
       - ".github/workflows/unix-install.yml"
       - "scripts/install/**"
       - "scripts/install-skill.sh"
+      - "scripts/release/**"
       - "ix-cli/runtime/**"
       - "ix-cli/src/cli/install-menu.ts"
       - "ix-cli/src/cli/commands/install.ts"
@@ -238,6 +239,12 @@ jobs:
           cache: "npm"
           cache-dependency-path: ix-cli/package-lock.json
 
+      # SPDX validation is release tooling, not a shipped CLI dependency. Keep
+      # its isolated Ajv install outside ix-cli/node_modules because that tree
+      # is pruned to production dependencies before the staged SBOM is checked.
+      - name: Install release SBOM schema validator
+        run: npm ci --prefix scripts/release --ignore-scripts --no-audit --no-fund
+
       # node-tree-sitter 0.25's binding.gyp self-specifies C++17 on every
       # platform; node 22's V8 headers compile that cleanly with no override.
       # (The C++20 flag in ci.yml exists only because CI runs node 24.)
@@ -266,9 +273,9 @@ jobs:
       # genuine runtime deps and the parser is useless without them. Only
       # devDependencies go.
       #
-      # This also tightens the SBOM below for `ix-cli`, which until now described
-      # the build toolchain as shipped content. Note the SBOM still scans only
-      # `ix-cli`; core-ingestion's runtime tree is shipped but not catalogued.
+          # This keeps the staged production dependency trees small and makes the
+          # SBOM verifier below compare the exact post-prune payload, including
+          # core-ingestion's shipped parser and grammar dependencies.
       - name: Prune dev dependencies before packaging
         run: |
           # `|| true`: this step runs under `bash -eo pipefail`, so a non-zero du
@@ -280,10 +287,10 @@ jobs:
           before_ing=$(size core-ingestion/node_modules)
           (cd ix-cli && npm prune --omit=dev)
           (cd core-ingestion && npm prune --omit=dev)
-          # tree-sitter-cli arrives transitively as a runtime dependency but is
-          # grammar-authoring tooling: a native binary nothing at runtime runs,
-          # shipped in every tarball and absent from the SBOM. The parse check
-          # below proves the CLI still works without it.
+          # tree-sitter-cli arrives transitively but is grammar-authoring tooling:
+          # no runtime path invokes it. Remove it before staging so it is neither
+          # shipped nor represented as a runtime dependency in the SBOM. The
+          # parse check below proves the CLI still works without it.
           rm -rf core-ingestion/node_modules/tree-sitter-cli core-ingestion/node_modules/.bin/tree-sitter
           echo "ix-cli/node_modules:         ${before_cli:-?} MB -> $(size ix-cli/node_modules) MB"
           echo "core-ingestion/node_modules: ${before_ing:-?} MB -> $(size core-ingestion/node_modules) MB"
@@ -373,8 +380,9 @@ jobs:
           cp -rL skills/ix "$STAGING/cli/skills/"
           test -f "$STAGING/cli/runtime/install-skill.mjs" \
             && test -f "$STAGING/cli/runtime/skill-harnesses.mjs" \
+            && test -f "$STAGING/cli/runtime/archive-safety.mjs" \
             && test -f "$STAGING/cli/skills/ix/SKILL.md" \
-            || { echo "::error::ix install runtime, harness registry or skill missing from release staging (#985)"; exit 1; }
+            || { echo "::error::ix install runtime, harness registry, archive preflight or skill missing from release staging (#985)"; exit 1; }
           node --input-type=module -e 'const {pathToFileURL}=await import("node:url");const {renderBanner}=await import(pathToFileURL(process.argv[1]).href);if(!renderBanner())throw Error("packaged banner renderer did not load")' "$STAGING/cli/dist/cli/banner.js"
           INSTALL_HOME="$(mktemp -d)"
           HOME="$INSTALL_HOME" HARNESS_HOME="$INSTALL_HOME" \
@@ -616,6 +624,25 @@ jobs:
           output-file: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}.sbom.spdx.json
           artifact-name: sbom-${{ matrix.target }}.spdx.json
 
+      - name: Test SBOM verifier
+        run: node --test scripts/release/verify-sbom.test.mjs
+
+      # Syft's directory scan catalogs the files in node_modules but does not
+      # reliably emit npm package components for this nested production tree.
+      # Add components from the exact post-prune package.json payload before the
+      # fail-closed verifier compares the SPDX inventory with what ships.
+      - name: Add shipped npm package inventory to SPDX (${{ matrix.target }})
+        env:
+          STAGING_ROOT: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}
+          SBOM_FILE: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}.sbom.spdx.json
+        run: node scripts/release/add-npm-packages-to-sbom.mjs "$STAGING_ROOT" "$SBOM_FILE"
+
+      - name: Verify shipped npm dependency inventory (${{ matrix.target }})
+        env:
+          STAGING_ROOT: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}
+          SBOM_FILE: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}.sbom.spdx.json
+        run: node scripts/release/verify-sbom.mjs "$STAGING_ROOT" "$SBOM_FILE"
+
       - name: Upload tarball
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -629,11 +656,92 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # ── 3 + 4. Collect artifacts, create the Release, update Homebrew ─────────
+  # ── 3. Install/upgrade/uninstall each just-built archive ──────────────────
+  # This consumes the exact artifacts the build matrix produced, on the same
+  # native runner family. It is a dry-run-safe job: it never publishes, and it
+  # runs for PR packaging checks as well as tag releases.
+  archive-lifecycle:
+    name: Archive lifecycle (${{ matrix.target }})
+    needs: build
+    if: ${{ always() && needs.build.result == 'success' }}
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep this target set in sync with the build matrix above; both are release targets.
+        include:
+          - target: linux-amd64
+            runner: ubuntu-latest
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: darwin-arm64
+            runner: macos-15
+          - target: windows-amd64
+            runner: windows-2022
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.21.1"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ix-${{ matrix.target }}
+          path: archive
+      - name: Ensure ripgrep is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v rg >/dev/null 2>&1; then
+            rg --version | head -1
+            exit 0
+          fi
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -qq && sudo apt-get install -y ripgrep ;;
+            macOS) brew install ripgrep ;;
+            Windows) choco install ripgrep -y --no-progress ;;
+            *) echo "::error::unsupported runner OS $RUNNER_OS"; exit 1 ;;
+          esac
+      - name: Run candidate archive lifecycle
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          archive="$(find archive -type f \( -name "ix-*-${TARGET}.tar.gz" -o -name "ix-*-${TARGET}.zip" \) | head -1)"
+          if [ -z "$archive" ]; then
+            echo "::error::no candidate archive found for $TARGET"
+            find archive -maxdepth 2 -type f -print
+            exit 1
+          fi
+          version="$(basename "$archive" | sed -E "s/^ix-(.*)-${TARGET}\.(tar\.gz|zip)$/\1/")"
+          [[ -n "$version" ]] || { echo "::error::could not derive version from $archive"; exit 1; }
+          py=python3
+          command -v python3 >/dev/null 2>&1 || py=python
+          "$py" scripts/install/release-archive-e2e.py \
+            --archive "$archive" \
+            --version "$version" \
+            --platform "$TARGET" \
+            --workdir "$RUNNER_TEMP/ix-archive-e2e-$TARGET"
+      - name: Upload lifecycle report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-e2e-${{ matrix.target }}
+          path: ${{ runner.temp }}/ix-archive-e2e-${{ matrix.target }}
+          if-no-files-found: warn
+          retention-days: 1
+
+  # ── 4 + 5. Collect artifacts, create the Release, update Homebrew ─────────
   # Skipped entirely on a dry run: the build matrix above still validates every
   # platform's native compile + packaging, but nothing is published.
   release:
-    needs: build
+    needs: [build, archive-lifecycle]
     if: ${{ !inputs.dry_run && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     outputs:

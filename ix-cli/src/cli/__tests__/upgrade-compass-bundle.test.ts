@@ -1,6 +1,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   mkdtempSync,
@@ -10,6 +11,8 @@ import {
   renameSync,
   existsSync,
   readFileSync,
+  symlinkSync,
+  chmodSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -17,6 +20,7 @@ import { tmpdir } from "node:os";
 import {
   cleanupCompassSwap,
   installCompassBundle,
+  extractReleaseArchive,
   sweepUpgradeOrphans,
   systemTarPath,
   tarAttempts,
@@ -72,18 +76,46 @@ function buildCompassTarball(name: string, files: Record<string, string>): strin
   return join(root, `${name}.tar.gz`);
 }
 
+function buildSymlinkReleaseTarball(name: string): string {
+  const src = join(root, `src-${name}`);
+  const inner = join(src, `ix-${name}-linux-amd64`);
+  mkdirSync(inner, { recursive: true });
+  writeFileSync(join(inner, "ix"), "#!/bin/sh\nexit 0\n");
+  symlinkSync("../../outside", join(inner, "link"));
+  execFileSync("tar", ["-czf", `../${name}.tar.gz`, `ix-${name}-linux-amd64`], {
+    cwd: src,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  return join(root, `${name}.tar.gz`);
+}
+
+function buildSafeReleaseTarball(name: string): string {
+  const src = join(root, `src-${name}`);
+  const inner = join(src, `ix-${name}-linux-amd64`);
+  mkdirSync(inner, { recursive: true });
+  const launcher = join(inner, "ix");
+  writeFileSync(launcher, "#!/bin/sh\nexit 0\n");
+  chmodSync(launcher, 0o755);
+  execFileSync("tar", ["-czf", `../${name}.tar.gz`, `ix-${name}-linux-amd64`], {
+    cwd: src,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  return join(root, `${name}.tar.gz`);
+}
+
 const staging = () => join(root, ".compass-staging-test");
 const backup = () => join(root, ".compass-backup-test");
+const sha256File = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 describe("installCompassBundle", () => {
-  it("installs the bundle when the archive is good", () => {
+  it("installs the bundle when the archive is good", async () => {
     const compassDir = seedInstalledCompass("<!-- old -->");
     const tarPath = buildCompassTarball("0.2.0", {
       "index.html": "<!-- new -->",
       "app.js": "console.log(1);\n",
     });
 
-    installCompassBundle(tarPath, compassDir, staging(), backup());
+    await installCompassBundle(tarPath, compassDir, staging(), backup(), sha256File(tarPath));
 
     expect(readFileSync(join(compassDir, "index.html"), "utf-8")).toBe("<!-- new -->");
     expect(existsSync(join(compassDir, "app.js"))).toBe(true);
@@ -92,18 +124,58 @@ describe("installCompassBundle", () => {
     expect(existsSync(join(compassDir, ".version"))).toBe(false);
   });
 
-  it("leaves the installed compass intact when tar fails", () => {
+  it("extracts the verified tar bytes even if the archive pathname is replaced after preflight", async () => {
+    if (process.platform !== "linux") return;
+    const compassDir = seedInstalledCompass("<!-- old -->");
+    const archivePath = buildCompassTarball("pinned", { "index.html": "<!-- verified bytes -->" });
+    const replacementPath = buildCompassTarball("replacement", { "index.html": "<!-- replacement bytes -->" });
+    const replacementBytes = readFileSync(replacementPath);
+    const binDir = join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const realTar = execFileSync("which", ["tar"], { encoding: "utf-8" }).trim();
+    const wrapper = join(binDir, "tar");
+    writeFileSync(wrapper, [
+      "#!/bin/sh",
+      'mv "$IX_TEST_REPLACEMENT" "$IX_TEST_ARCHIVE"',
+      'exec "$IX_TEST_REAL_TAR" "$@"',
+      "",
+    ].join("\n"));
+    chmodSync(wrapper, 0o700);
+
+    const oldPath = process.env.PATH;
+    const oldArchive = process.env.IX_TEST_ARCHIVE;
+    const oldReplacement = process.env.IX_TEST_REPLACEMENT;
+    const oldRealTar = process.env.IX_TEST_REAL_TAR;
+    try {
+      process.env.PATH = `${binDir}:${oldPath ?? ""}`;
+      process.env.IX_TEST_ARCHIVE = archivePath;
+      process.env.IX_TEST_REPLACEMENT = replacementPath;
+      process.env.IX_TEST_REAL_TAR = realTar;
+
+      await installCompassBundle(archivePath, compassDir, staging(), backup(), sha256File(archivePath));
+    } finally {
+      if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+      if (oldArchive === undefined) delete process.env.IX_TEST_ARCHIVE; else process.env.IX_TEST_ARCHIVE = oldArchive;
+      if (oldReplacement === undefined) delete process.env.IX_TEST_REPLACEMENT; else process.env.IX_TEST_REPLACEMENT = oldReplacement;
+      if (oldRealTar === undefined) delete process.env.IX_TEST_REAL_TAR; else process.env.IX_TEST_REAL_TAR = oldRealTar;
+    }
+
+    expect(readFileSync(join(compassDir, "index.html"), "utf-8")).toBe("<!-- verified bytes -->");
+    expect(readFileSync(archivePath).equals(replacementBytes)).toBe(true);
+  });
+
+  it("leaves the installed compass intact when tar fails", async () => {
     const compassDir = seedInstalledCompass("<!-- keep me -->");
 
-    expect(() =>
-      installCompassBundle(join(root, "not-a-real-archive.tar.gz"), compassDir, staging(), backup())
-    ).toThrow();
+    await expect(
+      installCompassBundle(join(root, "not-a-real-archive.tar.gz"), compassDir, staging(), backup(), "0".repeat(64))
+    ).rejects.toThrow();
 
     // The whole point: a failed repair must not be what breaks `ix view`.
     expect(readFileSync(join(compassDir, "index.html"), "utf-8")).toBe("<!-- keep me -->");
   });
 
-  it("leaves the installed compass intact when the archive has no index.html", () => {
+  it("leaves the installed compass intact when the archive has no index.html", async () => {
     const compassDir = seedInstalledCompass("<!-- keep me -->");
     const tarPath = buildCompassTarball("empty", { "README.md": "no ui here\n" });
 
@@ -111,19 +183,19 @@ describe("installCompassBundle", () => {
     // Swapping it in would hand findCompassDist a directory it rejects, and the
     // caller stamps .version straight after — telling `ix upgrade` never to
     // retry the download that would have fixed it.
-    expect(() => installCompassBundle(tarPath, compassDir, staging(), backup())).toThrow(
+    await expect(installCompassBundle(tarPath, compassDir, staging(), backup(), sha256File(tarPath))).rejects.toThrow(
       /index\.html/
     );
     expect(readFileSync(join(compassDir, "index.html"), "utf-8")).toBe("<!-- keep me -->");
   });
 
-  it("installs into a fresh tree when no compass is present yet", () => {
+  it("installs into a fresh tree when no compass is present yet", async () => {
     // The repair path on a machine whose release shipped an empty compass/:
     // nothing to swap out, and cli\ itself may not exist under a bare IX_HOME.
     const compassDir = join(root, "cli", "compass");
     const tarPath = buildCompassTarball("fresh", { "index.html": "<!-- fresh -->" });
 
-    installCompassBundle(tarPath, compassDir, staging(), backup());
+    await installCompassBundle(tarPath, compassDir, staging(), backup(), sha256File(tarPath));
 
     expect(readFileSync(join(compassDir, "index.html"), "utf-8")).toBe("<!-- fresh -->");
   });
@@ -170,7 +242,23 @@ describe("installCompassBundle", () => {
     expect(existsSync(join(backupDir, "index.html"))).toBe(true);
   });
 
-  it("reclaims a stale backup rather than rolling a healthy compass back", () => {
+  it("keeps the backup when index.html is a symlink to an external file", () => {
+    const compassDir = join(root, "cli", "compass");
+    mkdirSync(compassDir, { recursive: true });
+    const outside = join(root, "outside.html");
+    writeFileSync(outside, "<!-- not the installed compass -->");
+    symlinkSync(outside, join(compassDir, "index.html"));
+    const backupDir = join(root, ".compass-backup-symlink");
+    mkdirSync(backupDir, { recursive: true });
+    writeFileSync(join(backupDir, "index.html"), "<!-- only real compass -->");
+
+    cleanupCompassSwap(compassDir, join(root, ".compass-staging-symlink"), backupDir);
+
+    expect(readFileSync(outside, "utf-8")).toBe("<!-- not the installed compass -->");
+    expect(readFileSync(join(backupDir, "index.html"), "utf-8")).toBe("<!-- only real compass -->");
+  });
+
+  it("preserves a stale non-empty backup rather than rolling a healthy compass back", () => {
     // The mirror of the bug above: with a working compass installed, a leftover
     // .compass-backup-* from an earlier torn run must be reclaimed, not
     // restored over the top. A wrong existsSync(dest) here would silently
@@ -183,7 +271,7 @@ describe("installCompassBundle", () => {
     sweepUpgradeOrphans(root, join(root, "cli"));
 
     expect(readFileSync(join(root, "cli", "compass", "index.html"), "utf-8")).toBe("<!-- current -->");
-    expect(existsSync(stale)).toBe(false);
+    expect(readFileSync(join(stale, "index.html"), "utf-8")).toBe("<!-- ancient -->");
   });
 
   it("reclaims compass scratch directories an interrupted run left behind", () => {
@@ -201,17 +289,69 @@ describe("installCompassBundle", () => {
     expect(readFileSync(join(root, "cli", "compass", "index.html"), "utf-8")).toBe("<!-- installed -->");
   });
 
-  it("does not leave the staging directory behind on success", () => {
+  it("does not leave the staging directory behind on success", async () => {
     const compassDir = seedInstalledCompass("<!-- old -->");
     const tarPath = buildCompassTarball("clean", { "index.html": "<!-- new -->" });
 
-    installCompassBundle(tarPath, compassDir, staging(), backup());
+    await installCompassBundle(tarPath, compassDir, staging(), backup(), sha256File(tarPath));
 
     // The swap renames staging onto compassDir, so nothing should survive at
     // either scratch path — these sit in IX_HOME next to the CLI's own
     // .cli-staging-*, and a leaked copy of the bundle stays there forever.
     expect(existsSync(staging())).toBe(false);
     expect(existsSync(backup())).toBe(false);
+  });
+});
+
+describe("release archive extraction", () => {
+  it("rejects a POSIX CLI tarball containing a symlink before changing staging", async () => {
+    const name = "unsafe-release";
+    const tarPath = buildSymlinkReleaseTarball(name);
+    const stagingDir = join(root, "staging");
+    mkdirSync(stagingDir, { recursive: true });
+    writeFileSync(join(stagingDir, "sentinel.txt"), "preserve until preflight passes");
+
+    await expect(
+      extractReleaseArchive(tarPath, stagingDir, false, `ix-${name}-linux-amd64`, sha256File(tarPath)),
+    ).rejects.toThrow(/link or special/);
+
+    expect(readFileSync(join(stagingDir, "sentinel.txt"), "utf8")).toBe("preserve until preflight passes");
+    expect(existsSync(join(root, "outside"))).toBe(false);
+  });
+
+  it("rejects a checksum-substituted POSIX archive before changing staging", async () => {
+    const name = "checksum-substitution";
+    const tarPath = buildSymlinkReleaseTarball(name);
+    const stagingDir = join(root, "staging-checksum");
+    mkdirSync(stagingDir, { recursive: true });
+    writeFileSync(join(stagingDir, "sentinel.txt"), "preserve until checksum passes");
+
+    await expect(
+      extractReleaseArchive(tarPath, stagingDir, false, `ix-${name}-linux-amd64`, "0".repeat(64)),
+    ).rejects.toThrow(/SHA-256 mismatch/);
+
+    expect(readFileSync(join(stagingDir, "sentinel.txt"), "utf8")).toBe("preserve until checksum passes");
+  });
+
+  it("rejects a pathname replacement after the published digest was authenticated", async () => {
+    const name = "replaced-after-checksum";
+    const authenticatedArchive = buildSafeReleaseTarball(`${name}-trusted`);
+    const replacementArchive = buildSymlinkReleaseTarball(`${name}-attacker`);
+    const authenticatedSha256 = createHash("sha256").update(readFileSync(authenticatedArchive)).digest("hex");
+    const stagingDir = join(root, "staging-replacement");
+    mkdirSync(stagingDir, { recursive: true });
+    writeFileSync(join(stagingDir, "sentinel.txt"), "preserve on checksum mismatch");
+
+    // Model replacement after downloadVerified has returned the digest from the
+    // published sidecar but before extractReleaseArchive opens the pathname.
+    writeFileSync(authenticatedArchive, readFileSync(replacementArchive));
+
+    await expect(
+      extractReleaseArchive(authenticatedArchive, stagingDir, false, `ix-${name}-trusted-linux-amd64`, authenticatedSha256),
+    ).rejects.toThrow(/SHA-256 mismatch/);
+
+    expect(readFileSync(join(stagingDir, "sentinel.txt"), "utf8")).toBe("preserve on checksum mismatch");
+    expect(existsSync(join(root, "outside"))).toBe(false);
   });
 });
 
