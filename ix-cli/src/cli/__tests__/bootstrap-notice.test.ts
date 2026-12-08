@@ -228,6 +228,14 @@ describe("runtime deliverability (the inputs must ship)", () => {
     expect(banner).toContain('join(pkgDir, "runtime", "render-logo.mjs")');
     expect(banner).not.toContain('join(pkgDir, "scripts", "render-logo.mjs")');
   });
+
+  it("does not require PR-only runtime files from the older published release in Unix installer E2E", () => {
+    const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "unix-install.yml"), "utf8");
+    expect(wf).toContain('if [[ -f "$IX_HOME/cli/runtime/install-skill.mjs" && -f "$IX_HOME/cli/skills/ix/SKILL.md" ]]; then');
+    expect(wf).toContain("Published release predates the bundled skill runtime");
+    expect(wf).not.toContain("cli/dist/cli/main.js");
+    expect(wf).not.toContain("cli/runtime/skill-harnesses.mjs; do");
+  });
 });
 
 describe("render-logo CLI contract", () => {

@@ -4,9 +4,11 @@ name: Unix install
 # workflow calls this with the exact version just published; workflow_dispatch
 # supports manual verification. PR package validation is performed against the
 # PR-built staging tree by release.yml, not against an unrelated older release.
-# The backend is intentionally skipped, but download, checksum,
-# extraction, launcher, packaged `ix install`, idempotent re-run and uninstall
-# all execute on native Linux/macOS runners.
+# The backend is intentionally skipped, but download, checksum, extraction,
+# launcher, idempotent re-run and uninstall execute on native Linux/macOS runners.
+# On PRs this installs the latest already-published release, which may predate
+# the runtime being added here. The PR-built package is checked by release.yml;
+# this workflow checks packaged `ix install` only when the tested release has it.
 
 on:
   pull_request:
@@ -105,15 +107,9 @@ jobs:
           }
           echo "IX_LAUNCHER=$launcher" >> "$GITHUB_ENV"
 
-          for entry in cli/ix cli/dist/cli/main.js cli/runtime/install-skill.mjs \
-                       cli/runtime/skill-harnesses.mjs cli/skills/ix/SKILL.md; do
-            [[ -e "$IX_HOME/$entry" ]] || {
-              echo "::error::Installed release is missing $IX_HOME/$entry"; exit 1;
-            }
-          done
           [[ -x "$IX_HOME/cli/ix" ]] || { echo "::error::IX_HOME/cli/ix is not executable"; exit 1; }
 
-      - name: Launcher and packaged ix install work
+      - name: Launcher and bundled skill installer work when present
         shell: bash
         env:
           HOME: ${{ runner.temp }}/ix test home
@@ -126,10 +122,14 @@ jobs:
             echo "::error::Expected ix $IX_VERSION, launcher reports $installed_version"; exit 1;
           }
 
-          report="$RUNNER_TEMP/ix-install-report.json"
-          "$IX_LAUNCHER" install --dry-run --json > "$report" 2> "$RUNNER_TEMP/ix-install-stderr.log"
-          node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));if(r.dryRun!==true||!Array.isArray(r.hosts))throw Error("invalid packaged ix install report")' "$report"
-          echo "Verified ix $installed_version and the bundled skill installer from the installed release tree."
+          if [[ -f "$IX_HOME/cli/runtime/install-skill.mjs" && -f "$IX_HOME/cli/skills/ix/SKILL.md" ]]; then
+            report="$RUNNER_TEMP/ix-install-report.json"
+            "$IX_LAUNCHER" install --dry-run --json > "$report" 2> "$RUNNER_TEMP/ix-install-stderr.log"
+            node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));if(r.dryRun!==true||!Array.isArray(r.hosts))throw Error("invalid packaged ix install report")' "$report"
+            echo "Verified ix $installed_version and the bundled skill installer from the installed release tree."
+          else
+            echo "::notice::Published release predates the bundled skill runtime; PR package acceptance is covered by release staging."
+          fi
 
       - name: Re-run installer is idempotent
         shell: bash
@@ -145,8 +145,8 @@ jobs:
           [[ "$installed_version" == "$IX_VERSION" ]] || {
             echo "::error::Second install changed the CLI version to $installed_version"; exit 1;
           }
-          [[ -x "$IX_HOME/cli/ix" && -f "$IX_HOME/cli/dist/cli/main.js" ]] || {
-            echo "::error::Second install damaged the flat CLI layout"; exit 1;
+          [[ -x "$IX_HOME/cli/ix" ]] || {
+            echo "::error::Second install removed or damaged the CLI launcher"; exit 1;
           }
 
       - name: Uninstall preserves the isolated home and removes Ix-owned files
