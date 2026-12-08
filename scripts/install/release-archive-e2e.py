@@ -202,7 +202,8 @@ class Mirror:
         )
 
         def run(args: list[str]) -> None:
-            subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           timeout=120)
 
         # Config-file extensions instead of -addext: macOS ships LibreSSL, which
         # does not accept the OpenSSL 1.1.1+ flag on every supported release.
@@ -332,7 +333,7 @@ class Harness:
             if user:
                 subprocess.run(
                     ["icacls", str(self.ix_home), "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=60,
                 )
         self.results: list[dict[str, object]] = []
         self.required_checks = set(REQUIRED_CHECKS)
@@ -387,8 +388,8 @@ class Harness:
         if not self.ca_thumbprint or not self.is_windows:
             return
         subprocess.run(
-            ["certutil", "-user", "-delstore", "Root", self.ca_thumbprint],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            ["certutil", "-delstore", "Root", self.ca_thumbprint],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=60,
         )
 
     def env(self) -> dict[str, str]:
@@ -409,14 +410,24 @@ class Harness:
         })
         return env
 
+    def phase(self, name: str) -> None:
+        (self.work / "phase.txt").write_text(name + "\n", encoding="utf-8")
+        print(f"phase: {name}", flush=True)
+
     def run(self, cmd: list[str], log: str, env: dict[str, str] | None = None) -> int:
         path = self.work / log
         with path.open("w", encoding="utf-8", errors="replace") as f:
             f.write("$ " + " ".join(cmd) + "\n")
             f.flush()
-            proc = subprocess.run(cmd, env=env or self.env(), stdout=f, stderr=subprocess.STDOUT)
-            f.write(f"\n[exit {proc.returncode}]\n")
-        return proc.returncode
+            try:
+                proc = subprocess.run(cmd, env=env or self.env(), stdout=f,
+                                      stderr=subprocess.STDOUT, timeout=900)
+                code = proc.returncode
+            except subprocess.TimeoutExpired:
+                f.write("\n[timeout after 900s]\n")
+                code = 124
+            f.write(f"\n[exit {code}]\n")
+        return code
 
     def launcher(self) -> Path:
         if self.launcher_path is not None:
@@ -455,23 +466,40 @@ class Harness:
         return ["sh", str(script / "uninstall.sh")]
 
     def setup_mirror(self, archive: Path, next_archive: Path) -> None:
+        self.phase("setup_mirror")
         self.archives = {self.version: archive, self.next_version: next_archive}
         self.mirror = Mirror(self.work, self.archives, self.next_version)
         self.mirror.start()
         if self.is_windows:
             ca = self.mirror.tls / "ca.pem"
-            proc = subprocess.run(["certutil", "-user", "-addstore", "-f", "Root", str(ca)],
-                                  capture_output=True, text=True)
-            if proc.returncode != 0:
-                self.record("trust_local_ca", False, proc.stderr.strip() or proc.stdout.strip())
-            out = subprocess.run([self.mirror._openssl(), "x509", "-in", str(ca), "-noout", "-fingerprint", "-sha1"],
-                                 capture_output=True, text=True)
-            m = re.search(r"=([0-9A-F:]{59})", out.stdout)
+            # A user-store Root install can open a confirmation dialog that
+            # blocks a non-interactive runner forever. The machine store is
+            # silent on an elevated runner; every attempt is bounded, so a
+            # trust failure is recorded instead of waiting.
+            try:
+                proc = subprocess.run(
+                    ["certutil", "-addstore", "-f", "Root", str(ca)],
+                    capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                )
+            except subprocess.TimeoutExpired:
+                proc = None
+            if proc is None or proc.returncode != 0:
+                detail = "certutil timed out" if proc is None else (proc.stderr.strip() or proc.stdout.strip())
+                self.record("trust_local_ca", False, detail)
+            try:
+                out = subprocess.run(
+                    [self.mirror._openssl(), "x509", "-in", str(ca), "-noout", "-fingerprint", "-sha1"],
+                    capture_output=True, text=True, timeout=30,
+                )
+            except subprocess.TimeoutExpired:
+                out = None
+            m = re.search(r"=([0-9A-F:]{59})", out.stdout) if out is not None else None
             if m:
                 self.ca_thumbprint = m.group(1)
 
     def run_lifecycle(self, archive: Path, next_archive: Path) -> None:
         self.setup_mirror(archive, next_archive)
+        self.phase("install")
         env = self.env()
         payload = self.ix_home / "cli" / "cli"
 
@@ -526,6 +554,7 @@ class Harness:
         marker = self.ix_home / "cli" / "OLD_PAYLOAD_MARKER"
         marker.write_text("old payload only\n", encoding="utf-8")
         old_package = package.read_bytes()
+        self.phase("upgrade")
         upgrade = self.run(self.cli("upgrade"), "upgrade.log", env)
         self.check("upgrade_exit", upgrade == 0)
         version = subprocess.run(self.cli("--version"), env=env, capture_output=True, text=True)
@@ -539,6 +568,7 @@ class Harness:
         self.check("upgrade_kept_skill_runtime", (payload / "runtime" / "install-skill.mjs").is_file())
         self.check("upgrade_kept_launcher", launcher.is_file())
 
+        self.phase("uninstall")
         uninstall_env = env.copy()
         uninstall_env["IX_KEEP_DATA"] = "1"
         self.check("uninstall_exit", self.run(self.uninstaller(), "uninstall.log", uninstall_env) == 0)
@@ -599,6 +629,7 @@ class Harness:
         return out
 
     def run_guards(self) -> None:
+        self.phase("guards")
         if self.is_windows:
             target = self.work / "hostile-target"
             link = self.work / "hostile-link"
