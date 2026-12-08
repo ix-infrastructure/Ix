@@ -454,7 +454,10 @@ describe("Windows uninstaller path handling", () => {
       mkdirSync(backend, { recursive: true });
       mkdirSync(dockerBin);
       const composeFile = join(backend, "docker-compose.yml");
-      writeFileSync(composeFile, "services: {}\n");
+      // A real installation Compose file carries the ownership marker; the
+      // uninstaller never hands an unowned file to Docker, so this fixture is
+      // marked and the case exercises only the Docker failure branch.
+      writeFileSync(composeFile, "# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix\nservices: {}\n");
       writeFileSync(
         join(dockerBin, "docker.cmd"),
         '@echo off\r\n> "%IX_DOCKER_LOG%" echo %*\r\nexit /b 42\r\n',

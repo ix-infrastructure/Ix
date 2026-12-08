@@ -211,23 +211,32 @@ Write-Host ""
 
 Write-Host "-- Removing backend --"
 if (Test-Path -LiteralPath $ComposeFile -PathType Leaf) {
-    # The path under IX_HOME is the ownership boundary, so the backend here is
-    # Ix-owned whether or not its file kept the installer marker. Preserving it
-    # left every uninstall incomplete (measured in uninstall-windows.test.ts).
-    try {
-        if ($env:IX_KEEP_DATA -eq "1") {
-            & docker compose -f $ComposeFile down 2>&1 | Out-Null
-        } else {
-            & docker compose -f $ComposeFile down -v 2>&1 | Out-Null
-        }
-        if ($LASTEXITCODE -ne 0) {
-            throw "docker compose down exited with code $LASTEXITCODE"
-        }
-        Remove-Item -LiteralPath $ComposeFile -Force
-        Write-Ok "Stopped backend and removed its Compose file"
-    } catch {
-        Write-Warn "Could not stop the backend; kept $ComposeFile ($($_.Exception.Message))"
+    # The Compose marker or an Ix-managed launcher is the proof that this
+    # backend belongs to Ix (measured in uninstall-windows.test.ts: a marked
+    # installation removes its Compose file; measured in
+    # windows-path-safety.test.ps1: a bare file is kept and Docker is never
+    # invoked for it).
+    $composeMarked = Select-String -LiteralPath $ComposeFile -Quiet -Pattern '^# Ix-Managed-Compose: https://github\.com/ix-infrastructure/Ix$'
+    $composeOwned = $composeMarked -or ((Test-Path -LiteralPath $Launcher) -and (Test-IxLauncher $Launcher))
+    if (-not $composeOwned) {
+        Write-Warn "Kept unmarked Compose file because Ix cannot prove it owns this backend: $ComposeFile"
         $Failed = $true
+    } else {
+        try {
+            if ($env:IX_KEEP_DATA -eq "1") {
+                & docker compose -f $ComposeFile down 2>&1 | Out-Null
+            } else {
+                & docker compose -f $ComposeFile down -v 2>&1 | Out-Null
+            }
+            if ($LASTEXITCODE -ne 0) {
+                throw "docker compose down exited with code $LASTEXITCODE"
+            }
+            Remove-Item -LiteralPath $ComposeFile -Force
+            Write-Ok "Stopped backend and removed its Compose file"
+        } catch {
+            Write-Warn "Could not stop the backend; kept $ComposeFile ($($_.Exception.Message))"
+            $Failed = $true
+        }
     }
 } else {
     Write-Host "  (no backend compose file found - skipping)"
