@@ -158,6 +158,23 @@ describe("the fast path's arguments", () => {
       log.mockRestore();
     }
   });
+
+  it("reads IX_LOAD_ALL_COMMANDS as start-up does", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      for (const on of ["true", "YES", " on "]) {
+        expect(runFastCapabilities(["--format", "json"], { IX_LOAD_ALL_COMMANDS: on }), on).toBe(false);
+      }
+      expect(log).not.toHaveBeenCalled();
+      for (const off of ["off", "0", "", "2"]) {
+        log.mockClear();
+        expect(runFastCapabilities(["--format", "json"], { IX_LOAD_ALL_COMMANDS: off }), off).toBe(true);
+        expect(log, off).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      log.mockRestore();
+    }
+  });
 });
 
 describe("a broken Ix Pro", () => {
