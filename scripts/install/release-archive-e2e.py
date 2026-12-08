@@ -325,6 +325,11 @@ class Harness:
         self.ix_home = self.work / "ix-home"
         self.home.mkdir(parents=True, exist_ok=True)
         if self.is_windows:
+            # Windows curl uses schannel, which aborts the handshake for a
+            # throwaway test CA it cannot revocation-check. This rc file sits in
+            # the harness's isolated HOME, so only the harness's children skip
+            # the check and the product's own TLS defaults stay untouched.
+            (self.home / "_curlrc").write_text("ssl-no-revoke\n", encoding="utf-8")
             # The Windows installer refuses an IX_HOME whose inherited ACL lets
             # another local account write. RUNNER_TEMP can inherit such an ACE,
             # so establish the same user-only boundary the installer expects.
@@ -405,20 +410,10 @@ class Harness:
             "HTTP_PROXY": f"http://127.0.0.1:{self.mirror.port}",
             "NO_PROXY": "",
             "CURL_CA_BUNDLE": str(self.mirror.tls / "ca.pem"),
+            "CURL_HOME": str(self.home),
             "NODE_EXTRA_CA_CERTS": str(self.mirror.tls / "ca.pem"),
             "NODE_OPTIONS": "--use-env-proxy",
         })
-        if self.is_windows:
-            # curl.exe from Windows uses schannel, which aborts the handshake
-            # with CRYPT_E_NO_REVOCATION_CHECK when a throwaway test CA cannot
-            # answer a revocation check. Git for Windows ships an OpenSSL curl
-            # that honours CURL_CA_BUNDLE, so prefer it for the installer's own
-            # download instead of weakening trust or revocation anywhere.
-            for git_bin in (r"C:\Program Files\Git\mingw64\bin", r"C:\Program Files\Git\usr\bin"):
-                if Path(git_bin, "curl.exe").is_file():
-                    env["PATH"] = git_bin + os.pathsep + env.get("PATH", "")
-                    print(f"curl: {git_bin}", flush=True)
-                    break
         return env
 
     def phase(self, name: str) -> None:
