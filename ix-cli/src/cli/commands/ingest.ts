@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import type { Command } from 'commander';
 import { formatOption } from '../options.js';
+import { parseLimit } from '../paging.js';
 import { ParsePool } from './parse-pool.js';
 // import { ResolveWorker } from './resolve-pool.js';
 import chalk from 'chalk';
@@ -29,7 +30,8 @@ import {
 } from '../ingest-baseline.js';
 import { resolveGitHubToken } from '../github/auth.js';
 import { parseGitHubRepo, fetchGitHubData } from '../github/fetch.js';
-import { loadIngestionModules, loadSymbolIndex } from './ingestion-loader.js';
+import { loadIngestionModules, loadSymbolIndex, type IngestionModule, type PatchBuilderModule } from './ingestion-loader.js';
+import type { FileParseResult, FileSummary, GlobalResolutionIndex, ResolvedEdge } from '@ix/core-ingestion';
 import { declaredPackageDirs } from '../package-dirs.js';
 import { assertStaleWorkspacePruneAllowed, clearPendingPrune, ensureWorkspaceIdState, staleWorkspaceCleanup, workspaceStateFor, type StaleWorkspaceKeepReason } from '../bootstrap.js';
 import {
@@ -1932,6 +1934,11 @@ export interface IngestFilesSummary {
    */
   filesWithParseErrors: number;
   /**
+   * JSON, YAML and TOML files with more config keys than one file may emit.
+   * They are in the graph with the keys that fit; the rest are not nodes.
+   */
+  filesWithCappedConfig: number;
+  /**
    * Files skipped because their parse ran past the per-file budget
    * (IX_PARSE_BUDGET_MS, default 10 s), workspace-relative. A subset of the
    * unparsed skips, named because a file that times out does so on every run.
@@ -2302,12 +2309,27 @@ const STITCH_COMMODITY = new Set(['map', 'forEach', 'reduce', 'reduceRight', 'fl
  * receiver-only typed call (ParsedRelationship.receiverOnly) names a target
  * inferred from a local receiver's type; it is written only when it resolves
  * in this workspace, so it is never a cross-repo call candidate.
+ *
+ * The stitch ties a call to a provider's exported top-level symbol, so three
+ * more calls never qualify (#1020): a call to a parameter or local
+ * (`localCallee`), which resolveEdges drops; a call whose name a local
+ * declaration shadows at every use (`importBinding === false`: `function
+ * validate() {}` or `const validate = () => 1` inside the caller), which
+ * resolveEdges keeps off the import and the same-file entity takes; and a
+ * member call that cannot be a module-level function (`memberCall`:
+ * `conn.validate()` on a parameter, `self.close()`), which resolveEdges lands
+ * only on a member. A namespace call (`lib.validate()`) carries no
+ * `memberCall` and is still offered.
  */
 export function stitchCallEntry(
-  rel: { predicate?: unknown; dstName?: unknown; srcName?: unknown; receiverOnly?: unknown },
+  rel: {
+    predicate?: unknown; dstName?: unknown; srcName?: unknown; receiverOnly?: unknown;
+    memberCall?: unknown; localCallee?: unknown; importBinding?: unknown;
+  },
   filePath: string,
 ): { symbol: string; caller: string; callerFilePath: string } | undefined {
   if (rel.predicate !== 'CALLS' || rel.receiverOnly || typeof rel.dstName !== 'string' || typeof rel.srcName !== 'string') return undefined;
+  if (rel.memberCall === true || rel.localCallee === true || rel.importBinding === false) return undefined;
   if (STITCH_COMMODITY.has(rel.dstName)) return undefined;
   return { symbol: rel.dstName, caller: rel.srcName, callerFilePath: filePath };
 }
@@ -2605,6 +2627,21 @@ export async function ingestFiles(
   // minutes, past any read deadline counted from here.
   const client = createClient({ deadlineSignal: opts.deadlineSignal, longRunning: true });
 
+  // A workspace the stitcher joined into a system (Ix#225 Half B) has its rows
+  // stamped with that system_id by the stitch, and a system-scoped map matches
+  // on the stamp. But only a complete map stitches: an incremental one, or a
+  // plugin's single-file re-ingest, wrote its rows with no system_id, so each
+  // file it touched dropped out of the system's map until the map found no
+  // files at all, and the backend rewrote every such node because its scope
+  // had changed (Ix#1167). The system is sent with each patch instead. It is
+  // not part of any id. Best effort: an unanswered lookup sends none, as before.
+  // Looked up once, on the first commit: a run that sends nothing asks nothing.
+  let stitchedSystemLookup: Promise<string | undefined> | undefined;
+  const stitchedSystem = (): Promise<string | undefined> =>
+    (stitchedSystemLookup ??= systemId === undefined
+      ? client.workspaceSystem(workspaceId).then(r => r.systemId ?? undefined, () => undefined)
+      : Promise.resolve(undefined));
+
   // Schema-version check forces a clean re-ingest when the backend's graph
   // format has changed in a way that invalidates existing node IDs (e.g. the
   // absolute→relative source_uri migration, or folding workspace_id into ids).
@@ -2721,6 +2758,7 @@ export async function ingestFiles(
   const unparsedRel = new Set<string>();
   /** Files that parsed with ERROR or MISSING nodes: indexed, but possibly incompletely. */
   let filesWithParseErrors = 0;
+  let filesWithCappedConfig = 0;
   // What `graphUnchanged` is computed from, beside the counters above. Each is
   // a way this run can have written to the graph, or have found it not where
   // the last run left it, without a patch being counted.
@@ -3342,12 +3380,12 @@ export async function ingestFiles(
     //   B) No baseline / force → load modules, parse + stream-commit all files.
 
     type ParsedFile = {
-      filePath: string; parsed: any; hash: string; previousHash: string | undefined;
+      filePath: string; parsed: FileParseResult; hash: string; previousHash: string | undefined;
       /** The hash the backend holds for the file, changed or not. Feeds only reconcile. */
       knownHash?: string | undefined;
     };
-    let resolveEdgesFn: Function | null = null;
-    let buildPatchFn: Function | null = null;
+    let resolveEdgesFn: IngestionModule['resolveEdges'] | null = null;
+    let buildPatchFn: PatchBuilderModule['buildPatchWithResolution'] | null = null;
 
     // ── Symbol table ─────────────────────────────────────────────────────
     // What every file defines, exports and imports, kept between runs (see
@@ -3364,9 +3402,9 @@ export async function ingestFiles(
     /** sha256 of each file this run has read, by absolute path. */
     const currentHashes = new Map<string, string>();
     const mtimeChangedSet = new Set(mtimeChangedPaths);
-    let summarize: ((parsed: any) => StoredSummary) | null = null;
+    let summarize: IngestionModule['summarizeParseResult'] | null = null;
     /** Record what a parse in this run learned about a file, for the next run. */
-    const noteSummary = (relFilePath: string, hash: string, parsed: any, mtime: number | undefined): void => {
+    const noteSummary = (relFilePath: string, hash: string, parsed: FileParseResult | null | undefined, mtime: number | undefined): void => {
       if (!summarize || !parsed) return;
       const table = symbolTable();
       const before = table.get(relFilePath);
@@ -3440,13 +3478,19 @@ export async function ingestFiles(
      * summarized first (for a first map, that is one extra parse of the repo).
      *
      * `trustMtime` is false on Path B, where there is no baseline to trust.
+     *
+     * `inPathOrder` hands the summaries over in `resolutionPaths` order. The
+     * index keeps per-name lists in the order it meets the files, so a run
+     * that parsed most files before this call (Path B's parse-once) must
+     * present them in the order a run that summarized them all here would.
      */
     const buildResolutionIndex = async (
-      ingestion: { summarizeParseResult: (parsed: any) => StoredSummary; buildGlobalResolutionIndex: Function },
+      ingestion: Pick<IngestionModule, 'summarizeParseResult' | 'buildGlobalResolutionIndex'>,
       parsedInStream: Set<string>,
       singleChunk: boolean,
       trustMtime: boolean,
-    ): Promise<any> => {
+      inPathOrder = false,
+    ): Promise<GlobalResolutionIndex> => {
       summarize = ingestion.summarizeParseResult;
       const summaries = new Map<string, StoredSummary>();
       const missing: string[] = [];
@@ -3486,9 +3530,19 @@ export async function ingestFiles(
           if (entry && entry.hash === hash) summaries.set(rel, entry.summary);
         }
       }
-      return ingestion.buildGlobalResolutionIndex(resolutionPaths.map(toWorkspaceRelative), summaries);
+      const ordered = inPathOrder
+        ? new Map(resolutionPaths.map(toWorkspaceRelative).flatMap(rel => {
+          const summary = summaries.get(rel);
+          return summary === undefined ? [] : [[rel, summary] as const];
+        }))
+        : summaries;
+      // Every entry here came from `summarizeParseResult` under this extractor:
+      // `loadIngestSymbols` drops a table written by any other, and this run's
+      // entries are `noteSummary`'s. The table only types them loosely.
+      return ingestion.buildGlobalResolutionIndex(
+        resolutionPaths.map(toWorkspaceRelative), ordered as Map<string, FileSummary>);
     };
-    let globalIndex: any = undefined;
+    let globalIndex: GlobalResolutionIndex | undefined = undefined;
 
     // Smaller chunks pipeline better: resolve(N) overlaps with commit(N-1) + parse(N+1).
     // With 2000-file chunks, resolve takes 68s and dominates. With 500, resolve ~17s
@@ -3582,7 +3636,7 @@ export async function ingestFiles(
       );
     }
 
-    const emptyEdges: any[] = [];
+    const emptyEdges: ResolvedEdge[] = [];
 
     type PreparedPatch = {
       patch: GraphPatchPayload;
@@ -3658,6 +3712,14 @@ export async function ingestFiles(
       };
 
       if (preparedPatches.length === 0) return 0;
+      // Every patch this run sends comes through here: stamp the stitched
+      // system (see `stitchedSystem`) on the ones that carry none.
+      const stitched = await stitchedSystem();
+      if (stitched !== undefined) {
+        for (const pp of preparedPatches) {
+          if (pp.patch.source.systemId === undefined) pp.patch = { ...pp.patch, source: { ...pp.patch.source, systemId: stitched } };
+        }
+      }
 
       /**
        * Patches the cutoff held back rather than sent (Ix#560).
@@ -4407,7 +4469,7 @@ export async function ingestFiles(
     };
     const buildFilePatches = async (
       files: ParsedFile[],
-      edgesByFile: Map<string, any[]>,
+      edgesByFile: Map<string, ResolvedEdge[]>,
     ): Promise<PreparedPatch[]> => {
       const built = await mapLimit(files, RECONCILE_CONCURRENCY, async ({ parsed: p, hash, previousHash, knownHash }, j) => {
         try {
@@ -4548,57 +4610,100 @@ export async function ingestFiles(
       }).filter((pp): pp is PreparedPatch => pp !== null);
     };
 
-    /** Resolve edges within a batch, build patches, and commit in sub-chunks. */
-    const flushBatch = async (batch: ParsedFile[]): Promise<void> => {
-      if (batch.length === 0) return;
+    /** A batch whose edges are resolved and patches built: what `commitBatch` sends. */
+    type PreparedBatch = {
+      files: number;
+      patches: PreparedPatch[];
+      lastFile: string;
+      resolveEdgesMs: number;
+      buildPatchMs: number;
+      prepareMs: number;
+      nodes: number;
+      edges: number;
+      claims: number;
+    };
+
+    /**
+     * The per-batch totals and the debug line, once a batch is done with:
+     * committed, or failed in either half.
+     */
+    const settleBatch = (pb: PreparedBatch, commitMs: number, commitWallMs: number): void => {
+      timings.resolveMs += pb.resolveEdgesMs;
+      timings.buildPatchMs += pb.buildPatchMs;
+      timings.commitMs += commitMs;
+      totalNodesEmitted += pb.nodes;
+      totalEdgesEmitted += pb.edges;
+      totalClaimsEmitted += pb.claims;
+      logSaveTiming(pb.files, pb.resolveEdgesMs, pb.buildPatchMs, commitMs, pb.prepareMs + commitWallMs, pb.nodes, pb.edges, pb.claims);
+      progressPhase = 'Parsing';
+      progressStart = performance.now();
+    };
+
+    /**
+     * Resolve edges within a batch and build its patches; nothing is committed.
+     * It sends a request only for a file the backend already holds (the
+     * reconcile and orphan reads in `buildFilePatches`).
+     */
+    const prepareBatch = async (batch: ParsedFile[]): Promise<PreparedBatch | null> => {
+      if (batch.length === 0) return null;
       filesChanged += batch.length;
-      const saveStart = performance.now();
-      let resolveEdgesMs = 0;
-      let buildPatchMs = 0;
-      let commitMs = 0;
-      let batchNodes = 0;
-      let batchEdges = 0;
-      let batchClaims = 0;
+      const start = performance.now();
+      const lastFile = nodePath.basename(batch[batch.length - 1].filePath);
+      const pb: PreparedBatch = {
+        files: batch.length, patches: [], lastFile,
+        resolveEdgesMs: 0, buildPatchMs: 0, prepareMs: 0, nodes: 0, edges: 0, claims: 0,
+      };
       progressPhase = 'Saving';
       try {
-        setCurrentWork(`resolve+commit batch ending ${nodePath.basename(batch[batch.length - 1].filePath)}`);
+        setCurrentWork(`resolve+commit batch ending ${lastFile}`);
 
         const resolveStart = performance.now();
         const resolvedEdges = resolveEdgesFn!(batch.map(f => f.parsed), resolveStats, globalIndex, resolveOpts);
-        resolveEdgesMs = Math.round(performance.now() - resolveStart);
+        pb.resolveEdgesMs = Math.round(performance.now() - resolveStart);
         if (stitchEnabled) collectStitch(batch.map(f => f.parsed));
-        const batchEdgesByFile = new Map<string, any[]>();
+        const batchEdgesByFile = new Map<string, ResolvedEdge[]>();
         for (const edge of resolvedEdges) {
           let arr = batchEdgesByFile.get(edge.srcFilePath);
           if (!arr) { arr = []; batchEdgesByFile.set(edge.srcFilePath, arr); }
           arr.push(edge);
         }
 
-        setCurrentWork(`build commit payloads ending ${nodePath.basename(batch[batch.length - 1].filePath)}`);
+        setCurrentWork(`build commit payloads ending ${lastFile}`);
         const buildStart = performance.now();
-        const preparedPatches = await buildFilePatches(batch, batchEdgesByFile);
-        buildPatchMs += Math.round(performance.now() - buildStart);
-        for (const pp of preparedPatches) {
+        pb.patches = await buildFilePatches(batch, batchEdgesByFile);
+        pb.buildPatchMs = Math.round(performance.now() - buildStart);
+        for (const pp of pb.patches) {
           for (const op of pp.patch.ops) {
-            if (op.type === 'UpsertNode') batchNodes++;
-            else if (op.type === 'UpsertEdge') batchEdges++;
-            else if (op.type === 'AssertClaim') batchClaims++;
+            if (op.type === 'UpsertNode') pb.nodes++;
+            else if (op.type === 'UpsertEdge') pb.edges++;
+            else if (op.type === 'AssertClaim') pb.claims++;
           }
         }
-        if (preparedPatches.length === 0) return;
-        commitMs += await commitPreparedPatches(preparedPatches, batch.length, { onCommitted: noteRebuilt });
-      } finally {
-        const totalSaveMs = Math.round(performance.now() - saveStart);
-        timings.resolveMs += resolveEdgesMs;
-        timings.buildPatchMs += buildPatchMs;
-        timings.commitMs += commitMs;
-        totalNodesEmitted += batchNodes;
-        totalEdgesEmitted += batchEdges;
-        totalClaimsEmitted += batchClaims;
-        logSaveTiming(batch.length, resolveEdgesMs, buildPatchMs, commitMs, totalSaveMs, batchNodes, batchEdges, batchClaims);
-        progressPhase = 'Parsing';
-        progressStart = performance.now();
+        pb.prepareMs = Math.round(performance.now() - start);
+        return pb;
+      } catch (err) {
+        pb.prepareMs = Math.round(performance.now() - start);
+        settleBatch(pb, 0, 0);
+        throw err;
       }
+    };
+
+    /** Commit a prepared batch in sub-chunks. */
+    const commitBatch = async (pb: PreparedBatch): Promise<void> => {
+      const start = performance.now();
+      let commitMs = 0;
+      try {
+        if (pb.patches.length === 0) return;
+        commitMs += await commitPreparedPatches(pb.patches, pb.files, { onCommitted: noteRebuilt });
+      } finally {
+        settleBatch(pb, commitMs, Math.round(performance.now() - start));
+      }
+    };
+
+    /** Resolve edges within a batch, build patches, and commit in sub-chunks. */
+    const flushBatch = async (batch: ParsedFile[]): Promise<void> => {
+      const pb = await prepareBatch(batch);
+      if (pb !== null) await commitBatch(pb);
     };
 
     // A local baseline with mtimes is enough to take the incremental path, even
@@ -4644,8 +4749,8 @@ export async function ingestFiles(
         const moduleStart = performance.now();
         const [ingestion, patchBuilder] = await loadIngestionModules();
         timings.moduleLoadMs = Math.round(performance.now() - moduleStart);
-        resolveEdgesFn = ingestion.resolveEdges as Function;
-        buildPatchFn = patchBuilder.buildPatchWithResolution as Function;
+        resolveEdgesFn = ingestion.resolveEdges;
+        buildPatchFn = patchBuilder.buildPatchWithResolution;
 
         // Pre-filter minified files (main thread) then parse in parallel via worker pool.
         // filePath here is the workspace-relative path (what goes to parseFile
@@ -4699,12 +4804,13 @@ export async function ingestFiles(
           );
           const batch: ParsedFile[] = [];
           for (let j = 0; j < chunk.length; j++) {
-            const parsed = parseResults[j] as any;
+            const parsed = parseResults[j];
             if (!parsed) { filesSkipped++; filesSkippedUnparsed++; unparsedRel.add(chunk[j].filePath); continue; }
             entitiesParsed += parsed.entities.length;
             batch.push({ filePath: chunk[j].filePath, parsed, hash: chunk[j].hash, previousHash: chunk[j].previousHash, knownHash: chunk[j].knownHash });
             noteSummary(chunk[j].filePath, chunk[j].hash, parsed, currentMtimes.get(chunk[j].absFilePath));
             if (parsed.hasParseErrors) filesWithParseErrors++;
+            if (parsed.configEntriesCapped) filesWithCappedConfig++;
           }
           await pendingFlush;
           pendingFlush = flushBatch(batch);
@@ -4728,15 +4834,37 @@ export async function ingestFiles(
       const moduleStart = performance.now();
       const [ingestion, patchBuilder] = await loadIngestionModules();
       timings.moduleLoadMs = Math.round(performance.now() - moduleStart);
-      resolveEdgesFn = ingestion.resolveEdges as Function;
-      buildPatchFn = patchBuilder.buildPatchWithResolution as Function;
+      resolveEdgesFn = ingestion.resolveEdges;
+      buildPatchFn = patchBuilder.buildPatchWithResolution;
 
-      // Build global resolution index from all repo file paths before the parse loop
-      // so cross-batch imports resolve correctly even in streaming per-chunk mode.
-      // Read pre-scan files (Go, R, SAS) in parallel to maximize I/O throughput.
-      // Index keys are workspace-relative to match the relative paths we pass
-      // into parseFile below.
-      {
+      // Part of a first map's speed is not parsing twice, and part is not
+      // leaving the backend idle between commits.
+      //
+      // Parse once: across several chunks the resolution index needs every
+      // file's summary before the first batch resolves, and building it used
+      // to parse the whole repository a first time just for those. Up to
+      // PARSE_ONCE_MAX_FILES files, the chunks are parsed first and kept, and
+      // the index is built from what they parsed: one read and one parse per
+      // file. Above it, the summaries come from a pre-pass as before, so
+      // memory stays at a chunk's worth of parse results.
+      // IX_PARSE_ONCE_MAX_FILES=0 turns it off. Either way the batches, and so
+      // the patches and the order they are sent in, are the same.
+      const PARSE_ONCE_MAX_FILES = parseNonNegativeIntEnv('IX_PARSE_ONCE_MAX_FILES', 5000);
+      const parseOnce = filePaths.length > PARSE_STREAM_CHUNK && filePaths.length <= PARSE_ONCE_MAX_FILES;
+      // Overlap: batch N+1's edges are resolved and its patches built while
+      // batch N's commit is in flight, and its commit is chained behind N's.
+      // Commits stay one at a time and in batch order. Only when preparing a
+      // batch sends nothing: a file the backend holds a hash for is
+      // reconciled and swept against it during the build, and those reads
+      // must see the commits before them land first.
+      const overlapPrepare = knownHashes.size === 0;
+
+      if (!parseOnce) {
+        // Build global resolution index from all repo file paths before the parse loop
+        // so cross-batch imports resolve correctly even in streaming per-chunk mode.
+        // Read pre-scan files (Go, R, SAS) in parallel to maximize I/O throughput.
+        // Index keys are workspace-relative to match the relative paths we pass
+        // into parseFile below.
         const indexStart = performance.now();
         globalIndex = await buildResolutionIndex(
           ingestion,
@@ -4745,21 +4873,24 @@ export async function ingestFiles(
           false,
         );
         timings.goIndexMs = Math.round(performance.now() - indexStart);
+      } else {
+        // `noteSummary` records nothing until this is set, and the parse below
+        // runs before the index is built.
+        summarize = ingestion.summarizeParseResult;
       }
 
       progressPhase   = 'Parsing';
       progressTotal   = filePaths.length;
       progressCurrent = 0;
 
+      /** Files `parseChunk` handed to the parser, by absolute path, whatever it answered. */
+      const parseAttempted = new Set<string>();
       // Pipeline overlap: read files asynchronously and dispatch to parse pool
       // immediately so workers start processing while more files are still being read.
-      // Commit previous chunk's results while parsing the next chunk.
-      let pendingFlushB: Promise<void> = Promise.resolve();
-      for (let i = 0; i < filePaths.length; i += PARSE_STREAM_CHUNK) {
-        const chunk = filePaths.slice(i, i + PARSE_STREAM_CHUNK);
+      const parseChunk = async (chunk: string[]): Promise<ParsedFile[]> => {
         type FileData = { filePath: string; source: string; hash: string; previousHash: string | undefined; knownHash: string | undefined } | null;
         const fileData: FileData[] = new Array(chunk.length).fill(null);
-        const parsePromises: Promise<unknown>[] = new Array(chunk.length).fill(Promise.resolve(null));
+        const parsePromises: Promise<FileParseResult | null>[] = new Array(chunk.length).fill(Promise.resolve(null));
 
         // Read files asynchronously and dispatch to parse pool as each file completes.
         // This keeps workers busy while I/O is still in flight for other files.
@@ -4862,17 +4993,77 @@ export async function ingestFiles(
         for (let j = 0; j < fileData.length; j++) {
           const f = fileData[j];
           if (!f) continue;
-          const parsed = parseResults[j] as any;
+          parseAttempted.add(chunk[j]);
+          const parsed = parseResults[j];
           if (!parsed) { filesSkipped++; filesSkippedUnparsed++; unparsedRel.add(f.filePath); continue; }
           entitiesParsed += parsed.entities.length;
           batch.push({ filePath: f.filePath, parsed, hash: f.hash, previousHash: f.previousHash, knownHash: f.knownHash });
           noteSummary(f.filePath, f.hash, parsed, currentMtimes.get(chunk[j]));
           if (parsed.hasParseErrors) filesWithParseErrors++;
+          if (parsed.configEntriesCapped) filesWithCappedConfig++;
         }
-        await pendingFlushB;
-        pendingFlushB = flushBatch(batch);
+        return batch;
+      };
+
+      // The commit chain. `commitLast` is the newest batch's commit and
+      // `commitBefore` the one queued ahead of it. Each is caught at once, so
+      // a failure is not an unhandled rejection while the loop is busy
+      // parsing; it is rethrown where the loop next waits on the chain.
+      let commitLast: Promise<void> = Promise.resolve();
+      let commitBefore: Promise<void> = Promise.resolve();
+      let commitFailed = false;
+      /** Set when the loop below throws: a chained commit not yet sent is dropped. */
+      let abandoned = false;
+      const flushInOrder = async (batch: ParsedFile[]): Promise<void> => {
+        if (!overlapPrepare) {
+          await commitLast;
+          commitLast = flushBatch(batch);
+          commitLast.catch(() => { commitFailed = true; });
+          return;
+        }
+        if (commitFailed) await commitLast;
+        // At most one prepared batch waits behind the commit in flight.
+        await commitBefore;
+        const prepared = await prepareBatch(batch);
+        if (prepared === null) return;
+        commitBefore = commitLast;
+        commitLast = commitLast.then(() => (abandoned ? undefined : commitBatch(prepared)));
+        commitLast.catch(() => { commitFailed = true; });
+      };
+
+      try {
+        if (parseOnce) {
+          const batches: Array<ParsedFile[] | undefined> = [];
+          for (let i = 0; i < filePaths.length; i += PARSE_STREAM_CHUNK) {
+            batches.push(await parseChunk(filePaths.slice(i, i + PARSE_STREAM_CHUNK)));
+          }
+          // Every file parsed above has its summary in the table now. Only the
+          // files the parse did not take (minified, empty, too large,
+          // unreadable) are read for the index here, as the pre-pass read them.
+          const indexStart = performance.now();
+          globalIndex = await buildResolutionIndex(ingestion, parseAttempted, true, false, true);
+          timings.goIndexMs = Math.round(performance.now() - indexStart);
+          for (let i = 0; i < batches.length; i++) {
+            const batch = batches[i]!;
+            // Released batch by batch, so memory falls as the run proceeds.
+            batches[i] = undefined;
+            await flushInOrder(batch);
+          }
+        } else {
+          // Commit previous chunk's results while parsing the next chunk.
+          for (let i = 0; i < filePaths.length; i += PARSE_STREAM_CHUNK) {
+            await flushInOrder(await parseChunk(filePaths.slice(i, i + PARSE_STREAM_CHUNK)));
+          }
+        }
+      } catch (err) {
+        // A parse or a prepare threw. Nothing queued behind the commit in
+        // flight is sent; that commit finishes first, and if it failed, its
+        // error is the one reported, as when the batches ran one by one.
+        abandoned = true;
+        const commitError = await commitLast.then(() => undefined, (e: unknown) => ({ e }));
+        throw commitError !== undefined ? commitError.e : err;
       }
-      await pendingFlushB;
+      await commitLast;
     }
 
     const parsed = performance.now();
@@ -5067,8 +5258,8 @@ export async function ingestFiles(
           return parsed ? { filePath: rel, parsed, hash: sha256(bytes), previousHash: undefined } as ParsedFile : null;
         }));
         const batch = reread.filter((f): f is ParsedFile => f !== null);
-        const edges = resolveEdgesFn!(batch.map(f => f.parsed), resolveStats, globalIndex, resolveOpts) as any[];
-        const edgesByFile = new Map<string, any[]>();
+        const edges = resolveEdgesFn!(batch.map(f => f.parsed), resolveStats, globalIndex, resolveOpts);
+        const edgesByFile = new Map<string, ResolvedEdge[]>();
         for (const edge of edges) {
           let arr = edgesByFile.get(edge.srcFilePath);
           if (!arr) { arr = []; edgesByFile.set(edge.srcFilePath, arr); }
@@ -5531,6 +5722,7 @@ export async function ingestFiles(
     stitchSkipped,
     stitchSkippedRule,
     filesWithParseErrors,
+    filesWithCappedConfig,
     parseTimeouts: timedOutParses(),
     grammarUnavailable,
     graphUnchanged:
@@ -5590,6 +5782,11 @@ export async function ingestFiles(
   if (replayedChanges.size > 0) {
     // stderr and exit 0: nothing failed on this side, and the next run retries.
     process.stderr.write(`  ${describeReplayedChanges(summary.replayedChanges)}\n`);
+  }
+  // Debug only: a repo with a large data file would otherwise print this on
+  // every run, and hooks run `ix map` on every edit. Nothing failed.
+  if (debug && filesWithCappedConfig > 0) {
+    process.stderr.write(`  [debug] config keys capped at the per-file limit in ${filesWithCappedConfig} file(s)\n`);
   }
   if (commitReport.kind === "warn") {
     process.stderr.write(`  ${commitReport.message}\n`);
@@ -5683,6 +5880,7 @@ export async function ingestFiles(
     if (tooLarge > 0) console.log(`  ${chalk.dim('skipped too large:')} ${tooLarge}`);
     if (minifiedLikely > 0) console.log(`  ${chalk.dim('skipped minified:')} ${minifiedLikely}`);
     if (filesWithParseErrors > 0) console.log(`  ${chalk.yellow("parsed with errors:")} ${filesWithParseErrors} ${chalk.dim("(tree-sitter recovered; parts may be missing)")}`);
+    if (filesWithCappedConfig > 0) console.log(`  ${chalk.dim("config keys capped:")} ${filesWithCappedConfig} ${chalk.dim("(files over the per-file limit; the rest are not graph nodes)")}`);
     // #967: name the languages behind part of `skipped`, one line each with
     // why the grammar did not load. A count alone left "why are my Kotlin
     // files not in the graph" with no answer anywhere in the output.
@@ -5831,7 +6029,7 @@ async function ingestGitHub(opts: {
   const repo = parseGitHubRepo(opts.github!);
   const token = await resolveGitHubToken(opts.token);
   const client = createClient();
-  const limit = parseInt(opts.limit, 10);
+  const limit = parseLimit(opts.limit);
   const start = performance.now();
 
   const since = opts.since ?? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
