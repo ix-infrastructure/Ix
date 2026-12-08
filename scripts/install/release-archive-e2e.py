@@ -408,6 +408,17 @@ class Harness:
             "NODE_EXTRA_CA_CERTS": str(self.mirror.tls / "ca.pem"),
             "NODE_OPTIONS": "--use-env-proxy",
         })
+        if self.is_windows:
+            # curl.exe from Windows uses schannel, which aborts the handshake
+            # with CRYPT_E_NO_REVOCATION_CHECK when a throwaway test CA cannot
+            # answer a revocation check. Git for Windows ships an OpenSSL curl
+            # that honours CURL_CA_BUNDLE, so prefer it for the installer's own
+            # download instead of weakening trust or revocation anywhere.
+            for git_bin in (r"C:\Program Files\Git\mingw64\bin", r"C:\Program Files\Git\usr\bin"):
+                if Path(git_bin, "curl.exe").is_file():
+                    env["PATH"] = git_bin + os.pathsep + env.get("PATH", "")
+                    print(f"curl: {git_bin}", flush=True)
+                    break
         return env
 
     def phase(self, name: str) -> None:
