@@ -139,10 +139,13 @@ ix install                      # menu: pick harnesses, preview or apply, confir
 bash scripts/install-skill.sh   # the same installer, no menu (--dry-run to preview, --json for a report)
 ```
 
-`ix install` is a menu over `scripts/install-skill.sh`, run from an Ix checkout. Its rows come
-from the script's own `--dry-run --json` preview, and it writes nothing until you confirm. Off a
-terminal it prints a hint instead; `ix install --dry-run` and `ix install --yes` run the script
-with the same options. It installs the skill only: MCP registration stays in `ix mcp install`.
+`ix install` is a menu over the packaged Node runtime. Its rows come from the runtime's
+`--dry-run --json` preview, and it writes nothing until you
+confirm. The runtime and skill ship in release archives and Homebrew, so `ix install` works
+without a source checkout or Bash. The shell wrapper remains available for source checkouts.
+Off a terminal it prints a hint instead; `ix install --dry-run` and `ix install --yes` run the
+same Node engine with the same options. It installs the skill only: MCP registration stays in
+`ix mcp install`.
 
 Then ask your agent: *"Set up Ix and map this repo."*
 

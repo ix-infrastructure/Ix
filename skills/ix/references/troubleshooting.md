@@ -88,7 +88,7 @@ again.
 ## Harness presence (hermetic reproduction)
 
 The skill installer reads the explicit harness table in
-`ix-cli/scripts/skill-harnesses.mjs` (claude, agents, codex, cursor — each
+`ix-cli/runtime/skill-harnesses.mjs` (claude, agents, codex, cursor — each
 entry's skills directory verified against what that harness actually reads;
 `ix mcp install` uses the separate MCP host registry in
 `ix-cli/src/mcp/hosts.ts`). The helper's `--probe` emits one row per harness
@@ -109,7 +109,7 @@ A no-write local probe is:
 
 ```bash
 HARNESS_HOME="$(mktemp -d)" \
-  node ix-cli/scripts/skill-harnesses.mjs --probe
+  node ix-cli/runtime/skill-harnesses.mjs --probe
 ```
 
 To include a local checkout or an npm-installed toolscan bundle:
@@ -117,7 +117,7 @@ To include a local checkout or an npm-installed toolscan bundle:
 ```bash
 TOOLSCAN_PATH=/path/to/toolscan/dist/toolscan.mjs \
   HARNESS_HOME="$(mktemp -d)" \
-  node ix-cli/scripts/skill-harnesses.mjs --probe
+  node ix-cli/runtime/skill-harnesses.mjs --probe
 ```
 
 To exercise the CLI surface against a fixture, restrict it with `--host` (an

@@ -147,6 +147,53 @@ export function checkWindowsLauncher(
   };
 }
 
+/** Where this platform is, and which Ix tree it is running from. */
+export interface PlatformInstall {
+  isWsl: boolean;
+  distro: string | null;
+  installTree: string;
+  source: "IX_HOME" | "default";
+}
+
+/**
+ * WSL detection. Two independent signals, because neither is always present:
+ * `WSL_DISTRO_NAME` is set by the launcher for every modern distro, and
+ * `/proc/version` carries `microsoft` even on an old kernel or under `sudo -i`.
+ *
+ * The reader is injected so the rule is testable off Linux.
+ */
+export function detectWsl(
+  env: NodeJS.ProcessEnv,
+  readProcVersion: () => string | null,
+): { isWsl: boolean; distro: string | null } {
+  const named = env.WSL_DISTRO_NAME?.trim() || null;
+  const isWsl = Boolean(named) || /microsoft/i.test(readProcVersion() ?? "");
+  return { isWsl, distro: named ?? (isWsl ? "WSL" : null) };
+}
+
+/**
+ * `ix doctor` row for the platform. Read-only and never fails: a WSL distro
+ * and a Windows install are both valid, they are just not the same install.
+ * Naming the active tree is the point — "ix: command not found" and "ix status
+ * shows an empty graph" are both usually the other tree answering.
+ */
+export function assessPlatformInstall(
+  env: NodeJS.ProcessEnv,
+  readProcVersion: () => string | null,
+): CheckResult {
+  const { isWsl, distro } = detectWsl(env, readProcVersion);
+  const declared = env.IX_HOME?.trim();
+  const tree = declared || pathJoin(env.HOME || env.USERPROFILE || "~", ".ix");
+  const where = `${tree} (${declared ? "IX_HOME" : "default"})`;
+  if (!isWsl) return { ok: true, detail: `install tree ${where}` };
+  return {
+    ok: true,
+    detail:
+      `WSL (${distro}) — install tree ${where}; ` +
+      "the Windows-side ix is a separate install with its own IX_HOME",
+  };
+}
+
 /** A registered workspace sitting inside another one. */
 export interface NestedWorkspace {
   nested: WorkspaceConfig;
@@ -903,6 +950,18 @@ export function registerDoctorCommand(program: Command): void {
           ),
         },
         { name: "ripgrep on PATH", run: async () => checkRipgrep() },
+        {
+          name: "Platform install",
+          run: async () =>
+            assessPlatformInstall(process.env, () => {
+              if (process.platform !== "linux") return null;
+              try {
+                return readFileSync("/proc/version", "utf-8");
+              } catch {
+                return null;
+              }
+            }),
+        },
         {
           name: GRAMMAR_CHECK_NAME,
           run: async () => {
