@@ -475,6 +475,18 @@ class RepoTest(unittest.TestCase):
         self.assertIn("exact header below the first five lines", proc.stdout)
         self.assertIn("src/escaped-heredoc.sh", proc.stdout)
 
+    def test_shell_arithmetic_expansion_with_correct_header_is_not_a_heredoc(self):
+        text = ("#!/bin/sh\n"
+                "mask=$((1 << 2))\n"
+                + SH_HEADER + "\n"
+                "printf '%s\\n' \"$mask\"\n")
+        self.write("src/arithmetic-expansion-positive.sh", text)
+        self.stage()
+
+        proc = self.assert_passes()
+
+        self.assertIn("All 1 checked source files", proc.stdout)
+
     def test_shell_arithmetic_command_shift_is_not_a_heredoc(self):
         text = "# note\n" * 6 + "(( mask << 2 ))\n" + SH_HEADER + "\n"
         path = self.write("src/arithmetic-command.sh", text)
