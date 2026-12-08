@@ -253,6 +253,28 @@ function Write-IxVersionStamp($path, $content) {
     }
 }
 
+# Harden a directory the installer just created: drop inherited ACEs and grant
+# full control only to the current user, SYSTEM and Administrators.
+function Set-IxHomeAcl($path) {
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $hardened = New-Object System.Security.AccessControl.DirectorySecurity
+    $hardened.SetAccessRuleProtection($true, $false)
+    $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+        [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    foreach ($hardenedSid in @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544')) {
+        # Construct from a SID: a string is resolved as an NTAccount name, which
+        # some locales cannot map for well-known SIDs.
+        $hardenedRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($hardenedSid)),
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            $inheritance,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $hardened.AddAccessRule($hardenedRule)
+    }
+    Set-Acl -LiteralPath $path -AclObject $hardened -ErrorAction Stop
+}
+
 function Test-IxHomeSecurity($path) {
     try {
         if (Test-IxReparsePoint $path) { return $false }
@@ -355,6 +377,13 @@ if ((Test-Path -LiteralPath $IxHome) -and -not (Test-Path -LiteralPath $IxHome -
 if (-not (Test-Path -LiteralPath $IxHome -PathType Container)) {
     try { New-Item -ItemType Directory -Force -Path $IxHome | Out-Null }
     catch { Write-Warn "Could not create IX_HOME: $IxHome"; exit 1 }
+    # A fresh IX_HOME inherits its parent's ACL. CI temp roots and some shared
+    # folders grant write to broad groups, which the trust check below refuses.
+    # Harden the directory we just created to the installer's user, SYSTEM and
+    # Administrators; pre-existing (possibly planted) directories still have to
+    # pass the trust check unchanged.
+    try { Set-IxHomeAcl $IxHome }
+    catch { Write-Warn "Could not secure IX_HOME: $IxHome"; exit 1 }
 }
 if (Test-IxReparsePoint $IxHome) {
     Write-Warn "Refusing to install through an IX_HOME reparse point created during setup: $IxHome"
