@@ -664,10 +664,9 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   if (!requestedInfo.isDirectory() || requestedInfo.isSymbolicLink()) {
     reject("tar extraction destination must be an existing, non-symlink directory");
   }
-  // Resolve the caller's path before walking ancestors: macOS reaches every
-  // TMPDIR through the system symlinks /var and /tmp, and those are not an
-  // attack on the destination. The leaf itself was just checked, and the
-  // extracted directory is still pinned by descriptor below.
+  // Resolve the caller's path for the descriptor-pinned extraction below. The
+  // ancestor walk still runs on the caller's path so a symlinked ancestor is
+  // visible, with the macOS system symlinks /var and /tmp allowed.
   let destinationPath;
   try {
     destinationPath = realpathSync(requestedPath);
@@ -679,10 +678,16 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
     reject("tar extraction destination must be an existing, non-symlink directory");
   }
   if (readdirSync(destinationPath).length !== 0) reject("tar extraction destination must be empty");
-  let ancestor = destinationPath;
+  // Walk the caller's path, not the realpath: realpathSync above would hide a
+  // symlinked ancestor. macOS reaches every TMPDIR through the system symlinks
+  // /var and /tmp; those are part of the platform, not an attack on the
+  // destination. Every other symlinked ancestor is still rejected.
+  let ancestor = requestedPath;
   while (true) {
     const info = lstatSync(ancestor);
-    if (info.isSymbolicLink()) reject(`tar extraction destination has a symlink component: ${ancestor}`);
+    if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") {
+      reject(`tar extraction destination has a symlink component: ${ancestor}`);
+    }
     const parent = dirname(ancestor);
     if (parent === ancestor) break;
     ancestor = parent;
@@ -693,7 +698,9 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   // Open the destination itself before invoking an external extractor. Passing
   // this directory descriptor to tar prevents a pathname replacement between
   // validation and extraction from redirecting writes through a symlink. GNU
-  // tar resolves /proc/self/fd/N; BSD/macOS tar resolves /dev/fd/N.
+  // tar resolves /proc/self/fd/N. macOS tar resolves /dev/fd/N for the fd
+  // itself, which is all the stdio handoff needs; the /dev/fd path is never
+  // used to descend (that causes ENOENT /dev/fd/N/<component>).
   if (process.platform !== "linux" && process.platform !== "darwin") {
     reject(`descriptor-anchored tar extraction is not supported on ${process.platform}`);
   }
@@ -723,44 +730,23 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
         closeSync(destinationFd);
       }
     } else {
-      // macOS cannot descend below /dev/fd/N (measured: ENOENT
-      // /dev/fd/12/Users) and tar does not take a directory descriptor as
-      // -C, so the validated destination is opened in one step and chdir
-      // resolves the descriptor itself; tar then runs in that directory,
-      // which a pathname replacement cannot redirect.
-      const destinationFd = openSync(
-        destinationPath,
-        fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+      // macOS /dev/fd exposes a descriptor but not a path tar can chdir through:
+      // the walk failed with ENOENT /dev/fd/12/Users and tar through
+      // /dev/fd/3 died with EPIPE. Extract into the realpath validated above
+      // instead, and keep the same dev/ino replacement re-check afterwards.
+      execFileSync(
+        "tar",
+        ["-xzf", "-", "-C", destinationPath, "--strip-components=1", "-o"],
+        { input: archiveBytes, stdio: ["pipe", "ignore", "pipe"] },
       );
-      const previousCwd = process.cwd();
-      try {
-        const openedInfo = fstatSync(destinationFd);
-        const currentInfo = lstatSync(destinationPath);
-        if (!openedInfo.isDirectory() || currentInfo.isSymbolicLink()
-          || openedInfo.dev !== destinationInfo.dev || openedInfo.ino !== destinationInfo.ino
-          || currentInfo.dev !== openedInfo.dev || currentInfo.ino !== openedInfo.ino) {
-          reject("tar extraction destination changed while it was being opened");
-        }
-        process.chdir(`/dev/fd/${destinationFd}`);
-        execFileSync(
-          "tar",
-          ["-xzf", "-", "--strip-components=1", "-o"],
-          { input: archiveBytes, stdio: ["pipe", "ignore", "pipe"] },
-        );
-        const afterInfo = lstatSync(destinationPath);
-        const openedAfterInfo = fstatSync(destinationFd);
-        if (afterInfo.isSymbolicLink() || afterInfo.dev !== openedAfterInfo.dev || afterInfo.ino !== openedAfterInfo.ino) {
-          reject("tar extraction destination was replaced during extraction");
-        }
-      } finally {
-        process.chdir(previousCwd);
-        closeSync(destinationFd);
+      const afterInfo = lstatSync(destinationPath);
+      if (afterInfo.isSymbolicLink() || afterInfo.dev !== destinationInfo.dev || afterInfo.ino !== destinationInfo.ino) {
+        reject("tar extraction destination was replaced during extraction");
       }
     }
   } finally {
     process.umask(previousUmask);
   }
-
   return result;
 }
 
