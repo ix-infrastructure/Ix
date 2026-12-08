@@ -49,6 +49,7 @@ CPP_RAW_STRING_EXTS = {".h", ".hpp", ".cc", ".cpp"}
 RUST_RAW_STRING_EXTS = {".rs"}
 RUBY_HEREDOC_EXTS = {".rb"}
 POWERSHELL_HERE_STRING_EXTS = {".ps1", ".psm1"}
+BACKTICK_STRING_EXTS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rb", ".pl"}
 
 EXCLUDE_RE = re.compile(
     r"(^|/)(node_modules|dist|build|out|target|vendor|third_party|\.yarn|coverage)(/|$)"
@@ -167,7 +168,7 @@ def line_contexts(lines, ext):
 
     This is deliberately a small lexical pass, not a language parser. It handles
     multiline constructs that can make a comment-looking line literal: triple
-    strings, JavaScript/Go templates, C++ and Rust raw strings, shell and Ruby
+    strings, backtick-delimited strings, C++ and Rust raw strings, shell and Ruby
     heredocs, and PowerShell here-strings. It also distinguishes shell arithmetic
     shifts from here-document operators.
     """
@@ -231,6 +232,26 @@ def line_contexts(lines, ext):
                     if candidate[index] == chr(92):
                         index += 2
                     elif candidate[index] == template_delimiter:
+                        quote = None
+                        index += 1
+                    else:
+                        index += 1
+                elif ext in POWERSHELL_HERE_STRING_EXTS and quote == chr(34):
+                    # PowerShell uses the backtick, not backslash, to escape a
+                    # double quote inside a double-quoted string.
+                    if candidate[index] == chr(96):
+                        index += 2
+                    elif candidate[index] == quote:
+                        quote = None
+                        index += 1
+                    else:
+                        index += 1
+                elif ext in POWERSHELL_HERE_STRING_EXTS and quote == chr(39):
+                    # PowerShell single quotes are escaped by doubling them;
+                    # backslash is an ordinary literal character.
+                    if candidate.startswith("''", index):
+                        index += 2
+                    elif candidate[index] == quote:
                         quote = None
                         index += 1
                     else:
@@ -378,7 +399,9 @@ def line_contexts(lines, ext):
             elif candidate.startswith(triple_double, index):
                 quote = triple_double
                 index += 3
-            elif candidate[index] in (chr(39), chr(34), template_delimiter):
+            elif candidate[index] in (chr(39), chr(34)) or (
+                ext in BACKTICK_STRING_EXTS and candidate[index] == template_delimiter
+            ):
                 quote = candidate[index]
                 index += 1
             else:

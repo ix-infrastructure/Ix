@@ -723,6 +723,33 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_header_text_inside_multiline_powershell_double_quoted_string_is_not_a_comment(self):
+        text = ('$banner = "embedded `" quote\n# ' + HEADER + '\nstill literal"\n')
+        path = self.write("src/multiline-double-string.ps1", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("copyright line that is not", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_header_after_powershell_single_quote_with_backslash_is_still_a_comment(self):
+        prefix = "".join("# preface %d\n" % number for number in range(6))
+        text = prefix + "$banner = 'literal \\'\n# " + HEADER + "\nend'\n"
+        path = self.write("src/single-quote-backslash.ps1", text)
+        self.stage()
+        before = path.read_bytes()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+
+        fixed = self.run_check("--fix")
+        self.assertEqual(fixed.returncode, 1, fixed.stdout + fixed.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_header_after_shell_single_quote_with_backslash_is_still_a_comment(self):
         prefix = "".join("# preface %d\n" % number for number in range(6))
         text = prefix + "value='literal \\\'\n" + SH_HEADER + "\nprintf 'done\\n'\n"
