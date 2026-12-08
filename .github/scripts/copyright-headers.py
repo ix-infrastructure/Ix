@@ -164,12 +164,14 @@ def line_contexts(lines, ext):
 
     This is deliberately a small lexical pass, not a language parser. It handles
     multiline constructs that can make a comment-looking line literal: triple
-    strings, JavaScript templates, C++ raw strings and shell here-documents.
+    strings, JavaScript templates, C++ raw strings and shell here-documents. It
+    also distinguishes shell arithmetic shifts from here-document operators.
     """
     quote = None
     block_comment = False
     heredocs = []
     raw_string_end = None
+    shell_arithmetic_depth = 0
     triple_single = chr(39) * 3
     triple_double = chr(34) * 3
     template_delimiter = chr(96)
@@ -255,24 +257,48 @@ def line_contexts(lines, ext):
             if ext in HASH:
                 if candidate[index] == "#":
                     break
-                if ext in SHELL_HEREDOC_EXTS and candidate.startswith("<<", index) and not candidate.startswith("<<<", index):
-                    heredoc = re.match(
-                        r"""<<(-)?[ \t]*(?:'([^']*)'|"([^"]*)"|((?:\\.|[^ \t;&|<>])+))""",
-                        candidate[index:],
-                    )
-                    if heredoc:
-                        delimiter = next(
-                            value for value in heredoc.groups()[1:] if value is not None
-                        )
-                        if heredoc.group(4) is not None:
-                            # Shell quote removal strips backslashes from an
-                            # unquoted here-document delimiter (for example,
-                            # `<<\\EOF` terminates on `EOF`, not `\\EOF`).
-                            delimiter = re.sub(r"\\(.)", r"\1", delimiter)
-                        if delimiter:
-                            heredocs.append((delimiter, bool(heredoc.group(1))))
-                        index += heredoc.end()
+                if ext in SHELL_HEREDOC_EXTS:
+                    if shell_arithmetic_depth:
+                        if candidate[index] == chr(92):
+                            index += 2
+                        elif candidate[index] == "(":
+                            shell_arithmetic_depth += 1
+                            index += 1
+                        elif candidate[index] == ")":
+                            shell_arithmetic_depth -= 1
+                            index += 1
+                        else:
+                            index += 1
                         continue
+
+                    if candidate.startswith("((", index):
+                        previous = candidate[index - 1] if index else ""
+                        if not previous or previous.isspace() or previous in "$;|&!{":
+                            # Bash-style arithmetic commands and POSIX
+                            # arithmetic expansions use `(( ... ))` / `$((
+                            # ... ))`; `<<` inside them is a shift operator.
+                            shell_arithmetic_depth = 2
+                            index += 2
+                            continue
+
+                    if candidate.startswith("<<", index) and not candidate.startswith("<<<", index):
+                        heredoc = re.match(
+                            r"""<<(-)?[ \t]*(?:'([^']*)'|"([^"]*)"|((?:\\.|[^ \t;&|<>])+))""",
+                            candidate[index:],
+                        )
+                        if heredoc:
+                            delimiter = next(
+                                value for value in heredoc.groups()[1:] if value is not None
+                            )
+                            if heredoc.group(4) is not None:
+                                # Shell quote removal strips backslashes from an
+                                # unquoted here-document delimiter (for example,
+                                # `<<\\EOF` terminates on `EOF`, not `\\EOF`).
+                                delimiter = re.sub(r"\\(.)", r"\1", delimiter)
+                            if delimiter:
+                                heredocs.append((delimiter, bool(heredoc.group(1))))
+                            index += heredoc.end()
+                            continue
 
             if ext in CMD and index == len(candidate) - len(candidate.lstrip()):
                 if re.match(r"@?REM\b", candidate[index:], re.I):
