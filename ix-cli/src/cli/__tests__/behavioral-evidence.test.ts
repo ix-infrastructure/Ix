@@ -237,6 +237,18 @@ it("requires the entire 1.33 path in live and saved views, and rejects a prior f
   }
   const view = decode([frame])!;
   expect(readSavedBehavior(view)).toEqual(view);
+  const bundle = (behavior: typeof view) => ({
+    evidence: [{ id: "same", title: "same", behavior }],
+    claims: [], entities: [], relationships: [], budgets: {}, target: {}, freshness: {},
+  }) as unknown as SavedInvestigation["bundle"];
+  const saved = { bundle: bundle(view) } as SavedInvestigation;
+  for (const changed of [{ ...frame, body: [3, 3, 4, 2] }, { ...frame, form: "catchFinally" }]) {
+    const fresh = decode([changed])!;
+    expect(fresh.slots[0].sites[0].id).toBe(view.slots[0].sites[0].id);
+    const diff = diffInvestigations(saved, bundle(fresh));
+    expect(diff.removed.evidence).toHaveLength(1);
+    expect(diff.added.evidence).toHaveLength(1);
+  }
   expect(behaviorDescription(view)).toContain('guard true "this.state');
   expect(behaviorDescription(view)).toContain(' > try/finally finally arm [3,2,4,2]: start writes');
   expect(decode([], "tree-sitter/1.32")).toBeUndefined();
