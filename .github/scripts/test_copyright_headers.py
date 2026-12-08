@@ -91,6 +91,11 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         return proc
 
+    def run_main(self, *args):
+        # Direct in-process calls must be isolated just like subprocess tests.
+        with mock.patch.dict(os.environ, clean_git_env(), clear=True):
+            return CHECKER.main(list(args))
+
     def base_file(self, rel="src/a.ts", header=TS_HEADER):
         return self.write(rel, f"{header}\n\nexport const x = 1;\n")
 
@@ -343,7 +348,7 @@ class RepoTest(unittest.TestCase):
         try:
             os.chdir(self.root)
             with mock.patch.object(subprocess, "run", side_effect=duplicate_ls_files):
-                result = CHECKER.main(["--fix"])
+                result = self.run_main("--fix")
         finally:
             os.chdir(previous_cwd)
 
@@ -396,13 +401,96 @@ class RepoTest(unittest.TestCase):
             os.chdir(self.root)
             with mock.patch.object(subprocess, "run", side_effect=fail_check_attr):
                 with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                    result = CHECKER.main(["--fix"])
+                    result = self.run_main("--fix")
         finally:
             os.chdir(previous_cwd)
 
         self.assertEqual(result, 1)
         self.assertIn("git check-attr", stderr.getvalue())
         self.assertEqual(path.read_bytes(), before)
+
+    def test_direct_main_call_clears_inherited_git_environment(self):
+        path = self.write("src/direct-main.ts", "export const x = 1;\n")
+        self.stage()
+
+        with tempfile.TemporaryDirectory(prefix="copyright-direct-foreign-") as foreign_dir:
+            foreign = Path(foreign_dir)
+            subprocess.run(["git", "init", "-q"], cwd=foreign,
+                           env=clean_git_env(), check=True, capture_output=True)
+            (foreign / "keep.txt").write_text("keep\n", encoding="utf-8")
+            subprocess.run(["git", "add", "keep.txt"], cwd=foreign,
+                           env=clean_git_env(), check=True, capture_output=True)
+            foreign_index = foreign / ".git" / "index"
+            index_before = foreign_index.read_bytes()
+
+            previous_cwd = os.getcwd()
+            try:
+                os.chdir(self.root)
+                with mock.patch.dict(os.environ, {
+                    "GIT_DIR": str(foreign / ".git"),
+                    "GIT_INDEX_FILE": str(foreign_index),
+                }):
+                    result = self.run_main("--fix")
+            finally:
+                os.chdir(previous_cwd)
+
+            self.assertEqual(result, 0)
+            self.assertTrue(path.read_text(encoding="utf-8").startswith(TS_HEADER))
+            self.assertEqual(foreign_index.read_bytes(), index_before)
+
+    def test_header_text_inside_quoted_shell_heredoc_is_not_a_comment(self):
+        text = "# note\n" * 6 + "cat <<'EOF'\n" + SH_HEADER + "\nEOF\n"
+        path = self.write("src/heredoc.sh", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+        self.assert_passes("--fix")
+        fixed = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed.startswith(SH_HEADER))
+        self.assertEqual(fixed.count(HEADER), 2)
+        self.assertIn("cat <<'EOF'\n" + SH_HEADER + "\nEOF", fixed)
+
+    def test_header_text_inside_tab_stripped_shell_heredoc_is_not_a_comment(self):
+        text = "# note\n" * 6 + "cat <<-EOF\n\t" + SH_HEADER + "\n\tEOF\n"
+        path = self.write("src/heredoc-tabs.sh", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+        self.assert_passes("--fix")
+        fixed = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed.startswith(SH_HEADER))
+        self.assertEqual(fixed.count(HEADER), 2)
+
+    def test_header_after_escaped_shell_heredoc_is_detected_as_misplaced(self):
+        text = ("# note\n" * 6 + "cat <<\\EOF\n" + SH_HEADER + "\nEOF\n"
+                + SH_HEADER + "\n")
+        self.write("src/escaped-heredoc.sh", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("exact header below the first five lines", proc.stdout)
+        self.assertIn("src/escaped-heredoc.sh", proc.stdout)
+
+    def test_header_text_inside_cpp_raw_string_is_not_a_comment(self):
+        text = ("// note\n" * 6
+                + 'const char* banner = R"tag(\n'
+                + "// " + HEADER + "\n"
+                + 'raw text with "quotes" and // tokens\n'
+                + ')tag";\nint main() { return 0; }\n')
+        path = self.write("src/raw-string.cpp", text)
+        self.stage()
+
+        proc = self.assert_fails()
+        self.assertIn("missing the copyright header", proc.stdout)
+        self.assertNotIn("misplaced", proc.stdout)
+        self.assert_passes("--fix")
+        fixed = path.read_text(encoding="utf-8")
+        self.assertTrue(fixed.startswith(TS_HEADER))
+        self.assertEqual(fixed.count(HEADER), 2)
 
     def test_header_text_inside_single_line_string_is_not_misplaced(self):
         path = self.write("src/string.ts", "// note\n" * 6 +
