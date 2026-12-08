@@ -697,31 +697,70 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   if (process.platform !== "linux" && process.platform !== "darwin") {
     reject(`descriptor-anchored tar extraction is not supported on ${process.platform}`);
   }
-  const destinationFd = openDirectoryNoFollow(destinationPath);
   const previousUmask = process.umask(0o077);
   try {
-    const openedInfo = fstatSync(destinationFd);
-    const currentInfo = lstatSync(destinationPath);
-    if (!openedInfo.isDirectory() || currentInfo.isSymbolicLink()
-      || openedInfo.dev !== destinationInfo.dev || openedInfo.ino !== destinationInfo.ino
-      || currentInfo.dev !== openedInfo.dev || currentInfo.ino !== openedInfo.ino) {
-      reject("tar extraction destination changed while it was being opened");
-    }
-    const descriptorPath = process.platform === "linux" ? "/proc/self/fd/3" : "/dev/fd/3";
-    execFileSync(
-      "tar",
-      ["-xzf", "-", "-C", descriptorPath, "--strip-components=1", "-o"],
-      { input: archiveBytes, stdio: ["pipe", "ignore", "pipe", destinationFd] },
-    );
-    const afterInfo = lstatSync(destinationPath);
-    const openedAfterInfo = fstatSync(destinationFd);
-    if (afterInfo.isSymbolicLink() || afterInfo.dev !== openedAfterInfo.dev || afterInfo.ino !== openedAfterInfo.ino) {
-      reject("tar extraction destination was replaced during extraction");
+    if (process.platform === "linux") {
+      const destinationFd = openDirectoryNoFollow(destinationPath);
+      try {
+        const openedInfo = fstatSync(destinationFd);
+        const currentInfo = lstatSync(destinationPath);
+        if (!openedInfo.isDirectory() || currentInfo.isSymbolicLink()
+          || openedInfo.dev !== destinationInfo.dev || openedInfo.ino !== destinationInfo.ino
+          || currentInfo.dev !== openedInfo.dev || currentInfo.ino !== openedInfo.ino) {
+          reject("tar extraction destination changed while it was being opened");
+        }
+        execFileSync(
+          "tar",
+          ["-xzf", "-", "-C", "/proc/self/fd/3", "--strip-components=1", "-o"],
+          { input: archiveBytes, stdio: ["pipe", "ignore", "pipe", destinationFd] },
+        );
+        const afterInfo = lstatSync(destinationPath);
+        const openedAfterInfo = fstatSync(destinationFd);
+        if (afterInfo.isSymbolicLink() || afterInfo.dev !== openedAfterInfo.dev || afterInfo.ino !== openedAfterInfo.ino) {
+          reject("tar extraction destination was replaced during extraction");
+        }
+      } finally {
+        closeSync(destinationFd);
+      }
+    } else {
+      // macOS cannot descend below /dev/fd/N (measured: ENOENT
+      // /dev/fd/12/Users) and tar does not take a directory descriptor as
+      // -C, so the validated destination is opened in one step and chdir
+      // resolves the descriptor itself; tar then runs in that directory,
+      // which a pathname replacement cannot redirect.
+      const destinationFd = openSync(
+        destinationPath,
+        fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+      );
+      const previousCwd = process.cwd();
+      try {
+        const openedInfo = fstatSync(destinationFd);
+        const currentInfo = lstatSync(destinationPath);
+        if (!openedInfo.isDirectory() || currentInfo.isSymbolicLink()
+          || openedInfo.dev !== destinationInfo.dev || openedInfo.ino !== destinationInfo.ino
+          || currentInfo.dev !== openedInfo.dev || currentInfo.ino !== openedInfo.ino) {
+          reject("tar extraction destination changed while it was being opened");
+        }
+        process.chdir(`/dev/fd/${destinationFd}`);
+        execFileSync(
+          "tar",
+          ["-xzf", "-", "--strip-components=1", "-o"],
+          { input: archiveBytes, stdio: ["pipe", "ignore", "pipe"] },
+        );
+        const afterInfo = lstatSync(destinationPath);
+        const openedAfterInfo = fstatSync(destinationFd);
+        if (afterInfo.isSymbolicLink() || afterInfo.dev !== openedAfterInfo.dev || afterInfo.ino !== openedAfterInfo.ino) {
+          reject("tar extraction destination was replaced during extraction");
+        }
+      } finally {
+        process.chdir(previousCwd);
+        closeSync(destinationFd);
+      }
     }
   } finally {
     process.umask(previousUmask);
-    closeSync(destinationFd);
   }
+
   return result;
 }
 
