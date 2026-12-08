@@ -8,7 +8,7 @@ import Parser from 'tree-sitter';
 import { behaviorLimits, extractBehavior, firstBehaviorCandidate, firstBooleanCandidate } from './behavior.js';
 import type { BehaviorDefinition, BehavioralEvidence } from './behavior.js';
 export { bindBehaviorIds } from './behavior.js';
-export type { BehaviorWrite, BehavioralEvidence } from './behavior.js';
+export type { BehavioralEvidence } from './behavior.js';
 import type { EdgePredicate, NodeKind } from './schema.js';
 // A grammar is imported by the explicit path to its binding ONLY when Node
 // would otherwise emit DEP0151 for it. That is a narrower set than it looks.
