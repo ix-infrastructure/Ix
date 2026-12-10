@@ -53,8 +53,10 @@ describe("Formula/ix.rb builds what the release builds (#977)", () => {
       const first = cdBlocks(dir)[0].body.split("\n").find((l) => /^\s*system /.test(l));
       expect(first?.trim(), `${dir} runs npm ci first`).toBe('system "npm", "ci", "--silent"');
     }
-    // The release job does the same, so this is parity rather than taste.
-    expect(release).toMatch(/working-directory: core-ingestion\n\s+run: npm ci/);
+    // The release job does the same, so this is parity rather than taste. Its
+    // step may carry comment lines between the two, and its log flag
+    // (--silent or --loglevel=error) only changes what npm prints.
+    expect(release).toMatch(/working-directory: core-ingestion\n(?:\s*#.*\n)*\s+run: npm ci\b/);
   });
 
   it("builds ix-cli with npm run build, not a bare tsc", () => {
