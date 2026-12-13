@@ -1107,6 +1107,63 @@ describe("ingestFiles against a fake backend", () => {
       expect(loadIngestBaseline(repo)!.replayedFiles).toEqual([]);
       expect(loadRebuildProgress(repo, currentExtractor)).toBeNull();
     });
+
+    it("still warns for a progress-known file reverted to earlier bytes (Ix#1230 review)", async () => {
+      // The narrowing review case: the resume progress already lists this file
+      // (the interrupted run saved it), but the on-disk bytes were rolled back
+      // to an earlier committed version while the graph keeps the intermediate
+      // one. Its Idempotent replay must stay on the F-01 warning path rather
+      // than being swept into the missing-progress exception.
+      const targetRel = "src/m003.ts";
+      const targetAbs = join(repo, targetRel);
+      const original = readFileSync(targetAbs, "utf8");
+      const originalMtime = statSync(targetAbs).mtimeMs;
+
+      await ingestFiles(repo, { format: "json", suppressOutput: true, printSummary: false });
+      const currentExtractor = loadIngestBaseline(repo)!.extractor!;
+
+      // Roll the file to different (earlier) bytes with a fresh mtime, like a
+      // branch switch back to content the graph no longer holds.
+      let tick = Date.now();
+      writeFileSync(targetAbs, "export function f3(): number { return 33; }\n", "utf8");
+      tick += 10_000;
+      utimesSync(targetAbs, new Date(tick), new Date(tick));
+
+      const beforeResume = loadIngestBaseline(repo)!;
+      saveIngestBaseline(
+        repo,
+        new Map(beforeResume.files),
+        beforeResume.currentRev,
+        new Date(),
+        new Map(beforeResume.deletedFiles),
+        "ix-previous-extractor",
+      );
+
+      // Progress claims every file including m003. m003 keeps the stale mtime
+      // the map recorded, which differs from the reverted file's mtime, so the
+      // resume re-reads it even though it is present in the progress map.
+      const progress = new Map<string, number>();
+      for (let i = 0; i < 16; i++) {
+        const abs = join(repo, "src", `m${String(i).padStart(3, "0")}.ts`);
+        progress.set(abs, i === 3 ? originalMtime : statSync(abs).mtimeMs);
+      }
+      saveRebuildProgress(repo, currentExtractor, progress);
+
+      backend.forceIdempotentUris.add(targetRel);
+      backend.resetRequests();
+      stderr.mockClear();
+
+      const resumed = await ingestFiles(repo, { format: "text", suppressOutput: true, printSummary: false });
+      const output = stderr.mock.calls.map((call: unknown[]) => String(call[0])).join("");
+
+      expect(output).toContain("Resuming the re-ingest");
+      expect(resumed.replayedChanges, "a progress-known reverted file is still F-01").toEqual([targetRel]);
+      expect(warnings().join("")).toContain(targetRel);
+      expect(output).toContain("were not applied");
+      expect(loadIngestBaseline(repo)!.replayedFiles).toEqual([targetRel]);
+
+      writeFileSync(targetAbs, original, "utf8");
+    });
   });
 
   describe("one failing file does not stop the baseline", () => {
