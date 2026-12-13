@@ -8,7 +8,7 @@ import { createClient } from "../../client/factory.js";
 import { canonicalWorkspacePath, getEndpoint, resolveWorkspaceRoot } from "../config.js";
 import { llmLine, printLlmLines } from "../llm.js";
 import { backendConnectionDroppedError, backendUnreachableError, emitErrorRecord, CliUsageError, isBackendUnreachable } from "../errors.js";
-import { isInFlightConnectionDrop } from "../../client/transport.js";
+import { hasConnectionErrorCode } from "../../client/transport.js";
 import { printJson } from "../format.js";
 import { normalizePathSeparators } from "../path-match.js";
 import {
@@ -140,15 +140,25 @@ export function registerVerifyCommand(program: Command): void {
       const explicit = named.map((p) => toWorkspaceRel(root, p));
       const client = createClient();
       let report: VerifyReport;
+      // False until the first backend read (`/v1/source-hashes`) answers. A drop
+      // before that is the boot/port-forward shape and stays `backend_unreachable`.
+      let firstReadSucceeded = false;
       try {
-        report = await runVerify(client, root, { sample, seed, paths: explicit });
+        report = await runVerify(client, root, {
+          sample,
+          seed,
+          paths: explicit,
+          onFirstReadSuccess: () => { firstReadSucceeded = true; },
+        });
       } catch (err) {
         // Ix#1216: a large --sample fans out thousands of reads. A connection
-        // dropped after the request was sent (UND_ERR_SOCKET/ECONNRESET/EPIPE)
-        // is the busy/overload signature, not a backend nobody can reach. This
-        // must be classified before isBackendUnreachable, which intentionally
-        // counts UND_ERR_SOCKET as unreachable for the fresh-install case.
-        if (isInFlightConnectionDrop(err)) {
+        // dropped after the backend answered the first read (UND_ERR_SOCKET/
+        // ECONNRESET/EPIPE) is the busy/overload signature, not a backend nobody
+        // can reach. Classify it before isBackendUnreachable, which intentionally
+        // counts UND_ERR_SOCKET as unreachable for the fresh-install case — but
+        // only once a read already succeeded, so a drop on the very first request
+        // (a container still booting) keeps the "start the backend" diagnosis.
+        if (firstReadSucceeded && hasConnectionErrorCode(err)) {
           const dropped = backendConnectionDroppedError(getEndpoint());
           // Same record shape and stream split as the unreachable branch.
           if (!emitErrorRecord(dropped.error, dropped.message, dropped.next, [], opts.format)) {

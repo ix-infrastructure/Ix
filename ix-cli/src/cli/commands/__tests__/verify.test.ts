@@ -75,6 +75,44 @@ async function mapped(opts: { dropFunction?: boolean; staleHash?: boolean } = {}
 const verify = (...args: string[]) =>
   runInProcess(["verify", ...args], { endpoint: backend.url!, cwd: repo, env: { IX_HOME: home } });
 
+/**
+ * A raw backend that accepts a connection and closes it without answering.
+ * `dropFromFirst: false` answers verify's first read (`POST /v1/source-hashes`)
+ * with an empty array, then destroys every later socket — the drop that lands
+ * once stats or the per-file fan-out has started. `dropFromFirst: true`
+ * destroys on the very first request too — the still-booting container / dead
+ * port-forward shape, which must stay `backend_unreachable`.
+ */
+function droppingBackend(dropFromFirst: boolean): Promise<{ port: number; close: () => Promise<void> }> {
+  let calls = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    const call = calls++;
+    if (!dropFromFirst && call === 0) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("[]");
+      return;
+    }
+    setTimeout(() => {
+      try {
+        res.socket?.destroy();
+      } catch {
+        // The socket may already be gone; the rejection is what we drive.
+      }
+    }, 50);
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as { port: number }).port;
+      resolve({ port, close: () => new Promise<void>((r) => server.close(() => r())) });
+    });
+  });
+}
+
+const dropVerify = (port: number, args: string[]) =>
+  runInProcess(["verify", ...args], { endpoint: `http://127.0.0.1:${port}`, cwd: repo, env: { IX_HOME: home } });
+
 describe("ix verify output", () => {
   it("clean: one llm record, exit 0", async () => {
     await mapped();
@@ -188,63 +226,55 @@ describe("ix verify errors", () => {
     expect(stdout).toMatch(/^error code=backend_unreachable message=/m);
   });
 
-  it("a mid-response socket drop during verify's reads is backend_connection_dropped, not backend_unreachable (Ix#1216)", async () => {
+  it("a socket drop on the FIRST request stays backend_unreachable, not dropped (Ix#1216 review)", async () => {
     await mapped();
-    // A backend that accepts the request but closes the socket before answering.
-    // Under verify's thousands of fan-out reads this is the busy/overload
-    // signature: undici rejects with `fetch failed` wrapping UND_ERR_SOCKET.
-    const dropping = createServer((req, res) => {
-      req.resume();
-      setTimeout(() => {
-        try {
-          res.socket?.destroy();
-        } catch {
-          // The socket may already be gone; the rejection is what we drive.
-        }
-      }, 50);
-    });
-    await new Promise<void>((r) => dropping.listen(0, "127.0.0.1", r));
-    const dropPort = (dropping.address() as { port: number }).port;
+    // Every request is destroyed before answering, so the very first read
+    // (`/v1/source-hashes`) never succeeds. This is the container-still-booting
+    // / dead port-forward shape: the user must be told to start the backend,
+    // not to shrink --sample.
+    const drop = await droppingBackend(true);
     try {
-      const { stdout, stderr, exitCode } = await runInProcess(["verify", "--format", "llm"], {
-        endpoint: `http://127.0.0.1:${dropPort}`, cwd: repo, env: { IX_HOME: home },
-      });
+      const { stdout, stderr, exitCode } = await dropVerify(drop.port, ["--format", "llm"]);
       expect(exitCode).toBe(1);
-      expect(stdout).toMatch(/^error code=backend_connection_dropped message=/m);
-      expect(stdout).not.toMatch(/backend_unreachable/);
-      // The old diagnosis sends the user to check network/endpoint; the endpoint
-      // is correct and the backend is dropping an in-flight load.
-      expect(stdout + stderr).not.toMatch(/Check your network/);
+      expect(stdout).toMatch(/^error code=backend_unreachable message=/m);
+      expect(stdout).not.toMatch(/backend_connection_dropped/);
+      expect(stdout + stderr).toMatch(/not reachable|Check your network|docker start/i);
     } finally {
-      await new Promise<void>((r) => dropping.close(() => r()));
+      await drop.close();
     }
   });
 
-  it("a mid-response socket drop also gets the honest json record (Ix#1216)", async () => {
+  it("a socket drop AFTER the first read succeeded is backend_connection_dropped (Ix#1216)", async () => {
     await mapped();
-    const dropping = createServer((req, res) => {
-      req.resume();
-      setTimeout(() => {
-        try {
-          res.socket?.destroy();
-        } catch {
-          // see above
-        }
-      }, 50);
-    });
-    await new Promise<void>((r) => dropping.listen(0, "127.0.0.1", r));
-    const dropPort = (dropping.address() as { port: number }).port;
+    // The first read is answered; a later one (stats or the fan-out) is dropped.
+    // Under verify's thousands of fan-out reads this is the busy/overload
+    // signature: undici rejects with `fetch failed` wrapping UND_ERR_SOCKET.
+    const drop = await droppingBackend(false);
     try {
-      const { stdout, exitCode } = await runInProcess(["verify", "--format", "json"], {
-        endpoint: `http://127.0.0.1:${dropPort}`, cwd: repo, env: { IX_HOME: home },
-      });
+      const { stdout, stderr, exitCode } = await dropVerify(drop.port, ["--format", "llm"]);
+      expect(exitCode).toBe(1);
+      expect(stdout).toMatch(/^error code=backend_connection_dropped message=/m);
+      expect(stdout).not.toMatch(/backend_unreachable/);
+      // The endpoint is correct and the backend is dropping an in-flight load,
+      // so the "check your network/endpoint" diagnosis must not appear.
+      expect(stdout + stderr).not.toMatch(/Check your network/);
+    } finally {
+      await drop.close();
+    }
+  });
+
+  it("a post-first-read socket drop also gets the honest json record (Ix#1216)", async () => {
+    await mapped();
+    const drop = await droppingBackend(false);
+    try {
+      const { stdout, exitCode } = await dropVerify(drop.port, ["--format", "json"]);
       expect(exitCode).toBe(1);
       const record = JSON.parse(stdout.trim().split("\n").find((line) => line.startsWith("{")) ?? "{}");
       expect(record.error).toBe("backend_connection_dropped");
       expect(record.message).toMatch(/busy|dropped|timed out|in flight/i);
       expect(record.next).toMatch(/--sample|retry|status|doctor/i);
     } finally {
-      await new Promise<void>((r) => dropping.close(() => r()));
+      await drop.close();
     }
   });
 });

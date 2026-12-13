@@ -2,30 +2,30 @@
 
 import { describe, expect, it } from "vitest";
 import { IxHttpError } from "../http-error.js";
-import { isInFlightConnectionDrop, isPreConnectionFailure } from "../transport.js";
+import { DROPPED_CONNECTION_CODES, hasConnectionErrorCode, isPreConnectionFailure } from "../transport.js";
 
 function withCode(code: string, message = code): Error {
   return Object.assign(new Error(message), { code });
 }
 
-describe("isInFlightConnectionDrop (Ix#1216)", () => {
+describe("hasConnectionErrorCode and the shared DROPPED_CONNECTION_CODES (Ix#1216)", () => {
   it("matches UND_ERR_SOCKET directly and wrapped in `fetch failed`", () => {
     const socket = withCode("UND_ERR_SOCKET", "other side closed");
     socket.name = "SocketError";
-    expect(isInFlightConnectionDrop(socket)).toBe(true);
+    expect(hasConnectionErrorCode(socket)).toBe(true);
 
     const fetchFailed = new TypeError("fetch failed");
     (fetchFailed as { cause?: unknown }).cause = socket;
-    expect(isInFlightConnectionDrop(fetchFailed)).toBe(true);
+    expect(hasConnectionErrorCode(fetchFailed)).toBe(true);
   });
 
   it("matches ECONNRESET and EPIPE, including ECONNRESET wrapped in `fetch failed`", () => {
-    expect(isInFlightConnectionDrop(withCode("ECONNRESET", "read ECONNRESET"))).toBe(true);
+    expect(hasConnectionErrorCode(withCode("ECONNRESET", "read ECONNRESET"))).toBe(true);
     const reset = withCode("ECONNRESET", "read ECONNRESET");
     const fetchFailed = new TypeError("fetch failed");
     (fetchFailed as { cause?: unknown }).cause = reset;
-    expect(isInFlightConnectionDrop(fetchFailed)).toBe(true);
-    expect(isInFlightConnectionDrop(withCode("EPIPE", "write EPIPE"))).toBe(true);
+    expect(hasConnectionErrorCode(fetchFailed)).toBe(true);
+    expect(hasConnectionErrorCode(withCode("EPIPE", "write EPIPE"))).toBe(true);
   });
 
   it("does not classify pre-connection codes as in-flight drops", () => {
@@ -37,26 +37,36 @@ describe("isInFlightConnectionDrop (Ix#1216)", () => {
       "EAI_AGAIN",
       "UND_ERR_CONNECT_TIMEOUT",
     ]) {
-      expect(isInFlightConnectionDrop(withCode(code))).toBe(false);
+      expect(hasConnectionErrorCode(withCode(code))).toBe(false);
     }
   });
 
   it("does not classify timeouts as connection drops", () => {
     const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
-    expect(isInFlightConnectionDrop(timeout)).toBe(false);
-    expect(isInFlightConnectionDrop(withCode("UND_ERR_HEADERS_TIMEOUT"))).toBe(false);
-    expect(isInFlightConnectionDrop(withCode("UND_ERR_BODY_TIMEOUT"))).toBe(false);
+    expect(hasConnectionErrorCode(timeout)).toBe(false);
+    expect(hasConnectionErrorCode(withCode("UND_ERR_HEADERS_TIMEOUT"))).toBe(false);
+    expect(hasConnectionErrorCode(withCode("UND_ERR_BODY_TIMEOUT"))).toBe(false);
   });
 
   it("stops at an HTTP error the backend answered, even with a body code", () => {
     const answered = new IxHttpError(500, JSON.stringify({ code: "query_timeout" }));
-    expect(isInFlightConnectionDrop(answered)).toBe(false);
+    expect(hasConnectionErrorCode(answered)).toBe(false);
   });
 
   it("returns false for non-error values", () => {
-    expect(isInFlightConnectionDrop(null)).toBe(false);
-    expect(isInFlightConnectionDrop("boom")).toBe(false);
-    expect(isInFlightConnectionDrop({})).toBe(false);
+    expect(hasConnectionErrorCode(null)).toBe(false);
+    expect(hasConnectionErrorCode("boom")).toBe(false);
+    expect(hasConnectionErrorCode({})).toBe(false);
+  });
+
+  it("exports one canonical set the retry path and verify share", () => {
+    expect([...DROPPED_CONNECTION_CODES].sort()).toEqual(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"]);
+    for (const code of DROPPED_CONNECTION_CODES) {
+      expect(hasConnectionErrorCode(withCode(code))).toBe(true);
+    }
+    // An explicit subset is honored (the generic helper is not locked to the default).
+    expect(hasConnectionErrorCode(withCode("EPIPE"), new Set(["EPIPE"]))).toBe(true);
+    expect(hasConnectionErrorCode(withCode("ECONNRESET"), new Set(["EPIPE"]))).toBe(false);
   });
 });
 

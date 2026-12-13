@@ -477,6 +477,13 @@ export interface RunVerifyOptions {
    * by then are left out and the report is `partial`. Never saves a record.
    */
   budgetMs?: number;
+  /**
+   * Called once after the first backend read (`/v1/source-hashes`) resolves.
+   * The command uses it to separate a drop after the backend proved it was
+   * answering (the busy fan-out signature) from a drop on the first request
+   * (a container still booting, which stays `backend_unreachable`).
+   */
+  onFirstReadSuccess?: () => void;
 }
 
 type VerifyClient = Pick<IxClient, "listByKind" | "getSourceHashes"> & Partial<Pick<IxClient, "stats">>;
@@ -615,6 +622,9 @@ export async function runVerify(client: VerifyClient, rootInput: string, opts: R
         [...new Set(parsed.map((p) => p.ws))],
       );
       for (const r of rows) storedHashes.set(`${r.workspaceId ?? ""}\u0000${r.uri}`, r.hash);
+      // The backend answered this read, so a later drop is an in-flight loss
+      // rather than a backend that never came up. Fire only on success.
+      opts.onFirstReadSuccess?.();
     } catch (err) {
       if (isBackendUnreachable(err)) throw err;
       storedHashes = null;

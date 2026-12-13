@@ -64,25 +64,34 @@ export function isPreConnectionFailure(err: unknown): boolean {
  * This is the load signature behind Ix#1216: `ix verify` fans out one read per
  * (file, kind), and a busy/slow backend closes queued or slow connections,
  * which undici reports as `UND_ERR_SOCKET` (wrapped in `TypeError: fetch
- * failed`). The read path retries these once (`DROPPED_CONNECTION_CODES` in
- * `api.ts`); if the drop persists the caller classifies the failure.
+ * failed`). The read path retries these once; callers classify a persistent
+ * drop.
+ *
+ * This is the single canonical set: `api.ts` uses it for the one-shot read
+ * retry and the verify command uses it for the `backend_connection_dropped`
+ * classification, so the two cannot drift.
  */
-const IN_FLIGHT_DROP_CODES = new Set([
+export const DROPPED_CONNECTION_CODES: ReadonlySet<string> = new Set([
   "UND_ERR_SOCKET",
   "ECONNRESET",
   "EPIPE",
 ]);
 
 /**
- * True when `err` (or any error in its `cause` chain) proves a request was
- * sent but the connection broke before a complete response arrived.
+ * True when `err` (or any error in its `cause` chain, up to five hops) carries
+ * one of `codes`. undici wraps the real code one level down in a
+ * `TypeError: fetch failed`; an Ix HTTP error (the server answered with a body
+ * `code`) short-circuits the walk.
  */
-export function isInFlightConnectionDrop(err: unknown): boolean {
+export function hasConnectionErrorCode(
+  err: unknown,
+  codes: ReadonlySet<string> = DROPPED_CONNECTION_CODES,
+): boolean {
   for (let e: unknown = err, hops = 0; e && hops < 5; hops++) {
     // The server answered: its body's `code` is not a socket code.
     if (isIxHttpError(e)) return false;
     const code = (e as { code?: unknown }).code;
-    if (typeof code === "string" && IN_FLIGHT_DROP_CODES.has(code)) return true;
+    if (typeof code === "string" && codes.has(code)) return true;
     e = (e as { cause?: unknown }).cause;
   }
   return false;
