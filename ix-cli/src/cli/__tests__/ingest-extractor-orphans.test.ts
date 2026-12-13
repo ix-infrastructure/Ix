@@ -467,6 +467,9 @@ describe.each(["head", "legacy"] as const)("an extractor change over the %s back
       // --force); the verified repair is `ix ingest . --force`, and the
       // ingest-only chunk-node side effect must be disclosed.
       expect(notices[0]).toContain("IX_RECONCILE_ON_FORCE=1 ix ingest . --force");
+      // Ix#1229 review: `ix ingest .` from a subdirectory sweeps only that subtree, so the
+      // hint must tell the user to run it from the workspace root.
+      expect(notices[0]).toContain("from the workspace root");
       expect(notices[0]).not.toContain("ix map --force");
       expect(notices[0]).toContain("chunk");
       expect(ghosts(backend)).toHaveLength(FILES.length);
@@ -553,6 +556,9 @@ describe.each(["head", "legacy"] as const)("an extractor change over the %s back
       // Ix#1214: the budget-resume hint names the same existing command and
       // carries the same ingest-only chunk-node caveat as the blocked notice.
       expect(notices[0]).toContain("IX_RECONCILE_ON_FORCE=1 ix ingest . --force");
+      // Ix#1229 review: `ix ingest .` from a subdirectory sweeps only that subtree, so the
+      // hint must tell the user to run it from the workspace root.
+      expect(notices[0]).toContain("from the workspace root");
       expect(notices[0]).not.toContain("ix map --force");
       expect(notices[0]).toContain("chunk");
       expect(ghosts(backend)).toHaveLength(FILES.length - 1);
