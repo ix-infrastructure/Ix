@@ -456,4 +456,29 @@ describe("createTypeScriptModuleResolver", () => {
     expect(resolve("apps/client.ts", "@sample/tool", "runtime")).toEqual(["lib/index.js"]);
     expect(resolve("apps/client.ts", "@sample/tool", "types")).toEqual(["lib/index.d.ts"]);
   });
+
+  it("resolves extensionless mapped paths whose file or directory name contains a dot", () => {
+    const root = workspace();
+    const config = write(
+      root,
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: { paths: { "@/*": ["src/*"] } },
+      }),
+    );
+    const consumer = write(root, "src/billing/invoice.ts");
+    const store = write(root, "src/accounts/account.store.ts");
+    const versionedIndex = write(root, "src/api/v1.2/index.ts");
+    const resolve = createTypeScriptModuleResolver(root, [
+      config,
+      consumer,
+      store,
+      versionedIndex,
+    ]);
+
+    expect(resolve("src/billing/invoice.ts", "@/accounts/account.store")).toEqual([
+      "src/accounts/account.store.ts",
+    ]);
+    expect(resolve("src/billing/invoice.ts", "@/api/v1.2")).toEqual(["src/api/v1.2/index.ts"]);
+  });
 });

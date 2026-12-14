@@ -345,6 +345,12 @@ export function createTypeScriptModuleResolver(
         : preferJavaScript
           ? [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".d.ts"]
           : [".ts", ".tsx", ".js", ".jsx", ".d.ts", ".mjs", ".cjs"];
+    const extensionlessCandidates = [
+      ...extensionlessSuffixes.map((suffix) => relativeTarget + suffix),
+      ...extensionlessSuffixes.map((suffix) =>
+        nodePath.posix.join(relativeTarget, "index" + suffix),
+      ),
+    ];
     const candidates =
       extension === ".js"
         ? kind === "types"
@@ -358,14 +364,11 @@ export function createTypeScriptModuleResolver(
             : preferJavaScript
               ? [relativeTarget, base + ".tsx", base + ".d.ts"]
               : [base + ".tsx", relativeTarget, base + ".d.ts"]
-          : extension
+          : extension === ".ts" || extension === ".tsx" || extension === ".mts" || extension === ".cts"
             ? [relativeTarget]
-            : [
-                ...extensionlessSuffixes.map((suffix) => relativeTarget + suffix),
-                ...extensionlessSuffixes.map((suffix) =>
-                  nodePath.posix.join(relativeTarget, "index" + suffix),
-                ),
-              ];
+            : extension
+              ? [relativeTarget, ...extensionlessCandidates]
+              : extensionlessCandidates;
     const match = candidates.map((candidate) => indexed.get(pathKey(candidate))).find(Boolean);
     return match ? [match] : [];
   };

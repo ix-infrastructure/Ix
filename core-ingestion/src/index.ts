@@ -6212,8 +6212,15 @@ export function resolveEdges(
           ? [extension, sourceExt]
           : [sourceExt, extension];
         for (const suffix of suffixes) candidatePaths.push(`${base}${suffix}`);
-      } else {
+      } else if (extension === '.ts' || extension === '.tsx' || extension === '.mts' || extension === '.cts') {
         candidatePaths.push(target);
+      } else {
+        // Dotted module stems without a JS/TS extension (e.g. `../accounts/account.store`
+        // or `./v1.2`) still try an exact file match first (for `.json`, `.css`, etc.)
+        // and then fall back to source extensions and directory index files.
+        candidatePaths.push(target);
+        addSourceVariants(target);
+        addSourceVariants(nodePath.posix.join(target, 'index'));
       }
       // A path into build output (`../pkg/dist/x.js`, typical of a dynamic
       // import of a sibling package's compiled module) names a file that is

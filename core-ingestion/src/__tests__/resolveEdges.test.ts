@@ -2139,6 +2139,60 @@ final class UseCase
     expect(resolved.some(edge => edge.dstFilePath === '/repo/a/services/index.ts')).toBe(false);
   });
 
+  it('resolves extensionless relative imports whose file name contains a dot', () => {
+    const store = parseFile(
+      '/repo/src/accounts/account.store.ts',
+      'export class AccountStore {\n  load(id: string) { return { id }; }\n}\n',
+    )!;
+    const invoice = parseFile(
+      '/repo/src/billing/invoice.ts',
+      'import { AccountStore } from "../accounts/account.store";\nexport function bill(id: string) { return new AccountStore().load(id); }\n',
+    )!;
+
+    const resolved = resolveEdges([store, invoice]);
+    expect(resolved).toContainEqual(expect.objectContaining({
+      srcFilePath: '/repo/src/billing/invoice.ts',
+      dstFilePath: '/repo/src/accounts/account.store.ts',
+      predicate: 'IMPORTS',
+    }));
+  });
+
+  it('resolves extensionless relative imports to a dotted directory index', () => {
+    const consumer = parseFile(
+      '/repo/src/app.ts',
+      'import { run } from "./v1.2";\nexport function start() { return run(); }\n',
+    )!;
+    const index = parseFile(
+      '/repo/src/v1.2/index.ts',
+      'export function run() { return 1; }\n',
+    )!;
+
+    const resolved = resolveEdges([consumer, index]);
+    expect(resolved).toContainEqual(expect.objectContaining({
+      srcFilePath: '/repo/src/app.ts',
+      dstFilePath: '/repo/src/v1.2/index.ts',
+      predicate: 'IMPORTS',
+    }));
+    expect(resolved).toContainEqual(expect.objectContaining({
+      srcFilePath: '/repo/src/app.ts',
+      dstFilePath: '/repo/src/v1.2/index.ts',
+      predicate: 'CALLS',
+    }));
+  });
+
+  it('does not append source suffixes when an explicit TypeScript extension is missing', () => {
+    const consumer = parseFile(
+      '/repo/src/app.ts',
+      'import { run } from "./missing.ts";\nexport function start() { return run(); }\n',
+    )!;
+    const doubleExt = parseFile(
+      '/repo/src/missing.ts.ts',
+      'export function run() { return 1; }\n',
+    )!;
+
+    expect(resolveEdges([consumer, doubleExt])).toEqual([]);
+  });
+
   it('uses a Python relative import path to disambiguate duplicate modules', () => {
     const caller = parseFile(
       '/repo/pkg/a/caller.py',
