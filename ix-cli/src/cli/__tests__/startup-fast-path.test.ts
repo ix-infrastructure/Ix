@@ -335,6 +335,39 @@ describe("the fast and full paths answer identically", () => {
   }, 60_000);
 });
 
+describe("an option belongs to the command it is typed after", () => {
+  it.concurrent("ix cost --days 7 policy --days 14 gives the policy 14 days", async () => {
+    const claude = tempDir("ix-cost-config-");
+    const run = await runCli(["cost", "--days", "7", "policy", "--days", "14", "--json"], { env: baseEnv({ CLAUDE_CONFIG_DIR: claude }) });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout).window.days).toBe(14);
+  }, 60_000);
+
+  it.concurrent("ix cost policy --days 14 --json gives the policy both", async () => {
+    // The common form, with nothing between `cost` and `policy`: only a
+    // positional root keeps `cost` from claiming the flags (see run-cli.ts).
+    const claude = tempDir("ix-cost-config-");
+    const run = await runCli(["cost", "policy", "--days", "14", "--json"], { env: baseEnv({ CLAUDE_CONFIG_DIR: claude }) });
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout).window.days).toBe(14);
+  }, 60_000);
+
+  it.concurrent("a command's own options still come after its arguments", async () => {
+    const run = await runCli(["read", "a.txt", "--format", "json"]);
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout).content).toContain("needle here");
+  }, 60_000);
+
+  it.concurrent.each([
+    [["status", "-V"]],
+    [["read", "a.txt", "--version"]],
+    [["text", "needle", "--path", "-V"]],
+  ])("ix %j still prints the version, as the root always answered it", async (args) => {
+    expect(await runCli(args)).toEqual({ stdout: `${VERSION}\n`, stderr: "", status: 0 });
+  }, 60_000);
+});
+
 describe("the update check", () => {
   // Every other test runs with stderr piped, where `upgrade.js` is never
   // loaded. A person's terminal is the one place it is, so fake one.
