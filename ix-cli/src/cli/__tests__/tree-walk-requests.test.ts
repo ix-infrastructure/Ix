@@ -92,7 +92,7 @@ describe("ix depends: one expand per visited node", () => {
       expect(walk, `seed ${seed} ${JSON.stringify(bounds)}`).toEqual(oracle);
       for (const [id, count] of perNode(now.expand)) expect(count, `requests for ${id}`).toBe(1);
       for (const [, o] of now.expand.mock.calls) {
-        expect(o).toEqual({ direction: "in", predicates: PREDICATES, hops: 1 });
+        expect(o).toEqual({ direction: "in", predicates: PREDICATES, hops: 1, lean: true });
       }
       // The oracle really did walk one predicate at a time.
       const rootSingles = before.expand.mock.calls.filter(([id, o]) => id === "n0" && (o as any).predicates.length === 1);

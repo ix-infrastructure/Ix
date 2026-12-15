@@ -442,6 +442,15 @@ paths:
                 direction: { type: string, default: both }
                 predicates: { type: array, items: { type: string } }
                 hops: { type: integer, default: 1 }
+                limit: { type: integer }
+                induced:
+                  type: boolean
+                  default: true
+                  description: Also return the edges among the returned nodes. A walk that reads only the origin's own edges sends false.
+                projection:
+                  type: boolean
+                  default: true
+                  description: For a file origin, also return its symbol projection. Sent as false by callers that do not read it.
       responses:
         "200":
           description: Neighborhood

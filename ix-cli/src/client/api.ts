@@ -339,9 +339,16 @@ export class IxClient {
     }, { timeoutMs: opts?.timeoutMs }), "POST /v1/expand-by-name");
   }
 
+  /**
+   * `lean`: skip the two passes the server runs by default and a walk throws
+   * away -- the induced edges among the neighbours (`induced`) and a file
+   * origin's symbol projection (`projection`). The neighbours and the edges
+   * that reach them are the same either way; the answer is smaller and the
+   * server does a fraction of the work.
+   */
   async expand(
     id: string,
-    opts?: { direction?: string; predicates?: string[]; hops?: number; limit?: number }
+    opts?: { direction?: string; predicates?: string[]; hops?: number; limit?: number; lean?: boolean }
   ): Promise<ExpandResponse> {
     return expandResponse(await this.post<unknown>("/v1/expand", {
       nodeId: id,
@@ -350,6 +357,7 @@ export class IxClient {
       hops: opts?.hops ?? 1,
       // Only when asked for, so every existing caller sends the body it did.
       ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+      ...(opts?.lean ? { induced: false, projection: false } : {}),
     }));
   }
 
