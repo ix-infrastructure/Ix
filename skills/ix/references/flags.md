@@ -643,7 +643,7 @@ No flags.
 
 ### `ix install [harness-ids...]`
 
-Install the Ix skill into this machine's agent harnesses. A menu over `bash scripts/install-skill.sh` on a terminal; off one, `--dry-run` and `--yes` pass straight through to the script and anything else prints a hint and writes nothing. Nothing is written before you confirm. Needs an Ix source checkout.
+Install the Ix skill into this machine's agent harnesses. A menu on a terminal; off one, `--dry-run` and `--yes` run the bundled Node installer and anything else prints a hint and writes nothing. Nothing is written before you confirm. Works from release archives and Homebrew installs without a source checkout or Bash.
 
 | Flag | Value | Default | Effect |
 |---|---|---|---|

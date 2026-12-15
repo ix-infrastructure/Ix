@@ -86,10 +86,10 @@ jobs:
       # reusable-workflow permission restriction; that is an org setting no
       # linter reaches.
       #
-      # shellcheck and pyflakes are off deliberately: actionlint shells out to
-      # them for `run:` blocks when they are on PATH, which they are on
-      # ubuntu-latest, so leaving them on makes a required check's verdict
-      # depend on the runner image's shellcheck version rather than on the repo.
+      # actionlint's implicit shellcheck/pyflakes hooks stay off: actionlint
+      # shells out to whatever version happens to be on PATH. The installer
+      # scripts below get an explicit, checksum-pinned ShellCheck version so
+      # the required static verdict does not depend on the runner image.
       #
       # Pinned by version and checksum, like every action here is pinned by SHA,
       # because this runs a downloaded binary. Dependabot's github-actions
@@ -111,6 +111,29 @@ jobs:
           echo "${ACTIONLINT_SHA256}  ${TARBALL}" | sha256sum --check --strict -
           tar -xzf "$TARBALL" actionlint
           ./actionlint -shellcheck= -pyflakes=
+      - name: Installer scripts are ShellCheck clean
+        env:
+          SHELLCHECK_VERSION: 0.11.0
+          SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+        run: |
+          set -euo pipefail
+          TARBALL="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$TARBALL" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${TARBALL}"
+          echo "${SHELLCHECK_SHA256}  ${TARBALL}" | sha256sum --check --strict -
+          tar -xJf "$TARBALL"
+          "./shellcheck-v${SHELLCHECK_VERSION}/shellcheck" -x \
+            scripts/install/install.sh \
+            scripts/install/uninstall.sh \
+            scripts/install/checksum-failure.test.sh \
+            scripts/install/uninstall-posix.test.sh \
+            scripts/install/uninstall-mount-boundary.test.sh \
+            scripts/install/port-conflict.test.sh \
+            scripts/install/stamp-guard.test.sh \
+            scripts/install-skill.sh
+      - name: POSIX uninstaller refuses nested mounts
+        if: runner.os == 'Linux'
+        run: sudo unshare -m sh scripts/install/uninstall-mount-boundary.test.sh --inner
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
@@ -174,6 +197,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Windows installer and uninstaller reparse-point safety
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install/windows-path-safety.test.ps1
+      - name: Windows version-stamp reparse-point safety
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install/version-stamp-reparse.test.ps1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
@@ -443,7 +474,7 @@ jobs:
           chmod +x "$HOME/.local/bin/claude"
           export TOOLSCAN_PATH="$FIXTURE/toolscan.mjs"
 
-          rows=$(node ix-cli/scripts/skill-harnesses.mjs --probe)
+          rows=$(node ix-cli/runtime/skill-harnesses.mjs --probe)
           printf '%s\n' "$rows"
           grep -Fq 'claude|Claude Code|claude|~/.claude|~/.claude/skills|1|toolscan' <<<"$rows"
           grep -Fq 'codex|Codex CLI|codex|~/.codex|~/.codex/skills|0|none' <<<"$rows"
@@ -468,7 +499,8 @@ jobs:
             const claude = byId.get("claude");
             if (claude?.action !== "would-install") throw new Error("claude not would-install in shell report");
             if (claude?.detectedVia !== "toolscan") throw new Error("claude detection source not toolscan in shell report");
-            if (!claude?.dest.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
+            const normalizedDest = claude?.dest?.replaceAll("\\", "/");
+            if (!normalizedDest?.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
             for (const id of ["codex", "agents", "cursor"]) {
               const h = byId.get(id);
               if (h?.action !== "skip") throw new Error(id + " not skipped in shell report");
@@ -550,7 +582,7 @@ jobs:
           cp "$FIXTURE/claude.cmd" "$HOME/.local/bin/claude.cmd"
           export TOOLSCAN_PATH="$FIXTURE/toolscan.mjs"
 
-          rows=$(node ix-cli/scripts/skill-harnesses.mjs --probe)
+          rows=$(node ix-cli/runtime/skill-harnesses.mjs --probe)
           printf '%s\n' "$rows"
           grep -Fq 'claude|Claude Code|claude|~/.claude|~/.claude/skills|1|toolscan' <<<"$rows"
           grep -Fq 'codex|Codex CLI|codex|~/.codex|~/.codex/skills|0|none' <<<"$rows"
@@ -562,21 +594,32 @@ jobs:
 
           install_out=$(bash scripts/install-skill.sh --dry-run)
           printf '%s\n' "$install_out"
-          dest="$HOME/.claude/skills/ix"
-          grep -Fq "would install [claude]: $dest" <<<"$install_out"
+          normalized_install_out=$(printf '%s\n' "$install_out" | tr '\\' '/')
+          grep -Eq '^would install \[claude\]: .*/\.claude/skills/ix$' <<<"$normalized_install_out"
           grep -Fq 'Add --json for a machine-readable report' <<<"$install_out"
           bash scripts/install-skill.sh --help | grep -Fq 'Valid harness ids:'
-          test ! -e "$dest"
+          node -e '
+            const { existsSync } = require("node:fs");
+            const { join } = require("node:path");
+            const dest = join(process.env.HOME, ".claude/skills", "ix");
+            if (existsSync(dest)) throw new Error("dry-run created destination: " + dest);
+          '
 
-          shell_json=$(bash scripts/install-skill.sh --dry-run --json)
+          json_status=0
+          shell_json=$(bash scripts/install-skill.sh --dry-run --json) || json_status=$?
           printf '%s\n' "$shell_json"
+          if [ "$json_status" -ne 0 ]; then
+            echo "::error::skill installer JSON dry-run exited with status $json_status"
+            exit "$json_status"
+          fi
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
             const byId = new Map(r.hosts.map((h) => [h.id, h]));
             const claude = byId.get("claude");
             if (claude?.action !== "would-install") throw new Error("claude not would-install in shell report");
             if (claude?.detectedVia !== "toolscan") throw new Error("claude detection source not toolscan in shell report");
-            if (!claude?.dest.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
+            const normalizedDest = claude?.dest?.replaceAll("\\", "/");
+            if (!normalizedDest?.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
             for (const id of ["codex", "agents", "cursor"]) {
               const h = byId.get(id);
               if (h?.action !== "skip") throw new Error(id + " not skipped in shell report");

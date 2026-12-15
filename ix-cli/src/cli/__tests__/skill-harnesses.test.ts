@@ -25,7 +25,7 @@ type ProbeResult = { present: boolean; via: string };
 
 // @ts-expect-error — no .d.mts by design (review #591): the local interface
 // below is the type contract, and a helper shape change fails here at runtime.
-const helper = (await import("../../../scripts/skill-harnesses.mjs")) as unknown as {
+const helper = (await import("../../../runtime/skill-harnesses.mjs")) as unknown as {
   readHarnesses: () => HarnessRow[];
   probePresent: (
     row: HarnessRow,

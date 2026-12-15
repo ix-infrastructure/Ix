@@ -63,6 +63,9 @@ and the parser smoke test.
 # From the repo root
 python3 .github/scripts/copyright-headers.py   # copyright header on every source file (--fix adds them)
 node ix-cli/scripts/check-links.mjs            # dead links in markdown (--offline skips the URL probes)
+sudo unshare -m sh scripts/install/uninstall-mount-boundary.test.sh --inner # Linux: mount-boundary guard
+./scripts/install/windows-path-safety.test.ps1  # Windows: path-safety fixture
+./scripts/install/version-stamp-reparse.test.ps1 # Windows: reparse-point fixture
 
 cd ix-cli
 npm run lint

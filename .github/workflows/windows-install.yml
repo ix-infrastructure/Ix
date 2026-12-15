@@ -82,6 +82,7 @@ jobs:
         env:
           IX_SKIP_BACKEND: "1"
           IX_VERSION: ${{ inputs.version || '' }}
+          IX_SOURCE_REF: ${{ github.sha }}
         run: |
           $env:IX_HOME = Join-Path $env:RUNNER_TEMP 'ix home'
           # Tolerance for the hand-typed case, not a translation of the tag: the
@@ -179,6 +180,7 @@ jobs:
         shell: pwsh
         env:
           IX_SKIP_BACKEND: "1"
+          IX_SOURCE_REF: ${{ github.sha }}
           IX_VERSION: ${{ inputs.version || '' }}
         run: |
           # Same hand-typed tolerance as the first install — see the note there.
@@ -294,6 +296,7 @@ jobs:
         shell: pwsh
         env:
           IX_SKIP_BACKEND: "1"
+          IX_SOURCE_REF: ${{ github.sha }}
         run: |
           $env:IX_HOME = Join-Path $env:RUNNER_TEMP 'ix home'
           $env:IX_VERSION = $env:BASELINE
