@@ -62,8 +62,8 @@ describe("parseCompassStamp", () => {
 
   /**
    * The numbers `isNewer` was being handed before the marker existed. It says
-   * "upgrade", which is how a compass built from system-compass main at Ix
-   * release time would have been replaced by an older dist build.
+   * "upgrade", which is how a release-bundled Compass would be replaced by a
+   * dist build without the release-source marker.
    */
   it("shows what isNewer alone answers across the two series", () => {
     // The moment ix-compass-dist tags anything above the running Ix version.
