@@ -213,8 +213,9 @@ describe("a target that resolves to nothing", () => {
       error: "unresolved_target",
       message: 'No entity found matching "NothingLikeThis".',
     });
-    expect(search).toHaveBeenCalledTimes(3);
-    expect(search.mock.calls.slice(1).map((c) => c[0])).toEqual(["NothingL", "LikeThis"]);
+    // The exact-name lookup (an index read), the name-only search, and the two fragments.
+    expect(search).toHaveBeenCalledTimes(4);
+    expect(search.mock.calls.slice(2).map((c) => c[0])).toEqual(["NothingL", "LikeThis"]);
   });
 
   it("offers the nearest names for a typo the substring search cannot match", async () => {

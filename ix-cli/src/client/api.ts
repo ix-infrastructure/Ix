@@ -252,10 +252,15 @@ export class IxClient {
 
   async search(
     term: string,
-    opts?: { limit?: number; kind?: string; language?: string; asOfRev?: number; nameOnly?: boolean; workspaceId?: string; systemId?: string; scope?: string; signal?: AbortSignal }
+    opts?: { limit?: number; kind?: string; language?: string; asOfRev?: number; nameOnly?: boolean; exact?: boolean; workspaceId?: string; systemId?: string; scope?: string; signal?: AbortSignal }
   ): Promise<GraphNode[]> {
     return searchResponse(await this.post<unknown>("/v1/search", {
       term,
+      // Only nodes named exactly `term`, case-sensitive, from an index
+      // (Ix-memory#427, capability `search_exact`). An older backend drops
+      // the field and answers the name-only search, so a caller must treat
+      // the answer as a superset and keep its own checks.
+      ...(opts?.exact ? { exact: true } : {}),
       limit: opts?.limit,
       kind: opts?.kind,
       language: opts?.language,
