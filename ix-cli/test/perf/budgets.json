@@ -22,14 +22,14 @@
       "wallMs": 14162
     },
     "context IxClient": {
-      "requests": 106,
-      "bytes": 6221598,
+      "requests": 81,
+      "bytes": 4611211,
       "wallMs": 2214,
       "tolerance": 1.25
     },
     "context --from-issue": {
-      "requests": 118,
-      "bytes": 2959562,
+      "requests": 93,
+      "bytes": 2079552,
       "wallMs": 1356,
       "tolerance": 1.25
     },
