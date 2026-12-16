@@ -1721,10 +1721,21 @@ export async function ingestPathSingleFlight(target: string, opts: PathIngestOpt
   }
 }
 
+/**
+ * What `ix ingest` prints, on stderr, on every run: it is deprecated and will
+ * be removed in a later release. stderr keeps `--format json` output parseable,
+ * and the command still runs and exits as before, so scripts keep working
+ * until the removal.
+ */
+export const INGEST_DEPRECATION_NOTICE =
+  'Warning: `ix ingest` is deprecated and will be removed in a future release. ' +
+  'Use `ix map <root> --full-ingest` for the same full patches (with --force, --lang and --exclude as before), ' +
+  'or `ix map --github owner/repo` for GitHub data.';
+
 export function registerIngestCommand(program: Command): void {
   program
     .command('ingest [path]')
-    .description('Ingest source files or GitHub data into the knowledge graph')
+    .description('Deprecated: use `ix map --full-ingest` or `ix map --github`. Ingest source files or GitHub data into the knowledge graph')
     .option('--path <dir>', 'Path to ingest (alternative to positional argument)')
     .option('--no-recursive', 'Do not recurse into subdirectories (recursive is on by default)')
     .option('--github <owner/repo>', 'Ingest issues, PRs, and commits from a GitHub repository')
@@ -1749,6 +1760,7 @@ export function registerIngestCommand(program: Command): void {
       since?: string; limit: string; format: string; root?: string; debug?: boolean; lang?: string;
       exclude?: string[]; pruneStaleWorkspace?: boolean;
     }) => {
+      process.stderr.write(chalk.yellow(INGEST_DEPRECATION_NOTICE) + '\n');
       const effectivePath = positionalPath ?? opts.path;
       if (opts.github && opts.pruneStaleWorkspace) {
         console.error('Error: --prune-stale-workspace applies to a path ingest, not --github.');

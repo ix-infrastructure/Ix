@@ -65,7 +65,17 @@ These commands combine several graph queries into one bounded answer. Reach for 
 |---|---|---|
 | `ix map [path]` | Map a repository | `ix map .` |
 | `ix watch` | Re-map on every change | `ix watch` |
-| `ix ingest [path]` | Ingest files, or GitHub data | `ix ingest --github owner/repo --limit 50` |
+| `ix map --github owner/repo` | Add a repository's issues, PRs and commits | `ix map --github owner/repo --limit 50` |
+| `ix ingest [path]` | Deprecated: use `ix map --full-ingest` or `ix map --github` | `ix map . --full-ingest --force` |
+
+`ix map` sends files, symbols and edges. `ix map --full-ingest` also sends the chunks that search, read and explain
+use for source text, and the claims the conflict checks use; that is what `ix ingest` sent. Each run is
+incremental, so add `--force` to rewrite files unchanged since the last map. `--lang <langs>` and `--exclude <glob>`
+map only some files, and a filtered run never deletes the files it left out. `--github owner/repo` adds GitHub data
+instead of mapping code; it takes `--token`, `--since` (default: 30 days ago) and `--limit` (per category, default
+50). `--force`, `--full-ingest`, `--lang` and `--exclude` need a local backend.
+
+`ix ingest` still works and prints a deprecation warning on stderr. It will be removed in a future release.
 
 `ix ingest <path>` writes to the workspace the path belongs to: the registered workspace containing it, else its
 git repository. A file or directory inside that workspace refreshes just that part of it, and the rest of the

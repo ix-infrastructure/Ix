@@ -118,9 +118,34 @@ export async function resolveMapScope(
   return { full, workspaceId: effectiveSystemId ? undefined : resolveWorkspaceId(cwd), systemId: effectiveSystemId };
 }
 
-/** Watch opts into full patches; ordinary `ix map` keeps its topology-only ingest. */
-export function mapModeForIngest(raw = process.env.IX_MAP_FULL_INGEST): boolean {
-  return raw !== "1";
+/**
+ * Whether an ingest sends topology only (no chunks, no claims). `ix map
+ * --full-ingest` and watch (IX_MAP_FULL_INGEST=1) send full patches, which is
+ * what `ix ingest` always sent; an ordinary `ix map` keeps topology only.
+ */
+export function mapModeForIngest(raw = process.env.IX_MAP_FULL_INGEST, fullIngest = false): boolean {
+  return !fullIngest && raw !== "1";
+}
+
+/**
+ * The flags of this run that a map already holding the workspace would not
+ * apply: it reruns a plain incremental ingest for a run that coalesces into it
+ * (see `rerunIfRequested`), so such a run is refused instead of dropped.
+ */
+export function flagsACoalescedMapWouldDrop(opts: { pruneStaleWorkspace?: boolean; force?: boolean; fullIngest?: boolean; lang?: string; exclude?: string[] }): string[] {
+  const flags: string[] = [];
+  if (opts.pruneStaleWorkspace) flags.push("--prune-stale-workspace");
+  if (opts.force) flags.push("--force");
+  if (opts.fullIngest) flags.push("--full-ingest");
+  if (opts.lang) flags.push("--lang");
+  if ((opts.exclude ?? []).length > 0) flags.push("--exclude");
+  return flags;
+}
+
+/** Why `ix map --github` cannot take these options, or null when it can. */
+export function githubMapMisuse(pathArg: string | undefined, opts: { pruneStaleWorkspace?: boolean; force?: boolean; fullIngest?: boolean; lang?: string; exclude?: string[] }): string | null {
+  if (!pathArg && flagsACoalescedMapWouldDrop(opts).length === 0) return null;
+  return "--github adds GitHub data; it does not take a path, --force, --full-ingest, --lang, --exclude or --prune-stale-workspace.";
 }
 
 // The `/v1/map` response types live with the client; exported from here as well,
@@ -429,6 +454,7 @@ export function registerMapCommand(program: Command): void {
     .option("--silent", "Suppress all output except a one-line summary (useful for LLM hooks)")
     .option("--prune-stale-workspace", "Re-key a workspace whose registered id is not its path-derived id, and delete the old id's graph after a clean ingest. Loopback endpoints only -- and loopback is the URL, not ownership: never use it through a tunnel or proxy to a shared backend")
     .option("--force", "Re-parse and re-send every file even if unchanged (useful after parser upgrades)")
+    .option("--full-ingest", "Send full patches with chunks and claims, as `ix ingest` did (ix map otherwise sends files, symbols and edges only)")
     .option("--lang <langs>", "Comma-separated languages to include (e.g. cpp,c or typescript). Aliases: c++=cpp, c#=csharp, py=python, ts=typescript, js=javascript")
     .option(
       "--exclude <glob>",
@@ -483,6 +509,12 @@ Advanced:
 
   --force   Re-parse and re-send every file, even ones unchanged since the
             last map. Use after a parser upgrade.
+  --full-ingest
+            Send full patches: the chunks that search, read and explain use for
+            source text, and the claims the conflict checks use. This is what
+            \`ix ingest\` sent and what \`ix watch\` sends. A plain \`ix map\`
+            sends files, symbols and edges only. Add --force to rewrite files
+            that are unchanged since a topology-only map.
   --lang, --exclude
             Map only some files. A filtered run never deletes the files it
             left out from the graph.
@@ -506,18 +538,20 @@ Examples:
   ix map . --full --verbose
   ix map --prune-stale-workspace
   ix map . --force
+  ix map . --full-ingest --force
   ix map ./rocksdb --lang cpp,c
   ix map . --exclude 'vendor/**'
   ix map --github owner/repo --since 2026-01-01 --limit 20`
     )
     .action(async (pathArg: string | undefined, opts: MapCommandOpts & { github?: string; token?: string; since?: string; limit: string }) => {
       if (opts.github) {
-        if (pathArg || opts.pruneStaleWorkspace || opts.force || opts.lang || (opts.exclude ?? []).length > 0) {
-          console.error(chalk.red("Error:"), "--github adds GitHub data; it does not take a path, --force, --lang, --exclude or --prune-stale-workspace.");
+        const misuse = githubMapMisuse(pathArg, opts);
+        if (misuse) {
+          console.error(chalk.red("Error:"), misuse);
           process.exitCode = 1;
           return;
         }
-        await ingestGitHub({ ...opts, format: opts.format === "silent" ? "json" : opts.format });
+        await ingestGitHub({ ...opts, format: (opts.silent || opts.format === "silent") ? "json" : opts.format });
         return;
       }
       const held: HeldMap = {};
@@ -1018,7 +1052,7 @@ function formatRegionLine(region: MapRegion, verbose: boolean, depth = 0): strin
 /** What a map that ran holds when it finishes: the workspace whose lock it took. */
 interface HeldMap { root?: string; local?: boolean }
 
-type MapCommandOpts = { format: string; level?: string; minConfidence: string; maxItems: string; allItems?: boolean; sort: string; graph?: boolean; list?: boolean; full?: boolean; remap?: boolean; verbose?: boolean; silent?: boolean; pruneStaleWorkspace?: boolean; force?: boolean; lang?: string; exclude?: string[] };
+type MapCommandOpts = { format: string; level?: string; minConfidence: string; maxItems: string; allItems?: boolean; sort: string; graph?: boolean; list?: boolean; full?: boolean; remap?: boolean; verbose?: boolean; silent?: boolean; pruneStaleWorkspace?: boolean; force?: boolean; fullIngest?: boolean; lang?: string; exclude?: string[] };
 
 async function runMapCommand(pathArg: string | undefined, opts: MapCommandOpts, held: HeldMap): Promise<void> {
   let cwd: string;
@@ -1058,9 +1092,11 @@ async function runMapCommand(pathArg: string | undefined, opts: MapCommandOpts, 
   // process exit (see single-flight.ts) and a stale lock from a crashed map
   // is stolen, so this never wedges.
   const mapLock = acquireMapLock(cwd, `ix map ${cwd}`);
-  if (!mapLock && opts.pruneStaleWorkspace) {
-    // The holder would not prune: coalescing would drop the request silently.
-    const msg = "Another ix map is running for this workspace; run ix map --prune-stale-workspace again once it finishes.";
+  const dropped = flagsACoalescedMapWouldDrop(opts);
+  if (!mapLock && dropped.length > 0) {
+    // The holder would not prune, force, filter or send full patches for this
+    // run: coalescing would drop the request silently.
+    const msg = `Another ix map is running for this workspace; run ix map ${dropped.join(" ")} again once it finishes.`;
     if (opts.format === "json") printJson({ error: "map_in_progress", message: msg });
     else if (opts.format === "llm") console.log(llmError("map_in_progress", msg));
     else console.error(chalk.red("Error:"), msg);
@@ -1145,8 +1181,8 @@ async function runMapCommand(pathArg: string | undefined, opts: MapCommandOpts, 
       return;
     }
   }
-  if (cloudReady && (opts.force || opts.lang || (opts.exclude ?? []).length > 0)) {
-    emitError("--force, --lang and --exclude run against a local backend only; the active backend is remote. Nothing was changed.");
+  if (cloudReady && (opts.force || opts.fullIngest || opts.lang || (opts.exclude ?? []).length > 0)) {
+    emitError("--force, --full-ingest, --lang and --exclude run against a local backend only; the active backend is remote. Nothing was changed.");
     process.exitCode = 1;
     return;
   }
@@ -1177,7 +1213,7 @@ async function runMapCommand(pathArg: string | undefined, opts: MapCommandOpts, 
         format: (machineFormat || silent) ? "json" : "text",
         printSummary: false,
         suppressOutput: true,
-        mapMode: mapModeForIngest(),
+        mapMode: mapModeForIngest(process.env.IX_MAP_FULL_INGEST, opts.fullIngest === true),
         deadlineSignal,
         // `ix map` has no --debug, so the per-file `[commit error] <uri>`
         // detail was unreachable from the command that produced the
