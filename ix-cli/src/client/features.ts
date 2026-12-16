@@ -46,6 +46,7 @@ export type BackendFeature =
   | "searchScope"
   | "bulkDeletes"
   | "batchNodes"
+  | "nodesByFile"
   | "degree"
   | "databaseHealth"
   | "stitch"
@@ -101,6 +102,15 @@ export const BACKEND_FEATURES: Readonly<Record<BackendFeature, BackendFeatureSpe
     missingStatuses: [404, 405, 501],
     fallback: "the same-hash orphan sweep turns itself off for the run; `ix explain` reads its callees one entity at a time (src/cli/explain/facts.ts)",
     fallbackAt: "src/cli/commands/ingest.ts",
+  },
+  nodesByFile: {
+    label: "nodes of several files in one read",
+    surface: "POST /v1/nodes/by-file",
+    // Not in a release yet: record the first one that has it.
+    since: null,
+    missingStatuses: [404, 405, 501],
+    fallback: "`ix verify` lists each file's nodes one kind at a time",
+    fallbackAt: "src/cli/verify.ts",
   },
   degree: {
     label: "degree counts",
