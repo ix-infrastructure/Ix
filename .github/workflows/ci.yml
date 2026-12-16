@@ -133,6 +133,41 @@ jobs:
       # so enforcing on touched files would force full-file reformats and conflict
       # with in-flight branches. Adopt via a dedicated one-shot reformat later.
 
+  # Advisory: installs the *latest published* release, so a broken release
+  # would otherwise block every PR here — including the one that fixes it.
+  # `ci-success` therefore does not depend on this job. It still runs on every
+  # PR to exercise the action on Linux, macOS and Windows.
+  setup-ix-smoke:
+    name: Set up Ix smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-2022]
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        if: runner.os == 'Linux'
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Set up Ix CLI action
+        id: setup-ix
+        uses: ./.github/actions/setup-ix
+        with:
+          version: latest
+      - name: Verify Ix CLI is on PATH
+        run: ix --version
+      - name: Verify CLI version matches action output
+        env:
+          EXPECTED_VERSION: ${{ steps.setup-ix.outputs.version }}
+        run: |
+          node -e 'const {execSync}=require("node:child_process"); const actual=execSync("ix --version",{encoding:"utf8"}).trim(); const expected=process.env.EXPECTED_VERSION; if(actual!==expected) throw new Error("expected ix "+expected+", got "+actual); console.log("Installed ix "+actual);'
+
   # ── Cross-platform test matrix ───────────────────────────────────────────
   # Every OS the CLI ships to, on the release Node (22) plus the next major (24).
   # The tree-sitter runtime and most grammars ship prebuilt binaries. A grammar
