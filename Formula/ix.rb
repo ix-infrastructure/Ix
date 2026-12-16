@@ -3,8 +3,8 @@
 class Ix < Formula
   desc "Persistent memory for LLM systems — CLI for the Ix knowledge graph"
   homepage "https://github.com/ix-infrastructure/Ix"
-  url "https://github.com/ix-infrastructure/Ix/archive/refs/tags/v0.14.0.tar.gz"
-  sha256 "d15c309995215746f6714253a9506accea27bc5e853d67ac41d44211a89ede09"
+  url "https://github.com/ix-infrastructure/Ix/archive/refs/tags/v0.15.0.tar.gz"
+  sha256 "d8504bae4bd522f44f1f10cf72b191168a1bd45ccb13ecbcc1373810687fe433"
   license "Apache-2.0"
   head "https://github.com/ix-infrastructure/Ix.git", branch: "main"
 
