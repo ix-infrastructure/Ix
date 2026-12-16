@@ -123,9 +123,9 @@ The rules of this seam:
 
 ## Ingest: from a file to graph patches
 
-`ix map` (`ix-cli/src/cli/commands/map.ts`) is the one way into the graph. It
-calls `ingestFiles()` in `ix-cli/src/cli/commands/ingest.ts` (the ingest
-pipeline; there is no separate `ix ingest` command). In order, it:
+`ix map` (`ix-cli/src/cli/commands/map.ts`) and `ix ingest`
+(`ix-cli/src/cli/commands/ingest.ts`) both end in `ingestFiles()` in
+`ingest.ts`. In order, it:
 
 1. **Discovers files.** `ix-cli/src/cli/file-discovery.ts` is the one
    implementation used by map, ingest, watch and status: `git ls-files` in a
@@ -249,12 +249,26 @@ directly rather than `npm run build`. Missing from one path, it fails only on
 that kind of install.
 
 The release (`.github/workflows/release.yml`) runs when a `v*` tag is pushed.
-It builds the CLI and `core-ingestion` on a native runner per platform,
-because the tree-sitter bindings are compiled from source, stamps the version
-from the tag, packages one archive per platform with checksums and an SBOM,
-creates the GitHub release, and opens a pull request that updates the Homebrew
-formula. On a pull request that touches packaging it runs as a dry run with
-nothing published. Versions in the repository are not bumped by hand.
+It builds the CLI and `core-ingestion` on a native runner per platform, stamps
+the version from the tag, packages one archive per platform with checksums and
+an SBOM, creates the GitHub release, and opens a pull request that updates the
+Homebrew formula. On a pull request that touches packaging it runs as a dry run
+with nothing published. Versions in the repository are not bumped by hand.
+
+Most tree-sitter packages are not compiled at install time: the `tree-sitter`
+runtime and nearly every grammar ship prebuilt binaries (`prebuilds/`) for
+darwin-arm64, darwin-x64, linux-arm64, linux-x64, win32-arm64 and win32-x64,
+and node-gyp-build loads the one for the running platform. Two optional grammars
+are the exceptions. `tree-sitter-kotlin` ships no prebuilds, so `npm ci`
+compiles it on every platform. `tree-sitter-sas` ships prebuilds for
+darwin-arm64, darwin-x64 and linux-x64 only, so on linux-arm64 and Windows it
+is compiled too. When that compile fails, npm drops the optional grammar and
+files in that language are not parsed (`ix doctor` names it). These compiled
+grammars are why each platform still builds on its own runner. Because the
+archive copies `core-ingestion/node_modules` whole, every archive also carries
+the prebuilds for the other platforms and the grammars' C sources, which are
+unused at run time. `ix-cli/scripts/check-language-docs.test.mjs` records which
+packages lack a prebuild and fails when a dependency update changes that.
 
 ## Tests and CI
 

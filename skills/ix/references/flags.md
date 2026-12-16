@@ -1,9 +1,14 @@
 # Ix Flag Reference
 
-Every flag the OSS CLI registers, per command. Load this when you need a flag
-that [commands.md](commands.md) does not show — that file routes a *goal* to a
-command and stays deliberately short, and the flags that shape the answer live
-here.
+Every flag the OSS CLI registers, per command. [commands.md](commands.md)
+routes a *goal* to a command and stays deliberately short; the flags that shape
+the answer live here.
+
+This file is about 18,000 tokens, so search it rather than load it. For one
+command, `ix <command> --help` prints the same flags, values and defaults in a
+few hundred tokens. What only this file has is
+[Flags with behaviour worth knowing](#flags-with-behaviour-worth-knowing):
+search that section for the flag you are about to use.
 
 Generated from the registered command tree, not written by hand:
 
@@ -104,12 +109,21 @@ surfaces (#575).
   first level is complete before the second begins. (The walk
   used to be depth-first, and could spend the whole cap down its first
   branch.) A walk the cap does not cut is the same tree it always was.
-- **`ix map` is the only way into the graph.** There is no `ix ingest`: its
-  flags moved to `ix map` (`--force`, `--lang`, `--exclude`, and `--github` with
-  `--token`, `--since` and `--limit`). A `--lang` or `--exclude` run never deletes
-  the files it left out. `--github` adds GitHub data and maps no code.
-- **A registered `workspace_id` is never re-keyed on its own.** `ix map` uses
-  the id `config.yaml` registers for a root, even when it differs
+- **`ix ingest <path>` writes to the workspace the path belongs to** -- the
+  registered workspace containing it, else its git repository -- and a file or
+  directory inside it refreshes just that part, leaving the rest of the
+  workspace alone. Only a directory in no workspace and no repository becomes
+  a workspace of its own (never the default); a loose file there is ingested
+  but registers nothing, so `ix read` cannot open its neighbours.
+- **`ix ingest <path>` coalesces with a running `ix map` or `ix ingest` of the
+  same workspace**, as `ix map` does: it does not run beside the holder, asks
+  it for one more pass, and exits 0 (or `IX_MAP_COALESCE_EXIT_CODE`). With
+  `--format json` it prints `{"coalesced": true, "workspace": <root>}`. The
+  holder runs the extra pass before it exits: `ix map` re-ingests the
+  workspace, and so does `ix ingest` once the workspace has a baseline
+  (otherwise it re-ingests only its own path).
+- **A registered `workspace_id` is never re-keyed on its own.** `ix map` and
+  `ix ingest` use the id `config.yaml` registers for a root, even when it differs
   from the id the root's absolute path derives (sha256 of `repo:<path>`, 8 hex
   chars) -- a team sharing one graph from clones at different paths, or a tool
   that keys on the id, pins it on purpose. The mismatch is one stderr warning
@@ -141,7 +155,7 @@ surfaces (#575).
     member's path-derived id, so a pinned id on the system root does not apply
     to them. A repo mapped both on its own (under a pinned id) and as a member of
     a system (under its path id) is therefore stored twice.
-- **`ix map` honours `--exclude <glob>` and a `.ixignore` at the workspace
+- **`ix ingest` honours `--exclude <glob>` and a `.ixignore` at the workspace
   root**, matched relative to that root. A deliberate subset of `.gitignore`: `#` comments, `*`, `?`, `**`, a
   leading `/` to anchor at the root, a trailing `/` for directories only, and a
   bare name matching at any depth. **No** `!` negation and no character
@@ -261,6 +275,17 @@ through a superclass or interface follow the direct ones, tagged
 | `--quiet` | — | off | Drop headers, section titles and advisory hints |
 | `--fields` | `<list>` | — | Keep only these fields on each row, in this order (e.g. `name,path,lines`) |
 
+### `ix capabilities`
+
+What this installed CLI supports, for a plugin or script to read before it calls anything else. Needs no backend, and a missing or corrupt config cannot make it fail; Ix Pro is resolved, never loaded or initialized (in any form of the command, including its help), so it is not a Pro command run as a probe. `ix capabilities --format json` (with or without `--pretty`) is answered before the command tree loads and reads no config. Without an explicit `--format`, the output format defaults from `IX_FORMAT` or the config file like any other command, so pass `--format json` when a script parses it. It prints `{"schema":"ix-capabilities/1","version":"<semver>","pro":{"available":<bool>,"state":"absent|installed|broken"},"hooks":["claude-post-edit","auto-map"]}`. `version` is what `ix --version` prints and `hooks` lists the `ix hook` subcommands. `pro.available` is true only when `state` is `installed`; `broken` means the package is there but its entry point does not resolve, or resolves to a file that is missing (`ix upgrade` reinstalls it). `installed` comes from module resolution alone, so a Pro that resolves but then fails to initialize still reports `installed`: the next Pro command exits 1 with "could not initialize", and a plugin should treat that as Pro unavailable until `ix upgrade` reinstalls it. Ask again once per session instead of caching the answer across sessions: it is cheap (no backend, no config, Pro not loaded), and installing, breaking or repairing Ix Pro changes `pro.state` without touching the `ix` executable, so a cache keyed on the resolved `ix` path or its modification time goes stale. New fields may appear; a breaking change changes `schema`. Exits 0 whenever it answers.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--format` | `text\|json\|llm` | `text` | Output format — see [output-formats.md](output-formats.md) |
+| `--pretty` | — | off | Indent JSON output; the default only when stdout is a terminal |
+| `--quiet` | — | off | Accepted for consistency; there are no headers or hints to drop |
+| `--fields` | `<list>` | — | Accepted for consistency; the answer is one object, not rows |
+
 ### `ix config`
 
 Show or update Ix configuration.
@@ -355,6 +380,9 @@ Build a bounded, deterministic context bundle for a symbol, file, or entity (or 
 ### `ix depends <symbol>`
 
 Show upstream dependents of the given entity (full tree by default).
+Follows `CALLS`, `IMPORTS`, `REFERENCES` and `EXTENDS` edges inward. `EXTENDS`
+carries `implements` too, so a class's subclasses and implementers both show
+as `extended_by`.
 
 | Flag | Value | Default | Effect |
 |---|---|---|---|
@@ -482,9 +510,9 @@ Explain an entity — infers role, importance, and structural context.
 
 Additional help topics. With no topic, prints the top-level help. `workflows`
 (or `workflow`) and `advanced` are prose topics; any other topic is looked up as
-a registered command and shows that command's help. The retired plurals `goals`
-and `bugs` forward to `goal` and `bug` — but that only pays off with Ix Pro
-installed. On OSS both are `registerProStubs` placeholders carrying no
+a registered command and shows that command's help. The retired plurals `goals`,
+`bugs` and `plans` forward to `goal`, `bug` and `plan` — but that only pays off with Ix Pro
+installed. On OSS all three are `registerProStubs` placeholders carrying no
 subcommands, so `ix help bugs` prints `Usage: ix bug [options] [args...]` and
 its `-h` line, and nothing about `ix bug list`. An unrecognised topic exits
 non-zero.
@@ -584,6 +612,29 @@ Show what the given entity imports.
 | `--quiet` | — | off | Drop headers, section titles and advisory hints |
 | `--fields` | `<list>` | — | Keep only these fields on each row, in this order (e.g. `name,path,lines`) |
 
+### `ix ingest [path]`
+
+Ingest source files or GitHub data into the knowledge graph.
+
+| Flag | Value | Default | Effect |
+|---|---|---|---|
+| `--path` | `<dir>` | — | Path to ingest (alternative to positional argument) |
+| `--no-recursive` | — | on | Do not recurse into subdirectories (recursive is on by default) |
+| `--github` | `<owner/repo>` | — | Ingest issues, PRs, and commits from a GitHub repository |
+| `--token` | `<pat>` | — | GitHub personal access token |
+| `--since` | `<date>` | — | Only fetch items updated after this date (ISO 8601) |
+| `--limit` | `<n>` | `50` | Max items per category (default 50) |
+| `--force` | — | off | Force re-ingest even if files are unchanged (useful after parser upgrades) |
+| `--format` | `text\|json\|llm` | `text` | Output format — see [output-formats.md](output-formats.md) |
+| `--pretty` | — | off | Indent JSON output; the default only when stdout is a terminal |
+| `--quiet` | — | off | Drop headers, section titles and advisory hints |
+| `--fields` | `<list>` | — | Keep only these fields on each row, in this order (e.g. `name,path,lines`) |
+| `--root` | `<dir>` | — | Workspace root directory |
+| `--debug` | — | `false` | Show phase timing breakdown |
+| `--lang` | `<langs>` | — | Comma-separated languages to include (e.g. cpp,c or typescript). Aliases: c++=cpp, c#=csharp, py=python, ts=typescript, js=javascript |
+| `--exclude` | `<glob>` | — | Exclude paths matching this glob (repeatable; same syntax as `.ixignore`) |
+| `--prune-stale-workspace` | — | off | Re-key a workspace whose registered id is not its path-derived id, and delete the old id's graph after a clean ingest. Loopback endpoints only -- and loopback is the URL, not ownership: never use it through a tunnel or proxy to a shared backend |
+
 ### `ix init`
 
 (deprecated) Initialize Ix — use ix map . instead.
@@ -655,13 +706,6 @@ Map the architectural hierarchy of a codebase.
 | `--verbose` | — | off | Show raw confidence/crosscut scores and signals, plus per-file ingest diagnostics (including why a patch failed to commit) |
 | `--silent` | — | off | Suppress all output except a one-line summary (useful for LLM hooks) |
 | `--prune-stale-workspace` | — | off | Re-key a workspace whose registered id is not its path-derived id, and delete the old id's graph after a clean ingest. Loopback endpoints only -- and loopback is the URL, not ownership: never use it through a tunnel or proxy to a shared backend |
-| `--force` | — | off | Re-parse and re-send every file even if unchanged (useful after parser upgrades) |
-| `--lang` | `<langs>` | — | Comma-separated languages to include (e.g. cpp,c or typescript). Aliases: c++=cpp, c#=csharp, py=python, ts=typescript, js=javascript |
-| `--exclude` | `<glob>` | — | Exclude paths matching this glob (repeatable; same syntax as `.ixignore`) |
-| `--github` | `<owner/repo>` | — | Add issues, PRs and commits from a GitHub repository to the graph (does not map code) |
-| `--token` | `<pat>` | — | GitHub personal access token (with --github) |
-| `--since` | `<date>` | — | With --github: only fetch items updated after this date (ISO 8601; default 30 days ago) |
-| `--limit` | `<n>` | `50` | With --github: max items per category |
 
 ### `ix mcp`
 
@@ -868,6 +912,11 @@ Detect architecture smells in the codebase.
 | `--limit` | `<n>` | 50 (text/llm); all (json) | Max candidates, highest confidence first; 0 = all, unfiltered. Otherwise non-source orphan files (docs, templates, data) are dropped before the cut. With `--list`, caps the stored claims (all when omitted) |
 | `--wait` | `<seconds>` | 20 (json/llm); 300 (text) | How long to wait for a fresh analysis, at most 300 (the HTTP client stops waiting for an answer after 5 minutes). `IX_SMELLS_WAIT` (whole seconds, capped at 300; ignored under MCP) sets it too; the flag wins. Past it, or when the backend refuses to run analysis (403), the stored results are shown instead, marked stale (exit 0); with none stored, the error stands (exit 1). Text prints a progress line on stderr every 10 s when stderr is a terminal. `--wait 120` restores the 2-minute wait json/llm had before |
 
+`file` is a basename. `--format json` also gives each candidate's `path` when
+the backend can read the file's node: relative to the current directory when
+the file is inside it, otherwise `~/...` or absolute. Filter by directory on
+`path` (a substring match), not on `file`.
+
 A stale answer is the stored claims shaped as a fresh run's output (`file`,
 `smell`, `confidence`, `signals` per candidate, plus the claim's `entity_id`),
 with the same non-source filter, ranking and cap. JSON adds `stale: true`,
@@ -949,7 +998,8 @@ Fast lexical/text search across the codebase (uses ripgrep).
 
 ### `ix trace <symbol>`
 
-Follow how it connects.
+Follow how it connects. With no `--kind`, walks `CALLS`, `IMPORTS`,
+`REFERENCES`, `EXTENDS` (which carries `implements`) and `CONTAINS`.
 
 | Flag | Value | Default | Effect |
 |---|---|---|---|

@@ -68,8 +68,9 @@ describe("the root help built from the manifest", () => {
   const EXPECTED_OSS_HELP = `ix — System Intelligence CLI
 
 Start:
-  map [path]            Map system (add --github for GitHub data)
+  map [path]            Map system
   watch                 Watch changes
+  ingest [path]         Ingest files or GitHub data
   config                Update config
 
 Understand:
@@ -106,6 +107,7 @@ System:
   status                Check status
   stats                 Show stats
   doctor                Diagnose issues
+  capabilities          What this CLI supports
   verify                Compare graph to a re-parse
   mcp [install|doctor]  Serve agent tools over MCP
   install               Install the Ix skill into agent harnesses
@@ -145,19 +147,22 @@ describe("choiceOption", () => {
     return root;
   }
 
-  it("declares the option with its default, and leaves the choices to the OSS setup", () => {
+  it("declares its choices and default where the option is declared", () => {
     const root = program();
     const option = root.commands[0].options[0];
     expect(option.defaultValue).toBe("a");
-    expect(option.argChoices).toBeUndefined();
+    expect(option.argChoices).toEqual(["a", "b"]);
     applyOssSetup(root);
     expect(option.argChoices).toEqual(["a", "b"]);
   });
 
-  it("is enforced once the OSS setup has run", async () => {
-    const root = program().exitOverride();
-    root.commands[0].exitOverride().configureOutput({ writeErr: () => {} });
-    applyOssSetup(root);
-    await expect(root.parseAsync(["node", "ix", "pick", "--mode", "c"])).rejects.toThrow(/Allowed choices are a, b/);
+  it("is enforced from its declaration, with or without the OSS setup", async () => {
+    for (const setup of [false, true]) {
+      const root = program().exitOverride();
+      root.commands[0].exitOverride().configureOutput({ writeErr: () => {} });
+      if (setup) applyOssSetup(root);
+      await expect(root.parseAsync(["node", "ix", "pick", "--mode", "c"]))
+        .rejects.toThrow(/Allowed choices are a, b/);
+    }
   });
 });

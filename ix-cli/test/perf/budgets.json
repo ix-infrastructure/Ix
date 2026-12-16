@@ -2,13 +2,13 @@
   "fixture": "perf-fixture",
   "budgets": {
     "map (fresh)": {
-      "requests": 9,
+      "requests": 10,
       "bytes": 940272,
       "wallMs": 16221
     },
     "map (no-op)": {
       "requests": 6,
-      "bytes": 1017,
+      "bytes": 1458,
       "wallMs": 448
     },
     "map (one-line TS edit)": {

@@ -60,6 +60,11 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
     load: async () => (await import("../commands/query.js")).registerQueryCommand,
   },
   {
+    names: ["ingest"],
+    load: async () => (await import("../commands/ingest.js")).registerIngestCommand,
+    help: [{ usage: "ingest [path]", summary: "Ingest files or GitHub data" }],
+  },
+  {
     names: ["search"],
     load: async () => (await import("../commands/search.js")).registerSearchCommand,
     help: [{ usage: "search <term>", summary: "Search system" }],
@@ -191,7 +196,7 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
   {
     names: ["map"],
     load: async () => (await import("../commands/map.js")).registerMapCommand,
-    help: [{ usage: "map [path]", summary: "Map system (add --github for GitHub data)" }],
+    help: [{ usage: "map [path]", summary: "Map system" }],
   },
   {
     names: ["smells"],
@@ -267,6 +272,11 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
     load: async () => (await import("../commands/verify.js")).registerVerifyCommand,
     help: [{ usage: "verify", summary: "Compare graph to a re-parse" }],
   },
+  {
+    names: ["capabilities"],
+    load: async () => (await import("../commands/capabilities.js")).registerCapabilitiesCommand,
+    help: [{ usage: "capabilities", summary: "What this CLI supports" }],
+  },
 ];
 
 /**
@@ -276,7 +286,7 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
  * the same set of names, so a help line left out of every section fails CI.
  */
 export const ROOT_HELP_SECTIONS: readonly { readonly title: string; readonly commands: readonly string[] }[] = [
-  { title: "Start", commands: ["map", "watch", "config"] },
+  { title: "Start", commands: ["map", "watch", "ingest", "config"] },
   {
     title: "Understand",
     commands: ["context", "search", "text", "locate", "explain", "impact", "overview", "read", "around", "smells"],
@@ -290,6 +300,6 @@ export const ROOT_HELP_SECTIONS: readonly { readonly title: string; readonly com
   },
   {
     title: "System",
-    commands: ["status", "stats", "doctor", "verify", "mcp", "install", "docker", "view", "reset", "savings", "upgrade"],
+    commands: ["status", "stats", "doctor", "capabilities", "verify", "mcp", "install", "docker", "view", "reset", "savings", "upgrade"],
   },
 ];

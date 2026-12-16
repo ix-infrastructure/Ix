@@ -11,12 +11,13 @@ import { IxClient } from "../../client/api.js";
 import { createClient } from "../../client/factory.js";
 
 import { absoluteFromSourceUri, isReadablePath, resolveWorkspaceRoot } from "../config.js";
-import { resolveFileOrReport, printResolved, type ResolvedEntity } from "../resolve.js";
+import { displayNameOf, resolveFileOrReport, printResolved, type ResolvedEntity } from "../resolve.js";
 import { formatDiff, relativePath, printJson } from "../format.js";
 import { llmLine } from "../llm.js";
 import { reportFailure } from "../ui.js";
 import { formatOption, kindOption, pathOption, pickOption, STRICT_AMBIGUOUS_HELP, strictOption } from "../options.js";
 import { resolveWorkspaceId } from "../bootstrap.js";
+import { parseLimit } from "../paging.js";
 
 /**
  * The most changes the backend returns in one diff (`/v1/diff` clamps `limit`
@@ -40,7 +41,7 @@ export function diffWorkspaceScope(all: boolean | undefined, cwd = process.cwd()
 /** The `limit` to send: the backend's maximum for `--full`, else `--limit` or the server default. */
 export function diffRequestLimit(opts: { full?: boolean; limit?: string }): number | undefined {
   if (opts.full) return DIFF_MAX_LIMIT;
-  return opts.limit ? parseInt(opts.limit, 10) : undefined;
+  return opts.limit ? parseLimit(opts.limit) : undefined;
 }
 
 /** The text-mode line over a truncated diff. */
@@ -685,7 +686,7 @@ export function registerDiffCommand(program: Command): void {
                 },
               });
             } else {
-              const name = resolved.name ?? fileUri;
+              const name = displayNameOf(resolved) ?? fileUri;
               console.log(chalk.yellow(`${name} modified (${changeCount} textual changes — not captured by parser)`));
               console.log(chalk.dim("  Use --content to see full diff."));
             }

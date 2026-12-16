@@ -4,7 +4,7 @@ import type { Command } from "commander";
 import chalk from "chalk";
 import { IxClient } from "../../client/api.js";
 import { createClient } from "../../client/factory.js";
-import { resolveFileOrReport, printResolved, isRawId } from "../resolve.js";
+import { resolveFileOrReport, printResolved, isRawId, shownTarget } from "../resolve.js";
 import { walkTree, type TreeWalkResult } from "../tree-walk.js";
 import { compactTreeNode, relativePath, printJson } from "../format.js";
 import { llmLine, llmShortId } from "../llm.js";
@@ -17,8 +17,9 @@ export interface DependencyNode {
   name: string;
   kind: string;
   resolved: boolean;
-  relation: "called_by" | "imported_by" | "referenced_by" | "extended_by" | "implemented_by";
-  sourceEdge: "CALLS" | "IMPORTS" | "REFERENCES" | "EXTENDS" | "IMPLEMENTS";
+  /** `extended_by` covers implementers too: the parser writes `implements` as EXTENDS. */
+  relation: "called_by" | "imported_by" | "referenced_by" | "extended_by";
+  sourceEdge: "CALLS" | "IMPORTS" | "REFERENCES" | "EXTENDS";
   path?: string;
   children: DependencyNode[];
   cycle?: boolean;
@@ -43,8 +44,8 @@ const PREDICATE_META: Record<string, { relation: DependencyNode["relation"]; sou
   CALLS:      { relation: "called_by",      sourceEdge: "CALLS" },
   IMPORTS:    { relation: "imported_by",    sourceEdge: "IMPORTS" },
   REFERENCES: { relation: "referenced_by", sourceEdge: "REFERENCES" },
+  // Subclasses and implementers both: there is no IMPLEMENTS predicate (#1009).
   EXTENDS:    { relation: "extended_by",   sourceEdge: "EXTENDS" },
-  IMPLEMENTS: { relation: "implemented_by", sourceEdge: "IMPLEMENTS" },
 };
 const ALL_DEPENDENCY_PREDICATES = Object.keys(PREDICATE_META);
 
@@ -79,7 +80,7 @@ export async function buildDependencyTree(
     // first. A node whose name is a raw id is a dangling reference nothing
     // can follow, and one with no path costs a `locate` before it can be
     // read; neither should displace a node carrying both. Stable within a
-    // band, and the predicate order (CALLS before IMPLEMENTS) is untouched.
+    // band, and the predicate order (CALLS before EXTENDS) is untouched.
     order: (nodes) => [...nodes].sort((a, b) => nodePriority(a) - nodePriority(b)),
     makeNode: (n, p, { name, resolved, cycle }) => ({
       id: n.id,
@@ -220,8 +221,9 @@ export function registerDependsCommand(program: Command): void {
         // A text-only name's json answer keeps this command's keys, empty.
         textAnswerJson: { semantics: "downstream_dependents", tree: [] },
       };
-      const target = await resolveFileOrReport(client, symbol, resolveOpts, opts.format);
-      if (!target) return;
+      const found = await resolveFileOrReport(client, symbol, resolveOpts, opts.format);
+      if (!found) return;
+      const target = shownTarget(found);
 
       const maxDepth = opts.depth ? parseInt(opts.depth, 10) : DEFAULT_MAX_DEPTH;
       const maxNodes = opts.cap ? parseInt(opts.cap, 10) : MAX_NODES;

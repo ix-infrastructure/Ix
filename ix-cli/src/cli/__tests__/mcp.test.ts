@@ -86,18 +86,16 @@ describe("ix mcp", () => {
     expect(result.tools.map((tool) => tool.name)).toEqual(IX_MCP_TOOL_NAMES);
   });
 
-  it("covers every plugin tool that is not a composite or deprecated", async () => {
+  it("serves the plugin tools that remain, including ix_neighbors", async () => {
     const client = await connect(async () => ({ ok: true, stdout: "ok", stderr: "" }), true);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
 
-    // The union exposed by ix-codex/cursor/gemini/openclaw/opencode-plugin,
-    // less ix_query (deprecated), ix_neighbors and ix_docs_tool (composites of
-    // callers/callees/depends and of overview), and ix_status (gemini's name
-    // for ix_health). ix_decide here is the Pro decision recorder; the
+    // Dropped on purpose: ix_query (deprecated) and ix_docs_tool (a composite
+    // of ix_overview). ix_neighbors is served. ix_status is Gemini's name for
+    // ix_health. ix_decide here is the Pro decision recorder; the
     // openclaw/opencode `ix-decide` pre-edit verdict is a different tool and
-    // is not served (#998, mcp-plugin-consolidation.test.ts). ix_ingest was
-    // removed with `ix ingest`: ix_map is the one way in.
-    for (const tool of ["ix_decide", "ix_health", "ix_locate", "ix_impact"]) {
+    // is not served (#998, mcp-plugin-consolidation.test.ts).
+    for (const tool of ["ix_decide", "ix_ingest", "ix_health", "ix_locate", "ix_impact", "ix_neighbors"]) {
       expect(names).toContain(tool);
     }
   });
@@ -226,7 +224,7 @@ describe("ix mcp", () => {
     const calls: string[][] = [];
     const client = await connect(async (args) => {
       calls.push(args);
-      return { ok: true, stdout: "context target=Widget entities=2\nevidence score=0 kind=target title=Widget", stderr: "" };
+      return { ok: true, stdout: "context target=Widget entities=2\nevidence kind=target title=Widget", stderr: "" };
     });
 
     const result = await client.callTool({
@@ -242,7 +240,7 @@ describe("ix mcp", () => {
     // two copies of a bundle that can run to 20 KB.
     expect(result.structuredContent).toBeUndefined();
     expect(result.content).toEqual([
-      { type: "text", text: "context target=Widget entities=2\nevidence score=0 kind=target title=Widget" },
+      { type: "text", text: "context target=Widget entities=2\nevidence kind=target title=Widget" },
     ]);
   });
 
@@ -447,6 +445,27 @@ describe("ix mcp", () => {
     expect(parsed.candidates).toEqual([{ file: "ix-cli/src/a.ts", smell: "orphan" }]);
   });
 
+  it("ix_smells filters on a candidate's path when it has one: file is only a basename", async () => {
+    const candidates = [
+      { file: "util.ts", path: "app/util.ts", smell: "orphan" },
+      { file: "util.ts", path: "lib/util.ts", smell: "orphan" },
+      { file: "app.ts", path: "lib/app.ts", smell: "orphan" },
+      // No path (an older backend): the basename is all there is to match.
+      { file: "legacy.ts", smell: "orphan" },
+    ];
+    const client = await connect(async () => ({ ok: true, stdout: JSON.stringify({ count: 4, candidates }), stderr: "" }));
+    const filtered = async (path: string) => {
+      const result = await client.callTool({ name: "ix_smells", arguments: { path } });
+      const content = (result as CallToolResult).content[0];
+      return JSON.parse(content?.type === "text" ? content.text : "{}").candidates;
+    };
+
+    expect(await filtered("app")).toEqual([candidates[0], candidates[2]]);
+    expect(await filtered("app/util")).toEqual([candidates[0]]);
+    expect(await filtered("lib/util.ts")).toEqual([candidates[1]]);
+    expect(await filtered("legacy")).toEqual([candidates[3]]);
+  });
+
   it("a stale ix_smells answer goes through the same path filter and limit, stale fields kept", async () => {
     const stale = {
       count: 3,
@@ -473,6 +492,62 @@ describe("ix mcp", () => {
     expect(parsed.candidates).toEqual([stale.candidates[0]]);
     expect(parsed).toMatchObject({ count: 1, shown: 1, truncated: true, stale: true, computed_rev: null });
     expect(parsed.diagnostics).toEqual(stale.diagnostics);
+  });
+
+  it("maps ix_ingest onto the github form the plugins used", async () => {
+    const calls: string[][] = [];
+    const client = await connect(async (args) => {
+      calls.push(args);
+      return { ok: true, stdout: "{}", stderr: "" };
+    });
+
+    await client.callTool({
+      name: "ix_ingest",
+      arguments: { github: "owner/repo", since: "2026-01-01", limit: 25 },
+    });
+
+    expect(calls).toEqual([
+      ["ingest", "--github=owner/repo", "--since=2026-01-01", "--limit=25", "--format=json"],
+    ]);
+  });
+
+  it("rejects simultaneous ix_ingest path and github sources before running the CLI", async () => {
+    const calls: string[][] = [];
+    const client = await connect(async (args) => {
+      calls.push(args);
+      return { ok: true, stdout: "{}", stderr: "" };
+    });
+
+    const result = (await client.callTool({
+      name: "ix_ingest",
+      arguments: { path: "src", github: "owner/repo" },
+    })) as CallToolResult;
+
+    expect(calls).toEqual([]);
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
+    expect(result.content).toEqual([
+      {
+        type: "text",
+        text: JSON.stringify({
+          error: "path and github are mutually exclusive; provide only one",
+          tool: "ix_ingest",
+        }),
+      },
+    ]);
+  });
+
+  it("does not pass --limit when ingesting a local path", async () => {
+    const calls: string[][] = [];
+    const client = await connect(async (args) => {
+      calls.push(args);
+      return { ok: true, stdout: "{}", stderr: "" };
+    });
+
+    await client.callTool({ name: "ix_ingest", arguments: { path: "src" } });
+
+    // --limit is a GitHub paging cap; on a path ingest it is meaningless.
+    expect(calls).toEqual([["ingest", "--format=json", "--", "src"]]);
   });
 
   it("puts positional values behind -- so a leading dash is not read as a flag", async () => {

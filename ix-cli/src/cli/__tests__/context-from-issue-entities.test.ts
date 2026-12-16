@@ -2,7 +2,9 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { buildBundle, clampBudgets, issueBundleSection } from "../commands/context.js";
+import { buildBundle } from "../context/bundle.js";
+import { issueBundleSection } from "../context/issue.js";
+import { clampBudgets } from "../context/options.js";
 import { contextBundleSchema } from "../context-bundle-schema.js";
 import type { GraphNode } from "../../client/types.js";
 import type { ContextFacts, EntityLocation } from "../explain/facts.js";
@@ -453,6 +455,47 @@ describe("issue bundle section, as --from-issue wires it", () => {
     // Starts are boosted within the BM25 order, not forced first (#884): both are ranked, the best one first.
     expect(issue.rankedFiles[0].path).toBe(path);
     expect(issue.rankedFiles.map(f => f.path)).toContain(second.path);
+  });
+
+  it("seeds a class's member callees two hops out, never closer than a direct reference", async () => {
+    const issue = await issueBundleSection({ listByKind: vi.fn(async () => []) }, {
+      text: "expired entries", plan: { bm25: [], unresolved: [], fallback: false },
+      starts: [start], walked: false,
+      neighbourhoods: [{
+        start,
+        facts: {
+          calleeRefs: [callee],
+          memberCalleeRefs: [{ id: "via-member", name: "evict", kind: "function" }, callee],
+        } as unknown as ContextFacts,
+        related: [],
+      }],
+      scope: {},
+    });
+    expect(Object.fromEntries(issue.distances!)).toEqual({ start: 0, near: 1, "via-member": 2 });
+  });
+
+  it("says a file reached through a member's call is that, not one hop away", async () => {
+    const direct = "src/direct.py", viaMember = "src/evict.py";
+    const issue = await issueBundleSection({ listByKind: vi.fn(async () => []) }, {
+      text: "expired entries",
+      plan: { bm25: [{ path: direct, score: 1 }, { path: viaMember, score: 1 }], unresolved: [], fallback: false },
+      starts: [start], walked: false,
+      neighbourhoods: [{
+        start,
+        facts: {
+          calleeRefs: [{ id: "d", name: "load", kind: "function", path: direct }],
+          memberCalleeRefs: [
+            { id: "via-member", name: "evict", kind: "function", path: viaMember },
+            { id: "d", name: "load", kind: "function", path: direct },
+          ],
+        } as unknown as ContextFacts,
+        related: [],
+      }],
+      scope: {},
+    });
+    const reason = (p: string) => issue.rankedFiles.find(f => f.path === p)?.reason;
+    expect(reason(viaMember)).toContain("called by a member of Cache");
+    expect(reason(direct)).toContain("one hop from Cache");
   });
 
   it("lists definitions in the active read scope and reads only tracked files", async () => {

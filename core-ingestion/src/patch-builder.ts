@@ -157,6 +157,12 @@ function deduplicateUpsertEdges(ops: PatchOp[]): PatchOp[] {
  * `ix map` skips files whose mtime or source hash is unchanged, which would
  * keep the old extractor's edges on them, so the ingest baseline records this
  * name and a run that finds a different one re-ingests every file once.
+ *
+ * test-fixtures/extractor-output.json records, under this name, a digest of
+ * the golden output and the lockfile version of every grammar.
+ * patchBuilder.golden.test.ts fails when either changes while the name stays
+ * the same, so a grammar upgrade or an output change cannot ship without a
+ * bump (#964).
  */
 /**
  * Actor stamped on ingestion patches. A kOS cloud backend binds a patch's actor
@@ -170,11 +176,11 @@ export function patchActor(): string {
 }
 
 export function extractorName(): string {
-  return `tree-sitter/1.30`;
+  return `tree-sitter/1.31`;
 }
 
 /** Previous extractor versions — their patches are superseded when re-ingesting. */
-export const PREVIOUS_EXTRACTORS = ['tree-sitter/1.29', 'tree-sitter/1.28', 'tree-sitter/1.27', 'tree-sitter/1.26', 'tree-sitter/1.25', 'tree-sitter/1.24', 'tree-sitter/1.23', 'tree-sitter/1.22', 'tree-sitter/1.21', 'tree-sitter/1.20', 'tree-sitter/1.19', 'tree-sitter/1.18', 'tree-sitter/1.17', 'tree-sitter/1.16', 'tree-sitter/1.15', 'tree-sitter/1.14', 'tree-sitter/1.13', 'tree-sitter/1.12', 'tree-sitter/1.11', 'tree-sitter/1.10', 'tree-sitter/1.9', 'tree-sitter/1.8', 'tree-sitter/1.7', 'tree-sitter/1.6', 'tree-sitter/1.5', 'tree-sitter/1.4', 'tree-sitter/1.3', 'tree-sitter/1.2', 'tree-sitter/1.1'];
+export const PREVIOUS_EXTRACTORS = ['tree-sitter/1.30', 'tree-sitter/1.29', 'tree-sitter/1.28', 'tree-sitter/1.27', 'tree-sitter/1.26', 'tree-sitter/1.25', 'tree-sitter/1.24', 'tree-sitter/1.23', 'tree-sitter/1.22', 'tree-sitter/1.21', 'tree-sitter/1.20', 'tree-sitter/1.19', 'tree-sitter/1.18', 'tree-sitter/1.17', 'tree-sitter/1.16', 'tree-sitter/1.15', 'tree-sitter/1.14', 'tree-sitter/1.13', 'tree-sitter/1.12', 'tree-sitter/1.11', 'tree-sitter/1.10', 'tree-sitter/1.9', 'tree-sitter/1.8', 'tree-sitter/1.7', 'tree-sitter/1.6', 'tree-sitter/1.5', 'tree-sitter/1.4', 'tree-sitter/1.3', 'tree-sitter/1.2', 'tree-sitter/1.1'];
 
 /** Patch ids that may own the active graph entities for a stored source hash. */
 export function sourcePatchIdCandidates(
@@ -592,8 +598,48 @@ export function buildPatchWithResolution(
     seenNodeIds.has(srcNodeId) &&
     (dst.resolution !== null || dst.externalPkg !== null || seenNodeIds.has(dst.dstNodeId));
 
-  const relationshipDstKey = (r: (typeof relationships)[number]): string =>
+  // #1020: the key of a call that has no target in this file. It names no
+  // entity, so the edge is dropped and the call recorded as unresolved.
+  const noTargetKey = (name: string): string => `\0no-target\0${name}`;
+
+  // A member call that cannot be a module-level function (`conn.validate()`
+  // on a parameter, `self.close()`, `$x->m()`) lands only on a member of that
+  // name, and only on the one there is: a `Class.name` key, or the bare key of
+  // a member extracted with no container (a Rust `impl` function, a JS
+  // object-literal method). Same rule as resolveEdges.
+  const bareMembers = new Set(result.bareMembers ?? []);
+  function resolveMemberKey(name: string): string {
+    const keys = [...new Set(nameToQKeys.get(name) ?? [])].filter(key => key !== name || bareMembers.has(name));
+    return keys.length === 1 ? keys[0] : noTargetKey(name);
+  }
+
+  // The destination key every edge id folded before #1020.
+  const legacyDstKey = (r: (typeof relationships)[number]): string =>
     r.predicate === 'CONTAINS' ? resolveKey(r.dstName, r.srcName) : resolveKey(r.dstName);
+
+  const relationshipDstKey = (r: (typeof relationships)[number]): string => {
+    // A call to a parameter or local names nothing this file declares.
+    if (r.predicate === 'CALLS' && r.localCallee) return noTargetKey(r.dstName);
+    if (r.predicate === 'CALLS' && r.memberCall) return resolveMemberKey(r.dstName);
+    return legacyDstKey(r);
+  };
+
+  /**
+   * The destination key an edge id folds. Ids keep the key they had before
+   * #1020 unless the member rule moved the call to another node in this file:
+   * - An edge resolveEdges tied to a node lands there whatever the same-file
+   *   key says, so it keeps the old key.
+   * - A member call the rule moved folds the member's own key, unsalted. That
+   *   key names one node, so the salt that keeps `foo()` and `Bar::foo()` apart
+   *   is not needed, and the edge gets the id another call to that member
+   *   (`Foo::handle()`) already gives it.
+   */
+  const edgeIdDstKey = (r: (typeof relationships)[number], dstKey: string, dst: ReturnType<typeof resolveDst>): string => {
+    const key = legacyDstKey(r);
+    if (dst.resolution === null && dstKey !== key) return dstKey;
+    const baseKey = `${r.srcName}:${r.predicate}:${r.dstName}`;
+    return r.phpCallKind && (relationshipShapeCounts.get(baseKey) ?? 0) > 1 ? `${key}:${r.phpCallKind}` : key;
+  };
 
   const edgeIdTuple = (srcKey: string, edgeDstKey: string, predicate: EdgePredicate): string =>
     `${srcKey}\x00${edgeDstKey}\x00${predicate}`;
@@ -618,11 +664,8 @@ export function buildPatchWithResolution(
     for (const r of relationships) {
       const srcKey = resolveKey(r.srcName);
       const dstKey = relationshipDstKey(r);
-      const baseKey = `${r.srcName}:${r.predicate}:${r.dstName}`;
-      const edgeDstKey = r.phpCallKind && (relationshipShapeCounts.get(baseKey) ?? 0) > 1
-        ? `${dstKey}:${r.phpCallKind}`
-        : dstKey;
       const dst = resolveDst(r, dstKey);
+      const edgeDstKey = edgeIdDstKey(r, dstKey, dst);
       // Only edges that are written can collide.
       if (!keepEdge(nodeId(idPath, srcKey), dst)) continue;
       const tuple = edgeIdTuple(srcKey, edgeDstKey, r.predicate);
@@ -639,7 +682,6 @@ export function buildPatchWithResolution(
     const srcKey = resolveKey(r.srcName);
     const dstKey = relationshipDstKey(r);
 
-    const baseResolutionKey = `${r.srcName}:${r.predicate}:${r.dstName}`;
     const dst = resolveDst(r, dstKey);
     const { dstNodeId, externalPkg, resolution } = dst;
     if (!keepEdge(nodeId(idPath, srcKey), dst)) {
@@ -658,9 +700,7 @@ export function buildPatchWithResolution(
       });
     }
 
-    const edgeDstKey = r.phpCallKind && (relationshipShapeCounts.get(baseResolutionKey) ?? 0) > 1
-      ? `${dstKey}:${r.phpCallKind}`
-      : dstKey;
+    const edgeDstKey = edgeIdDstKey(r, dstKey, dst);
     // The phpCallKind salt above exists so `foo()` and `Bar::foo()` keep distinct
     // ids when they resolve to *different* targets. When they resolve to the same
     // node it instead mints two ids for one edge, and since the dedup downstream

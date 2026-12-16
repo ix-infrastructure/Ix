@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 
 type SentPatch = {
   patchId?: string;
-  source?: { uri?: string; sourceHash?: string; workspaceId?: string; extractor?: string };
+  source?: { uri?: string; sourceHash?: string; workspaceId?: string; systemId?: string; extractor?: string };
   ops?: Array<Record<string, unknown>>;
 };
 
@@ -140,6 +140,20 @@ function graphEdge(e: ReadEdge): Record<string, unknown> {
   return { id: e.id, src: e.src, dst: e.dst, predicate: e.predicate, attrs: {}, createdRev: 1 };
 }
 
+/**
+ * A `GET /v1/stats` body, in the shape the CLI reads (`client/types.ts`
+ * `StatsResult`) and the real backend answers (the bodies recorded in
+ * `graph-health.test.ts`): nodes by `kind`, edges by `predicate`.
+ */
+function statsBody(nodeKinds: string[], edgePredicates: string[]): Record<string, unknown> {
+  const tally = (keys: string[], field: string): Array<Record<string, unknown>> =>
+    [...new Set(keys)].sort().map((k) => ({ [field]: k, count: keys.filter((x) => x === k).length }));
+  return {
+    nodes: { total: nodeKinds.length, byKind: tally(nodeKinds, "kind") },
+    edges: { total: edgePredicates.length, byPredicate: tally(edgePredicates, "predicate") },
+  };
+}
+
 /** A backend that answers the endpoints an ingest touches, and records them. */
 export class FakeBackend {
   readonly requests: Array<{ path: string; patches: number; code?: number }> = [];
@@ -147,10 +161,20 @@ export class FakeBackend {
   readonly sourceUris: string[] = [];
   /** `source.workspaceId` beside each of `sourceUris`, in the same order. */
   readonly sourceWorkspaceIds: Array<string | undefined> = [];
+  /** `source.systemId` beside each of `sourceUris`, in the same order. */
+  readonly sourceSystemIds: Array<string | undefined> = [];
   /** The ops of the last patch sent for each `source.uri`. */
   readonly lastOps = new Map<string, Array<Record<string, unknown>>>();
   /** The `patchId` of the last patch sent for each `source.uri`. */
   readonly lastPatchIds = new Map<string, string>();
+  /** Every commit request (bulk or single) as it arrived, body and all, in order. */
+  readonly commitBodies: Array<{ path: string; body: string }> = [];
+  /**
+   * Called as commit request `n` (1-based, counted in `commitBodies`) arrives.
+   * A promise holds the request open until it settles; the request is then
+   * answered as usual.
+   */
+  commitGate: ((n: number) => Promise<void> | undefined) | undefined;
   /** Paths this fake does not implement. Asserted empty after every test. */
   readonly unknownPaths: string[] = [];
   /**
@@ -248,6 +272,8 @@ export class FakeBackend {
    * path, which the tests written before it rely on.
    */
   rememberHashes = false;
+  /** What `/v1/stitch/system/{ws}` answers: the system the stitcher put the workspace in. */
+  stitchedSystem: string | null = null;
   /** Answer `/v1/source-hashes` with a 500, as a backend under load does. */
   failSourceHashes = false;
   /**
@@ -305,6 +331,13 @@ export class FakeBackend {
    * `nodeOpCount`), no ops -- instead of with its ops.
    */
   bulkManifests = false;
+  /**
+   * Answer `POST /v1/list` with this status instead of rows, as a backend that
+   * lacks the route (404) or fails the read (500) does, whichever of
+   * `readGraph` or `semantics` would otherwise answer it. Unset, it is served
+   * from `readGraph` if set, else from the stored graph (needs `semantics`).
+   */
+  failList: number | undefined = undefined;
   private readonly hashes = new Map<string, { workspaceId: string | null; uri: string; hash: string }>();
 
   /**
@@ -337,7 +370,9 @@ export class FakeBackend {
    * report none, as a pre-#157 backend does. `null` reports none in any mode.
    */
   releaseVersion: string | null | undefined = undefined;
-  private readonly nodes = new Map<string, { kind: unknown; name: unknown; attrs?: unknown; uri?: string; hash?: string; extractor?: string; live: boolean }>();
+  private readonly nodes = new Map<string, {
+    kind: unknown; name: unknown; attrs?: unknown; uri?: string; hash?: string; extractor?: string; workspaceId?: string; live: boolean;
+  }>();
   private readonly edges = new Map<string, {
     src: unknown; dst: unknown; predicate: unknown; attrs?: unknown; workspaceId: string; uri: string; live: boolean;
   }>();
@@ -422,7 +457,7 @@ export class FakeBackend {
       const id = String(op.id);
       if (op.type === "UpsertNode") {
         // As the bulk route does, every upsert takes the patch's provenance.
-        this.nodes.set(id, { kind: op.kind, name: op.name, attrs: op.attrs, uri, hash: patch.source?.sourceHash, extractor: patch.source?.extractor, live: true });
+        this.nodes.set(id, { kind: op.kind, name: op.name, attrs: op.attrs, uri, hash: patch.source?.sourceHash, extractor: patch.source?.extractor, workspaceId, live: true });
       }
       else if (op.type === "UpsertEdge") {
         this.edges.set(id, { src: op.src, dst: op.dst, predicate: op.predicate, attrs: op.attrs, workspaceId, uri, live: true });
@@ -520,7 +555,16 @@ export class FakeBackend {
       // throw and silently route the request down a different branch.
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
-      req.on("end", () => this.route(req.url ?? "/", Buffer.concat(chunks).toString("utf8"), res));
+      req.on("end", () => {
+        const url = req.url ?? "/";
+        const body = Buffer.concat(chunks).toString("utf8");
+        const path = new URL(url, "http://x").pathname;
+        if (path !== "/v1/patches/bulk" && path !== "/v1/patch") return this.route(url, body, res);
+        this.commitBodies.push({ path, body });
+        const gate = this.commitGate?.(this.commitBodies.length);
+        if (gate === undefined) return this.route(url, body, res);
+        void gate.then(() => this.route(url, body, res));
+      });
     });
     await new Promise<void>((resolve, reject) => {
       // Without the `error` listener a failed bind -- EACCES under a
@@ -691,12 +735,7 @@ export class FakeBackend {
     if (path === "/v1/stats") {
       // The graph-health probe's input (graph-health.ts assessGraphStats).
       record();
-      const tally = (keys: string[], field: string): Array<Record<string, unknown>> =>
-        [...new Set(keys)].sort().map((k) => ({ [field]: k, count: keys.filter((x) => x === k).length }));
-      return ok({
-        nodes: { total: graph.nodes.length, byKind: tally(graph.nodes.map((n) => n.kind), "kind") },
-        edges: { total: graph.edges.length, byPredicate: tally(graph.edges.map((e) => e.predicate), "predicate") },
-      });
+      return ok(statsBody(graph.nodes.map((n) => n.kind), graph.edges.map((e) => e.predicate)));
     }
     if (path.startsWith("/v1/provenance/")) {
       record();
@@ -741,6 +780,7 @@ export class FakeBackend {
         if (!source?.uri) continue;
         this.sourceUris.push(source.uri);
         this.sourceWorkspaceIds.push(source.workspaceId);
+        this.sourceSystemIds.push(source.systemId);
         this.lastOps.set(source.uri, ops ?? []);
         if (patchId !== undefined) this.lastPatchIds.set(source.uri, patchId);
       }
@@ -877,11 +917,14 @@ export class FakeBackend {
       const wanted = new Set(uris);
       return send(200, [...this.hashes.values()].filter((row) => wanted.has(row.uri)));
     }
+    // Before `readGraph`, which also serves /v1/list: `failList` wins in either mode.
+    if (this.failList !== undefined && path === "/v1/list")
+      return send(this.failList, { error: `${this.failList}: list failed` });
     if (this.readGraph !== undefined) {
       const answer = this.answerRead(this.readGraph, path, body);
       if (answer !== undefined) return send(answer.code, answer.payload);
     }
-    if (path.startsWith("/v1/stitch/system/")) return send(200, { systemId: null });
+    if (path.startsWith("/v1/stitch/system/")) return send(200, { systemId: this.stitchedSystem });
     // Read by `reconcileRemovedEntities`, which only an incremental run against
     // a stored graph reaches.
     // Without semantics nothing is stored, so every patch is not found: what a
@@ -939,6 +982,33 @@ export class FakeBackend {
         .filter(([, e]) => e.live && (e.src === id || e.dst === id))
         .map(([edgeId, e]) => ({ id: edgeId, predicate: e.predicate, provenance: { sourceUri: e.uri } }));
       return send(200, { node: { id, kind: node.kind, name: node.name, attrs: node.attrs ?? {} }, edges });
+    }
+    // The two reads `ix verify` and `ix stats` make, answered from the stored
+    // graph. Only with `semantics`: without it nothing is stored, and an empty
+    // answer would read as "the graph is empty" rather than "not implemented".
+    // `readGraph`, when set, answers these first. Its /v1/list is a read-route
+    // stub (default limit 100, case-insensitive scope); this one follows the
+    // committed graph and the real backend's case-sensitive URI substring, and
+    // is not recorded in `reads`.
+    if (this.semantics !== undefined && path === "/v1/list") {
+      let q: { kind?: string; limit?: number; scope?: string; workspaceId?: string } = {};
+      try { q = JSON.parse(body || "{}"); } catch { /* none */ }
+      const rows = [...this.nodes]
+        .filter(([, n]) => n.live && n.kind === q.kind)
+        // The real backend's `scope` is a substring of the source URI.
+        .filter(([, n]) => q.scope === undefined || (n.uri ?? "").includes(q.scope))
+        .filter(([, n]) => q.workspaceId === undefined || n.workspaceId === q.workspaceId)
+        .map(([id, n]) => ({
+          id, kind: n.kind, name: n.name, attrs: n.attrs ?? {},
+          provenance: { sourceUri: n.uri ?? "", sourceHash: n.hash, extractor: n.extractor },
+        }));
+      return send(200, q.limit !== undefined ? rows.slice(0, q.limit) : rows);
+    }
+    if (this.semantics !== undefined && path === "/v1/stats") {
+      const ws = new URL(url, "http://x").searchParams.get("workspace_id");
+      const nodes = [...this.nodes.values()].filter((n) => n.live && (ws === null || n.workspaceId === ws));
+      const edges = [...this.edges.values()].filter((e) => e.live && (ws === null || e.workspaceId === ws));
+      return send(200, statsBody(nodes.map((n) => String(n.kind)), edges.map((e) => String(e.predicate))));
     }
     if (path === "/v1/stitch") {
       this.requests.push({ path, patches: 0 });

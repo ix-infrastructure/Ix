@@ -1,7 +1,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -242,6 +242,7 @@ describe("the CLI loads only the command it runs", () => {
     [["impact", "x"], ["impact"]],
     [["around", "a.txt"], ["around"]],
     [["hook", "--help"], ["hook"]],
+    [["capabilities"], ["capabilities"]],
   ];
 
   it.concurrent.each(cases)("ix %j loads %j", async (args, expected) => {
@@ -250,6 +251,10 @@ describe("the CLI loads only the command it runs", () => {
 
   it.concurrent("ix hook claude-post-edit loads no command module", async () => {
     expect(await commandModulesLoaded(["hook", "claude-post-edit"], {}, "{}")).toEqual([]);
+  }, 60_000);
+
+  it.concurrent("ix capabilities --format json loads no command module", async () => {
+    expect(await commandModulesLoaded(["capabilities", "--format", "json"])).toEqual([]);
   }, 60_000);
 
   it.concurrent("the full path still loads every command module", async () => {
@@ -282,6 +287,13 @@ describe("the fast and full paths answer identically", () => {
     ["text --format json", ["text", "needle", "--format", "json"]],
     ["graph command outside a workspace", ["locate", "x", "--format", "json"]],
     ["hook --help", ["hook", "--help"]],
+    ["capabilities --format json", ["capabilities", "--format", "json"]],
+    ["capabilities --format=json --pretty", ["capabilities", "--format=json", "--pretty"]],
+    ["capabilities --format llm", ["capabilities", "--format", "llm"]],
+    ["capabilities --format text", ["capabilities", "--format", "text"]],
+    ["capabilities, configured default format", ["capabilities"], { IX_FORMAT: "json" }],
+    ["capabilities --help", ["capabilities", "--help"]],
+    ["capabilities, invalid --format choice", ["capabilities", "--format", "yaml"]],
   ];
 
   it.concurrent.each(cases)("%s", async (_label, args, extra = {}) => {
@@ -295,6 +307,31 @@ describe("the fast and full paths answer identically", () => {
 
   it.concurrent("--version prints the version and nothing else", async () => {
     expect(await runCli(["--version"])).toEqual({ stdout: `${VERSION}\n`, stderr: "", status: 0 });
+  }, 60_000);
+
+  it.concurrent("capabilities --format json is the documented shape, with --version's version", async () => {
+    const run = await runCli(["capabilities", "--format", "json"]);
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    // The stable contract plugins parse. Pro is absent from this checkout.
+    expect(JSON.parse(run.stdout)).toEqual({
+      schema: "ix-capabilities/1",
+      version: VERSION,
+      pro: { available: false, state: "absent" },
+      hooks: ["claude-post-edit", "auto-map"],
+    });
+  }, 60_000);
+
+  it.concurrent("capabilities --format json reads no config and needs no backend", async () => {
+    const broken = tempDir("ix-fast-broken-home-");
+    writeFileSync(join(broken, "config.yaml"), "endpoint: [unclosed\nformat: : :\n");
+    // A port nothing listens on: the answer must not depend on reaching it.
+    const run = await runCli(["capabilities", "--format", "json"], {
+      env: baseEnv({ IX_HOME: broken, IX_ENDPOINT: "http://127.0.0.1:1" }),
+    });
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
+    expect(JSON.parse(run.stdout).version).toBe(VERSION);
   }, 60_000);
 });
 
@@ -369,11 +406,50 @@ describe("the compile cache", () => {
     expect(existsSync(missing)).toBe(false);
   }, 60_000);
 
-  it("is silently skipped when its directory cannot be created", async () => {
-    // A regular file where the directory has to go fails for every user,
-    // root included, on every platform.
+  // A regular file where a directory has to go fails for every user, root
+  // included, on every platform: it stands in for a default directory another
+  // user owns.
+  const uid = process.getuid?.();
+
+  it.skipIf(!supported || uid === undefined)("moves to a directory of this user's own when the default cannot be used", async () => {
     const box = sandbox();
     writeFileSync(join(box.tmp, "node-compile-cache"), "");
+    expect(await runCli(["--version"], { cwd: box.cwd, env: box.env })).toEqual(versionOnly);
+    expect(statSync(join(box.tmp, "node-compile-cache")).isFile()).toBe(true);
+    const own = statSync(join(box.tmp, `node-compile-cache-${uid}`));
+    expect(own.isDirectory()).toBe(true);
+    expect(own.mode & 0o777).toBe(0o700);
+    expect(readdirSync(join(box.tmp, `node-compile-cache-${uid}`))).not.toEqual([]);
+    expect(readdirSync(box.ixHomeDir)).toEqual([]);
+    expect(readdirSync(box.cwd)).toEqual([]);
+  }, 60_000);
+
+  // Another user can make the fallback directory first in a shared temp dir.
+  // One others can write, or a symlink to anywhere, is never used.
+  it.skipIf(!supported || uid === undefined)("does not use a fallback directory others can read or write", async () => {
+    const box = sandbox();
+    writeFileSync(join(box.tmp, "node-compile-cache"), "");
+    const dir = join(box.tmp, `node-compile-cache-${uid}`);
+    mkdirSync(dir, { mode: 0o777 });
+    chmodSync(dir, 0o777);
+    expect(await runCli(["--version"], { cwd: box.cwd, env: box.env })).toEqual(versionOnly);
+    expect(readdirSync(dir)).toEqual([]);
+  }, 60_000);
+
+  it.skipIf(!supported || uid === undefined)("does not follow a symlink in the fallback's place", async () => {
+    const box = sandbox();
+    writeFileSync(join(box.tmp, "node-compile-cache"), "");
+    const target = tempDir("ix-cc-target-");
+    chmodSync(target, 0o700);
+    symlinkSync(target, join(box.tmp, `node-compile-cache-${uid}`), "dir");
+    expect(await runCli(["--version"], { cwd: box.cwd, env: box.env })).toEqual(versionOnly);
+    expect(readdirSync(target)).toEqual([]);
+  }, 60_000);
+
+  it("is silently skipped when no directory can be created", async () => {
+    const box = sandbox();
+    writeFileSync(join(box.tmp, "node-compile-cache"), "");
+    if (uid !== undefined) writeFileSync(join(box.tmp, `node-compile-cache-${uid}`), "");
     expect(await runCli(["--version"], { cwd: box.cwd, env: box.env })).toEqual(versionOnly);
     const read = await runCli(["read", "a.txt", "--format", "json"], { env: box.env });
     expect(read.status).toBe(0);
