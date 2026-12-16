@@ -26,7 +26,11 @@ import type { HookOptions } from "./claude-post-edit.js";
  * there is a diff to check; the graph code comes after.
  */
 
-/** `block` (the default): keep the agent going; `context`: hand it the list as context; `off`: never run. */
+/**
+ * `block` (the default): keep the agent going with the list as the block
+ * reason; `context`: hand it the list as Stop context, which Claude Code also
+ * answers with one more turn; `off`: never run.
+ */
 export type StopMode = "block" | "context" | "off";
 
 export function stopMode(env: NodeJS.ProcessEnv = process.env): StopMode {

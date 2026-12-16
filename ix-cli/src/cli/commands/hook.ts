@@ -119,7 +119,8 @@ payload's stop_hook_active is true, outside git, with an empty diff (without
 loading the graph code), or on a degraded or empty graph. IX_STOP_MODE=block
 (default) blocks; context prints
 {"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"..."}}
-instead; off prints nothing. Always exits 0; a backend that is down, an
+instead (Claude Code takes one more turn on Stop context too, with the list
+as context rather than as a block reason); off prints nothing. Always exits 0; a backend that is down, an
 unmapped workspace or IX_HOOK_TIMEOUT_MS (default 3000) passing prints nothing
 and never blocks. IX_HOOK_DEBUG=1 says why on stderr; IX_HOOK_LOG=<file>
 appends one JSON line per call (off, stop_hook_active, no_git, no_changes,
