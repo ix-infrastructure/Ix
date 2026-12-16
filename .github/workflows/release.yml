@@ -236,14 +236,17 @@ jobs:
       # (The C++20 flag in ci.yml exists only because CI runs node 24.)
       - name: Build core-ingestion (native compile)
         working-directory: core-ingestion
-        run: npm ci --silent
+        # Errors only, not --silent, which also hides why an install failed.
+        # An optional grammar that fails to install still exits 0 and shows
+        # nothing here; "Check the packaged grammars" below catches that.
+        run: npm ci --loglevel=error
 
       - name: Build CLI
         working-directory: ix-cli
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          npm ci --silent
+          npm ci --loglevel=error
           npm run build
           npm version "$VERSION" --no-git-tag-version --allow-same-version
 
@@ -452,6 +455,136 @@ jobs:
             fi
             sha256file "$STAGING.tar.gz" > "$STAGING.tar.gz.sha256"
           fi
+
+      # npm drops an optional grammar whose install script fails and still
+      # exits 0, and a later `npm prune` can retry the install and may restore
+      # one. So check the finished archive: unpack it and, with this platform's
+      # Node, load every grammar its package.json lists, then parse a Kotlin
+      # file. (The parse check above reads one TypeScript file, before
+      # packaging.)
+      #
+      # The archive goes under RUNNER_TEMP, outside the checkout. The step
+      # stops if a parent folder has a node_modules, because Node would look
+      # there for a grammar the archive lacks. The script is inline because
+      # rebuilding an older tag checks out code that may not have it.
+      - name: Check the packaged grammars (${{ matrix.target }})
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          EVENT_NAME: ${{ github.event_name }}
+          NODE_PATH: ""
+        run: |
+          node --input-type=module - <<'CHECK'
+          import { execFileSync } from 'node:child_process';
+          import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+          import { dirname, join, resolve } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+
+          function fail(message, problems = []) {
+            console.log(`::error::${message}`);
+            for (const problem of problems) console.log(`::error::${problem}`);
+            process.exit(1);
+          }
+
+          const { VERSION, TARGET, EVENT_NAME, RUNNER_TEMP } = process.env;
+          if (!RUNNER_TEMP) fail('RUNNER_TEMP is not set');
+          const name = `ix-${VERSION}-${TARGET}`;
+          const windows = process.platform === 'win32';
+          const archive = resolve(`${name}${windows ? '.zip' : '.tar.gz'}`);
+          if (!existsSync(archive)) fail(`${archive} does not exist`);
+
+          const out = mkdtempSync(join(RUNNER_TEMP, 'ix-archive-'));
+          for (let dir = out; ; dir = dirname(dir)) {
+            if (existsSync(join(dir, 'node_modules'))) {
+              fail(`${dir} has a node_modules, so this check could load grammars the archive lacks`);
+            }
+            if (dirname(dir) === dir) break;
+          }
+          if (windows) execFileSync('7z', ['x', '-y', `-o${out}`, archive], { stdio: ['ignore', 'ignore', 'inherit'] });
+          else execFileSync('tar', ['-xzf', archive, '-C', out], { stdio: 'inherit' });
+
+          const root = join(out, name, 'core-ingestion');
+          const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+          const listed = Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })
+            .filter((dep) => /^(@[^/]+\/)?tree-sitter-/.test(dep))
+            .sort();
+          if (listed.length === 0) fail('the packaged core-ingestion/package.json lists no grammars');
+
+          const problems = listed
+            .filter((dep) => !existsSync(join(root, 'node_modules', dep, 'package.json')))
+            .map((dep) => `${dep} is not in the archive`);
+
+          let core;
+          try {
+            core = await import(pathToFileURL(join(root, 'dist', 'index.js')).href);
+          } catch (err) {
+            // A required grammar is imported statically, so a broken one lands here.
+            fail(`${name}: 0 of ${listed.length} grammars loaded`, [
+              ...problems,
+              `core-ingestion did not load: ${err?.message ?? err}`,
+            ]);
+          }
+
+          // Statically imported grammars do not name their package, so find it
+          // by language: csharp is tree-sitter-c-sharp.
+          const letters = (text) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const used = new Set();
+          // v0.14.0 and older tags have no grammarStatus(), and v0.14.0 cannot
+          // parse Kotlin (its query was fixed after it, in #1033). Only a manual
+          // rebuild of one of those may go without it: that still checks that
+          // every package is there and core-ingestion loads, and warns below
+          // that the rest was not checked. Anywhere else it must be there, or a
+          // bad archive would pass. This needs both the event and the version:
+          // a pull request builds 0.0.0-pr, which looks older than 0.14.0, and
+          // a new tag can be dispatched by hand. A version this cannot read
+          // counts as new.
+          const hasStatus = typeof core.grammarStatus === 'function';
+          const [major, minor, patch] = (/^(\d+)\.(\d+)\.(\d+)(?:[-+]|$)/.exec(VERSION) ?? [])
+            .slice(1)
+            .map(Number);
+          const upTo0140 = major === 0 && (minor < 14 || (minor === 14 && patch === 0));
+          if (!hasStatus && !(EVENT_NAME === 'workflow_dispatch' && upTo0140)) {
+            problems.push(
+              'core-ingestion does not export grammarStatus(), so its grammars cannot be checked; '
+                + `only a manual rebuild of v0.14.0 or older may lack it (event ${EVENT_NAME}, version ${VERSION})`,
+            );
+          }
+          const status = hasStatus ? core.grammarStatus() : [];
+          for (const { language, loaded, package: named, reason } of status) {
+            const dep = named
+              ?? listed.find((d) => letters(d.replace(/^.*tree-sitter-/, '')) === letters(language));
+            if (dep) used.add(dep);
+            if (!loaded) problems.push(`${dep ?? language} (${language}) did not load: ${reason ?? 'no reason given'}`);
+            if (!listed.includes(dep)) {
+              problems.push(`${language} uses ${dep ?? 'an unknown package'}, which package.json does not list`);
+            }
+          }
+          for (const dep of hasStatus ? listed : []) {
+            if (!used.has(dep)) problems.push(`${dep} is in package.json, but no language uses it`);
+          }
+
+          if (hasStatus) {
+            let names = [];
+            try {
+              const source = 'class GrammarCheck {\n  fun run(): Int = 1\n}\n';
+              names = (core.parseFile('GrammarCheck.kt', source)?.entities ?? []).map((entity) => entity.name);
+            } catch (err) {
+              problems.push(`parsing a Kotlin file failed: ${err?.message ?? err}`);
+            }
+            for (const want of ['GrammarCheck', 'run']) {
+              if (!names.includes(want)) problems.push(`parsing a Kotlin file did not find ${want}`);
+            }
+          }
+
+          const count = hasStatus
+            ? `${status.filter((entry) => entry.loaded).length} of ${listed.length} grammars loaded`
+            : `${listed.length} grammar packages listed, not all checked for loading`;
+          if (problems.length > 0) fail(`${name}: ${count}`, problems);
+          if (!hasStatus) {
+            console.log('::warning::This code has no grammarStatus(), so only its packages and import were checked, not every grammar or Kotlin parsing.');
+          }
+          console.log(`Packaged grammar check (${name}, unpacked in ${out}): ${count}${hasStatus ? ', Kotlin file parsed' : ''}`);
+          CHECK
 
       - name: Generate SBOM (${{ matrix.target }})
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
