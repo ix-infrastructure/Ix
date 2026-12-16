@@ -672,10 +672,14 @@ export async function runVerify(client: VerifyClient, rootInput: string, opts: R
     }
   }
   const together = new Map<string, GraphNode[]>();
-  await mapLimit(groups, VERIFY_CONCURRENCY, async ({ ws, rels }) => {
+  const readGroup = async ({ ws, rels }: { ws: string; rels: string[] }): Promise<void> => {
     if (overBudget()) return;
     for (const [rel, rows] of await readFilesTogether(client, ws, rels)) together.set(rel, rows);
-  });
+  };
+  // The first read alone: a backend without the route answers it 404 once, and
+  // the rest then skip the route instead of each asking it in parallel.
+  if (groups.length > 0) await readGroup(groups[0]!);
+  await mapLimit(groups.slice(1), VERIFY_CONCURRENCY, readGroup);
   const listed = parsed.filter((p) => !together.has(p.rel));
 
   // Every kind each workspace holds, so a stored node of a kind the parse no

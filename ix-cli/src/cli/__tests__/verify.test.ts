@@ -405,6 +405,42 @@ describe("runVerify", () => {
       expect(asked).toBe(1);
     });
 
+    it("reads more than ten files in several groups, and asks a backend without the route once", async () => {
+      const root = nodePath.join(home, "repo");
+      fs.mkdirSync(root);
+      const names = Array.from({ length: 23 }, (_, i) => `f${String(i).padStart(2, "0")}.ts`);
+      for (const [i, name] of names.entries()) {
+        fs.writeFileSync(nodePath.join(root, name), `export function f${i}() { return ${i}; }\n`);
+      }
+      register(root);
+      const files = await Promise.all(names.map((rel) => ingestedRows(root, rel, "ws1")));
+      saveIngestBaseline(root, new Map(names.map((f, i) => [nodePath.join(root, f), i])), 3,
+        new Date(), new Map(), files[0]!.extractor);
+      const fn = files[0]!.rows.find((r) => r.kind === "function")!;
+      const store = {
+        stats: true,
+        // One leftover node in the last group, so a group's rows matter to the report.
+        rows: [...files.flatMap((f) => f.rows), { ...fn, id: "ghost", name: "ghost", provenance: { ...fn.provenance, sourceUri: names[22]! } }],
+        hashes: files.map((f, i) => ({ workspaceId: "ws1", uri: names[i]!, hash: f.hash })),
+      };
+      const before = await runVerify(fakeClient(store).client, root, { sample: 50, now });
+      expect(before.files.find((f) => f.path === names[22])!.extra).toHaveLength(1);
+
+      const batched = withRoute(store, "http://groups.example");
+      expect(JSON.stringify(await runVerify(batched.client, root, { sample: 50, now }))).toBe(JSON.stringify(before));
+      expect(batched.reads.map((r) => r.length).sort((a, b) => a - b)).toEqual([3, 10, 10]);
+      expect(batched.calls).toEqual([]);
+
+      const old = fakeClient(store);
+      let asked = 0;
+      Object.assign(old.client, {
+        endpoint: "http://old-backend-groups.example",
+        async nodesByFile() { asked++; throw new IxHttpError(404, "not found"); },
+      });
+      expect(JSON.stringify(await runVerify(old.client, root, { sample: 50, now }))).toBe(JSON.stringify(before));
+      expect(asked).toBe(1);
+    });
+
     it("lists by kind when the read fails or answers something else, without remembering it", async () => {
       const { root, store } = await threeFiles();
       const before = await runVerify(fakeClient(store).client, root, { sample: 10, now });
