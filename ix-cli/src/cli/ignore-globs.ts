@@ -16,7 +16,8 @@
  * separator), `?` (one character except a separator), `**` (any run of path
  * segments), a leading `/` to anchor at the ingest root, and a trailing `/` to
  * mean directories only. A pattern with no separator matches at any depth, as
- * in `.gitignore` — `fixtures/` excludes every `fixtures` directory.
+ * in `.gitignore` — `fixtures/` excludes every `fixtures` directory. One with
+ * a separator before its last segment is anchored at the root, as there too.
  *
  * Not supported, and the file is not silently pretending otherwise: `!`
  * negation and character classes. Both are answers to "I excluded too much",
@@ -124,10 +125,17 @@ export function parseIgnorePattern(line: string): IgnorePattern | null {
 
   const directoryOnly = trimmed.endsWith("/");
   const body = directoryOnly ? trimmed.slice(0, -1) : trimmed;
-  const anchored = body.startsWith("/");
-  const normalized = (anchored ? body.slice(1) : body).replace(/\\/g, "/");
+  const leadingSlash = body.startsWith("/");
+  const normalized = (leadingSlash ? body.slice(1) : body).replace(/\\/g, "/");
   const segments = normalized.split("/").filter((s) => s !== "" && s !== ".");
   if (segments.length === 0) return null;
+  // A trailing `/**` is everything inside, not the directory itself: one
+  // segment or more, so `gen/**` leaves a file named `gen` alone.
+  if (segments.length > 1 && segments[segments.length - 1] === "**") segments.splice(-1, 0, "*");
+  // As in .gitignore, a separator at the start or in the middle ties the
+  // pattern to the root: `docs/generated` is the root's, only a bare name
+  // matches at any depth (and `**/name` still does, through the `**`).
+  const anchored = leadingSlash || segments.length > 1;
   return { segments, directoryOnly, anchored, source: trimmed };
 }
 
