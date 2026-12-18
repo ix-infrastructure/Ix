@@ -184,7 +184,7 @@ export interface HookState {
 }
 
 /** A session's file is dropped this long after the hook last wrote it. */
-const STATE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const STATE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Where every hook subcommand keeps its state: IX_HOOK_STATE_DIR, else `<IX_HOME>/hook-state`. */
 export function hookStateDir(env: NodeJS.ProcessEnv = process.env): string {

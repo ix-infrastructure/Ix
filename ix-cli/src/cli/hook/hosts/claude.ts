@@ -6,6 +6,26 @@ import { idString, onePath, parseObject, record, str } from "./fields.js";
 /** Claude Code's tools that write a file named by `tool_input.file_path`. */
 export const CLAUDE_EDIT_TOOLS: ReadonlySet<string> = new Set(["Edit", "MultiEdit", "Write"]);
 
+/** Claude Code's Bash tool result, as a PostToolUse hook gets it in `tool_response`. */
+export interface ClaudeBashOutput {
+  stdout: string;
+  stderr: string;
+  interrupted: boolean;
+  isImage: boolean;
+}
+
+/**
+ * The stdout that replaces a built-in tool's result before the model sees it:
+ * `hookSpecificOutput.updatedToolOutput` on PostToolUse. The tool has already
+ * run; only what the model reads changes. A shape Claude Code does not accept
+ * leaves the original result in place.
+ */
+export function claudeUpdatedToolOutput(output: ClaudeBashOutput): string {
+  return JSON.stringify({
+    hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: output },
+  });
+}
+
 /**
  * Claude Code: the hook's stdin is one JSON object (`session_id`, `cwd`,
  * `hook_event_name`, `tool_name`, `tool_input`, `tool_response`, `prompt`),
