@@ -52,6 +52,61 @@ file becomes graph patches, and the rules that hold it together — read
 4. Open a PR using the pull request template
 5. Ensure CI passes before merge
 
+## Releasing
+
+Releases are created by pushing a version tag from a commit on `main`, for
+example:
+
+```bash
+git switch main
+git pull --ff-only
+# The gate needs a successful `CI Passed` check on this exact commit. Wait for
+# it before tagging; if the run list is empty, wait for the push run to start.
+SHA=$(git rev-parse HEAD)
+RUN_ID=$(gh run list --workflow ci.yml --commit "$SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run watch "$RUN_ID" --exit-status
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+The release workflow verifies that the tagged commit is on `main`, has a
+successful `CI Passed` check from GitHub Actions, and still points at the tag
+on `origin` before it publishes. It builds and publishes the exact commit it
+checked. If `CI Passed` failed only because a runner was unavailable, rerun CI
+on that commit first, then rerun the release.
+
+The publishing job waits for approval in the `release` environment. Manual
+runs must be started from the release tag; for example:
+
+```bash
+gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z
+```
+
+Allow only `v*` tags in the `release` environment, not `main`. A manual run
+started from `main` will therefore stop at the publishing job. The checks and
+the approval requirement belong to the copy of `release.yml` the run uses: a
+tag push or a manual run started from a tag uses that tag's copy, so a tag cut
+before this change runs without them; a manual run started from `main` uses
+`main`'s copy, so it runs the checks, but the `v*`-only environment stops it
+before publishing. A commit with an older or edited workflow can likewise omit
+these checks and the environment requirement. These workflow checks catch
+mistakes; the `v*` tag ruleset controls who can release and must not be treated
+as optional. Pull requests that change the packaging surface still run the
+build-only dry-run.
+
+Repository administrators must configure the following protections in GitHub
+before a change adding or relying on this workflow gate is merged:
+
+- Add an active tag ruleset targeting `v*`. Restrict creation, updates and
+  deletion, and allow the release-maintainer team to bypass those restrictions.
+- Create the `release` environment and require at least one reviewer. Restrict
+  deployments to `v*` tags only; do not allow `main`.
+
+These are repository settings: an environment that does not already exist is
+created on first use without required reviewers, so the environment must be
+created and configured before the workflow change is merged. Neither setting
+is created by a repository change.
+
 ## Before you open a PR
 
 The one required check on `main` is `CI Passed`, and it waits for every job in
