@@ -13,7 +13,7 @@ import { workspaceIdForPath } from "../system.js";
 import { ensureWorkspaceRegistered } from "../bootstrap.js";
 import { FakeBackend } from "./helpers/fake-backend.js";
 import { runWithSignal } from "../../client/run-signal.js";
-import { loadIngestBaseline } from "../ingest-baseline.js";
+import { loadIngestBaseline, loadRebuildProgress, saveIngestBaseline, saveRebuildProgress } from "../ingest-baseline.js";
 import { loadIngestSymbols } from "../ingest-symbols.js";
 import { detectStaleFiles } from "../stale.js";
 import { renderStatusLlm } from "../commands/status.js";
@@ -986,6 +986,183 @@ describe("ingestFiles against a fake backend", () => {
 
       expect(summary.idempotentPatches).toBeGreaterThan(0);
       expect(summary.replayedChanges).toEqual([]);
+    });
+  });
+
+  describe("a resumed extractor rebuild confirms patches the interrupted run already committed (Ix#1215)", () => {
+    // The interruption lands after a file's patch committed but before the
+    // rebuild-progress save: the resume re-sends that same patch id, the fake
+    // backend answers Idempotent, and the graph is already correct. That
+    // replay must close the file as applied, not join the F-01 "not applied"
+    // list that points users at `ix reset`.
+    let stderr: ReturnType<typeof vi.spyOn>;
+    const warnings = (): string[] =>
+      stderr.mock.calls.map((call: unknown[]) => String(call[0])).filter((c: string) => c.includes("Graph is unverified"));
+
+    beforeEach(() => {
+      backend.semantics = "legacy";
+      fixture(16);
+      stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      process.exitCode = undefined;
+    });
+    afterEach(() => {
+      stderr.mockRestore();
+      process.exitCode = undefined;
+    });
+
+    it("counts the resume replay of a lost-progress file as applied, without the reset warning", async () => {
+      const targetRel = "src/m003.ts";
+      const targetAbs = join(repo, targetRel);
+      const mtimeOf = (i: number): number =>
+        statSync(join(repo, "src", `m${String(i).padStart(3, "0")}.ts`)).mtimeMs;
+
+      // A normal first run records the current extractor name the rebuild
+      // progress is keyed by.
+      await ingestFiles(repo, { format: "json", suppressOutput: true, printSummary: false });
+      const currentExtractor = loadIngestBaseline(repo)!.extractor!;
+      expect(currentExtractor).toBeTruthy();
+
+      // The state SIGKILL leaves behind after an extractor-change rebuild's
+      // commit phase: the run-end baseline still names the previous extractor,
+      // and the rebuild progress persisted every file but m003 (its commit
+      // landed, the progress save did not).
+      const beforeResume = loadIngestBaseline(repo)!;
+      saveIngestBaseline(
+        repo,
+        new Map(beforeResume.files),
+        beforeResume.currentRev,
+        new Date(),
+        new Map(beforeResume.deletedFiles),
+        "ix-previous-extractor",
+      );
+      const progress = new Map<string, number>();
+      for (let i = 0; i < 16; i++) {
+        if (i === 3) continue;
+        progress.set(join(repo, "src", `m${String(i).padStart(3, "0")}.ts`), mtimeOf(i));
+      }
+      saveRebuildProgress(repo, currentExtractor, progress);
+
+      // The resumed m003 is the interrupted run's own patch being re-sent; the
+      // backend confirms it as Idempotent (the graph already holds it).
+      backend.forceIdempotentUris.add(targetRel);
+      backend.resetRequests();
+      stderr.mockClear();
+
+      const resumed = await ingestFiles(repo, { format: "text", suppressOutput: true, printSummary: false });
+      const output = stderr.mock.calls.map((call: unknown[]) => String(call[0])).join("");
+
+      // The fixture really drives the resume branch (15 of 16 already done).
+      expect(output).toContain("Resuming the re-ingest: 15 of 16 files already done");
+      expect(resumed.idempotentPatches).toBeGreaterThan(0);
+      expect(resumed.replayedChanges, "the interrupted commit is a confirmed replay, not an F-01 revert").toEqual([]);
+      expect(warnings()).toEqual([]);
+      expect(output).not.toContain("were not applied");
+      expect(output).not.toContain("ix reset");
+      expect(loadIngestBaseline(repo)!.replayedFiles).toEqual([]);
+      expect(loadIngestBaseline(repo)!.extractor).toBe(currentExtractor);
+      expect(loadRebuildProgress(repo, currentExtractor), "the completed resume clears the rebuild progress").toBeNull();
+      // The confirmed file's mtime is recorded like any applied commit.
+      expect(loadIngestBaseline(repo)!.files.get(targetAbs)).toBe(mtimeOf(3));
+    });
+
+    it("confirms a natural map-mode resume replay (same built patch id) as applied", async () => {
+      // Production `ix map` runs mapMode: true, where the deterministic built
+      // patch id is used on both the interrupted and resumed legs, so the fake
+      // backend naturally answers Idempotent (possibly after its 409
+      // plan-mismatch / serial-replay transport) without an injection switch.
+      const mtimeOf = (i: number): number =>
+        statSync(join(repo, "src", `m${String(i).padStart(3, "0")}.ts`)).mtimeMs;
+      const runMap = () =>
+        ingestFiles(repo, { mapMode: true, format: "text", suppressOutput: true, printSummary: false });
+
+      await runMap();
+      const currentExtractor = loadIngestBaseline(repo)!.extractor!;
+
+      const beforeResume = loadIngestBaseline(repo)!;
+      saveIngestBaseline(
+        repo,
+        new Map(beforeResume.files),
+        beforeResume.currentRev,
+        new Date(),
+        new Map(beforeResume.deletedFiles),
+        "ix-previous-extractor",
+      );
+      const progress = new Map<string, number>();
+      for (let i = 0; i < 16; i++) {
+        if (i === 3) continue;
+        progress.set(join(repo, "src", `m${String(i).padStart(3, "0")}.ts`), mtimeOf(i));
+      }
+      saveRebuildProgress(repo, currentExtractor, progress);
+      backend.resetRequests();
+      stderr.mockClear();
+
+      const resumed = await runMap();
+      const output = stderr.mock.calls.map((call: unknown[]) => String(call[0])).join("");
+
+      expect(output).toContain("Resuming the re-ingest: 15 of 16 files already done");
+      expect(backend.commitCount, "the resumed file is committed/replayed").toBeGreaterThan(0);
+      expect(resumed.replayedChanges).toEqual([]);
+      expect(warnings()).toEqual([]);
+      expect(output).not.toContain("ix reset");
+      expect(loadIngestBaseline(repo)!.replayedFiles).toEqual([]);
+      expect(loadRebuildProgress(repo, currentExtractor)).toBeNull();
+    });
+
+    it("still warns for a progress-known file reverted to earlier bytes (Ix#1230 review)", async () => {
+      // The narrowing review case: the resume progress already lists this file
+      // (the interrupted run saved it), but the on-disk bytes were rolled back
+      // to an earlier committed version while the graph keeps the intermediate
+      // one. Its Idempotent replay must stay on the F-01 warning path rather
+      // than being swept into the missing-progress exception.
+      const targetRel = "src/m003.ts";
+      const targetAbs = join(repo, targetRel);
+      const original = readFileSync(targetAbs, "utf8");
+      const originalMtime = statSync(targetAbs).mtimeMs;
+
+      await ingestFiles(repo, { format: "json", suppressOutput: true, printSummary: false });
+      const currentExtractor = loadIngestBaseline(repo)!.extractor!;
+
+      // Roll the file to different (earlier) bytes with a fresh mtime, like a
+      // branch switch back to content the graph no longer holds.
+      let tick = Date.now();
+      writeFileSync(targetAbs, "export function f3(): number { return 33; }\n", "utf8");
+      tick += 10_000;
+      utimesSync(targetAbs, new Date(tick), new Date(tick));
+
+      const beforeResume = loadIngestBaseline(repo)!;
+      saveIngestBaseline(
+        repo,
+        new Map(beforeResume.files),
+        beforeResume.currentRev,
+        new Date(),
+        new Map(beforeResume.deletedFiles),
+        "ix-previous-extractor",
+      );
+
+      // Progress claims every file including m003. m003 keeps the stale mtime
+      // the map recorded, which differs from the reverted file's mtime, so the
+      // resume re-reads it even though it is present in the progress map.
+      const progress = new Map<string, number>();
+      for (let i = 0; i < 16; i++) {
+        const abs = join(repo, "src", `m${String(i).padStart(3, "0")}.ts`);
+        progress.set(abs, i === 3 ? originalMtime : statSync(abs).mtimeMs);
+      }
+      saveRebuildProgress(repo, currentExtractor, progress);
+
+      backend.forceIdempotentUris.add(targetRel);
+      backend.resetRequests();
+      stderr.mockClear();
+
+      const resumed = await ingestFiles(repo, { format: "text", suppressOutput: true, printSummary: false });
+      const output = stderr.mock.calls.map((call: unknown[]) => String(call[0])).join("");
+
+      expect(output).toContain("Resuming the re-ingest");
+      expect(resumed.replayedChanges, "a progress-known reverted file is still F-01").toEqual([targetRel]);
+      expect(warnings().join("")).toContain(targetRel);
+      expect(output).toContain("were not applied");
+      expect(loadIngestBaseline(repo)!.replayedFiles).toEqual([targetRel]);
+
+      writeFileSync(targetAbs, original, "utf8");
     });
   });
 
