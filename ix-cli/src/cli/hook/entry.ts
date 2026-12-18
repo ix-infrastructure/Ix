@@ -6,8 +6,9 @@ import { claudeCodeAdapter } from "./hosts/claude.js";
 import { runHookMain, withDeadline } from "./io.js";
 import {
   fingerprint, gitDiffHead, gitTopLevel, loadState, parseUnifiedDiff, saveState, statePath,
+  type HookState, type PendingChange,
 } from "./session.js";
-import type { HookDeps, HookOptions, PostToolUseInput } from "./claude-post-edit.js";
+import type { HookDeps, HookOptions, HookOutcome, PostToolUseInput } from "./claude-post-edit.js";
 
 /**
  * The post-edit hook's front door, loaded before -- and instead of -- the
@@ -39,6 +40,22 @@ export interface EntryDeps extends HookDeps {
 export function appendHookLog(file: string | undefined, record: Record<string, unknown>): void {
   if (!file) return;
   try { fs.appendFileSync(file, `${JSON.stringify(record)}\n`); } catch { /* never fail the hook over its log */ }
+}
+
+/** Files remembered as edited, and interface changes as pending, per session. */
+const MAX_REMEMBERED = 200;
+
+/** The state after a run: what was reported, the files this call wrote, the interface changes shown. */
+function nextState(state: HookState, outcome: HookOutcome, edited: string[], fp: string | undefined): HookState {
+  const pending = new Map<string, PendingChange>((state.pending ?? []).map((p) => [p.key, p]));
+  for (const p of outcome.pending ?? []) pending.set(p.key, p);
+  const editedFiles = [...new Set([...(state.editedFiles ?? []), ...edited])].slice(-MAX_REMEMBERED);
+  return {
+    fingerprint: fp,
+    reported: [...new Set([...state.reported, ...outcome.reported])],
+    ...(editedFiles.length > 0 ? { editedFiles } : {}),
+    ...(pending.size > 0 ? { pending: [...pending.values()].slice(-MAX_REMEMBERED) } : {}),
+  };
 }
 
 /** Never throws; undefined means print nothing. */
@@ -78,15 +95,18 @@ async function runPostEditHookInner(
     const base = event.cwd && path.isAbsolute(event.cwd) ? event.cwd : process.cwd();
     const worktree = path.resolve(opts.worktree ?? base);
     const repoRoot = (deps.gitTopLevel ?? gitTopLevel)(worktree);
+    const edited = event.editedPaths.map((p) => path.resolve(base, p));
 
     if (!repoRoot) {
       const file = statePath(event.sessionId, worktree, env);
       const state = loadState(file);
       const heavy = await import("./claude-post-edit.js");
-      const outcome = await heavy.reportToolEdit(input, new Set(state.reported), opts, deps);
+      // Files written by earlier calls; this call's own file is the one being reported on.
+      const outcome = await heavy.reportToolEdit(input, new Set(state.reported), opts, deps, state.editedFiles ?? []);
       record.path = "tool-edit";
-      notes.push(...(outcome.notes ?? []));
-      if (outcome.reported.length > 0) saveState(file, { ...state, reported: [...state.reported, ...outcome.reported] });
+      logOutcome(record, notes, outcome);
+      // Nothing edited and nothing told: nothing to remember.
+      if (outcome.reported.length > 0 || edited.length > 0) saveState(file, nextState(state, outcome, edited, state.fingerprint));
       return outcome.output;
     }
 
@@ -102,18 +122,21 @@ async function runPostEditHookInner(
     const outcome = await heavy.reportChangedFiles({ repoRoot, files, already: new Set(state.reported) }, opts, deps);
     record.path = outcome.output ? "reported" : "silent";
     record.files = files.length;
-    notes.push(...(outcome.notes ?? []));
-    saveState(file, {
-      // Keep the old fingerprint while edited symbols wait behind the cap, so
-      // the next call -- even one that edits nothing -- reports them.
-      fingerprint: outcome.complete ? fp : state.fingerprint,
-      reported: [...new Set([...state.reported, ...outcome.reported])],
-    });
+    logOutcome(record, notes, outcome);
+    // Keep the old fingerprint while edited symbols wait behind the cap, so
+    // the next call -- even one that edits nothing -- reports them.
+    saveState(file, nextState(state, outcome, edited, outcome.complete ? fp : state.fingerprint));
     return outcome.output;
   } catch (err) {
     debug(`failed: ${err instanceof Error ? err.message : String(err)}`);
     return undefined;
   }
+}
+
+function logOutcome(record: Record<string, unknown>, notes: string[], outcome: HookOutcome): void {
+  notes.push(...(outcome.notes ?? []));
+  if (outcome.symbols) record.symbols = outcome.symbols;
+  if (outcome.renderedTokens !== undefined) record.rendered_tokens = outcome.renderedTokens;
 }
 
 /**
