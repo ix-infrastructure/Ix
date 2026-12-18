@@ -257,7 +257,7 @@ export function clearRebuildProgress(projectRoot: string): void {
  * sweep, or null for every file. An extractor change whose sweep could not run
  * (a backend without bulk deletes or the batched node read) records the
  * previous extractor for every file; one that ran out of budget records the
- * files it skipped. A repair run (`IX_RECONCILE_ON_FORCE=1 ix map --force`)
+ * files it skipped. A repair run (`IX_RECONCILE_ON_FORCE=1 ix ingest . --force`)
  * then reads only these patches, for only these files, so it reaches orphans
  * more than one extractor back and picks up where the last run stopped.
  */
