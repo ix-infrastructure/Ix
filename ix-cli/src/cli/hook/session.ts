@@ -34,6 +34,12 @@ export interface FileDiff {
   newPath?: string;
   /** Where the edits are, in the base commit's file. */
   oldRanges: OldRange[];
+  /**
+   * Where the edits are in the working tree's file (the `+c,d` side): `d > 0`
+   * wrote lines `c..c+d-1`; `d == 0` deleted lines that sat between `c` and
+   * `c+1`, marked `insertion` as on the old side.
+   */
+  newRanges?: OldRange[];
 }
 
 const GIT_TIMEOUT_MS = 2000;
@@ -148,7 +154,7 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
   let inHunks = false;
   for (const line of text.split("\n")) {
     if (line.startsWith("diff --git ")) {
-      cur = { oldRanges: [] };
+      cur = { oldRanges: [], newRanges: [] };
       files.push(cur);
       inHunks = false;
     } else if (!cur) {
@@ -165,6 +171,10 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
       const count = m[2] === undefined ? 1 : Number(m[2]);
       if (count > 0) cur.oldRanges.push({ start, end: start + count - 1 });
       else cur.oldRanges.push({ start: Math.max(1, start), end: start + 1, insertion: true });
+      const newStart = Number(m[3]);
+      const newCount = m[4] === undefined ? 1 : Number(m[4]);
+      if (newCount > 0) cur.newRanges!.push({ start: newStart, end: newStart + newCount - 1 });
+      else cur.newRanges!.push({ start: Math.max(1, newStart), end: newStart + 1, insertion: true });
     }
   }
   return files.filter((f) => f.oldRanges.length > 0);
@@ -181,6 +191,30 @@ export interface HookState {
   fingerprint?: string;
   /** `path#id` of every symbol this session was already told about. */
   reported: string[];
+  /**
+   * Absolute paths of the files the edit tools wrote this session. Outside
+   * git there is no diff, so a dependent in one of these counts as already
+   * updated.
+   */
+  editedFiles?: string[];
+  /** The interface changes this session was told about, for a later end-of-task check. */
+  pending?: PendingChange[];
+  /** Test commands this session was shown ("Tests that reach this:"), each shown once. */
+  suggestedTests?: string[];
+}
+
+export interface PendingChange {
+  /** `path#id`, as in `reported`. */
+  key: string;
+  path: string;
+  name: string;
+  change: { kind: string; before?: string[]; after?: string[] };
+}
+
+function isPending(v: unknown): v is PendingChange {
+  const p = v as PendingChange;
+  return !!p && typeof p === "object" && typeof p.key === "string" && typeof p.path === "string"
+    && typeof p.name === "string" && !!p.change && typeof p.change.kind === "string";
 }
 
 /** A session's file is dropped this long after the hook last wrote it. */
@@ -232,6 +266,13 @@ export function loadState(file: string): HookState {
     return {
       fingerprint: typeof parsed.fingerprint === "string" ? parsed.fingerprint : undefined,
       reported: Array.isArray(parsed.reported) ? parsed.reported.filter((r): r is string => typeof r === "string") : [],
+      ...(Array.isArray(parsed.editedFiles)
+        ? { editedFiles: parsed.editedFiles.filter((r): r is string => typeof r === "string") }
+        : {}),
+      ...(Array.isArray(parsed.pending) ? { pending: parsed.pending.filter(isPending) } : {}),
+      ...(Array.isArray(parsed.suggestedTests)
+        ? { suggestedTests: parsed.suggestedTests.filter((r): r is string => typeof r === "string") }
+        : {}),
     };
   } catch {
     return { reported: [] };
