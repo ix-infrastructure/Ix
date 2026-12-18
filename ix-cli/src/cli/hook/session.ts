@@ -199,6 +199,21 @@ export interface HookState {
   editedFiles?: string[];
   /** The interface changes this session was told about, for a later end-of-task check. */
   pending?: PendingChange[];
+  /** What `ix hook claude-stop` already raised this session. */
+  stop?: StopState;
+}
+
+export interface StopState {
+  /** Times it stopped the agent (or, in `context` mode, spoke) this session. */
+  blocks: number;
+  /** The fingerprint of each unresolved set it raised, so the same set is raised once. */
+  fingerprints: string[];
+}
+
+function isStopState(v: unknown): v is StopState {
+  const s = v as StopState;
+  return !!s && typeof s === "object" && Number.isSafeInteger(s.blocks) && s.blocks >= 0
+    && Array.isArray(s.fingerprints) && s.fingerprints.every((f) => typeof f === "string");
 }
 
 export interface PendingChange {
@@ -268,6 +283,7 @@ export function loadState(file: string): HookState {
         ? { editedFiles: parsed.editedFiles.filter((r): r is string => typeof r === "string") }
         : {}),
       ...(Array.isArray(parsed.pending) ? { pending: parsed.pending.filter(isPending) } : {}),
+      ...(isStopState(parsed.stop) ? { stop: { blocks: parsed.stop.blocks, fingerprints: [...parsed.stop.fingerprints] } } : {}),
     };
   } catch {
     return { reported: [] };

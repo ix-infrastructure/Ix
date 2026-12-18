@@ -26,6 +26,10 @@ export const HOOK_SUBCOMMANDS: Readonly<Record<string, HookRunner>> = Object.fre
     const { runTestOutputProcess } = await import("./claude-test-output.js");
     await runTestOutputProcess();
   },
+  "claude-stop": async (argv: string[]) => {
+    const [{ parseHookArgs }, { runStopProcess }] = await Promise.all([import("./entry.js"), import("./claude-stop.js")]);
+    await runStopProcess(parseHookArgs(argv));
+  },
 });
 
 /** The runner for `ix hook <name>`, or undefined when `name` is not a hook subcommand. */
