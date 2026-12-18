@@ -16,8 +16,36 @@ import { expandAnswer } from "./helpers/expand-answer.js";
  */
 
 const expand = vi.hoisted(() => vi.fn());
+/**
+ * `batch`: the client also has the batch route (`expandEach`), and it has
+ * answered (`expandBatchServed`). `single`/`maxSingle` count the expands sent
+ * alone (`IxClient.expand`) in flight; `batchItems` what went to `expandEach`.
+ */
+const mockClient = vi.hoisted(() => ({ batch: false, single: 0, maxSingle: 0, batchItems: [] as any[], test: 0 }));
 vi.mock("../../client/api.js", () => ({
-  IxClient: class { async expand(...args: unknown[]) { return expand(...args); } },
+  IxClient: class {
+    endpoint = "http://trace-walk.test";
+    expandEach?: (requests: any[]) => Promise<unknown>[];
+    constructor() {
+      if (!mockClient.batch) return;
+      this.expandEach = (requests) => requests.map(({ nodeId, ...opts }) => {
+        mockClient.batchItems.push({ nodeId, ...opts });
+        return expand(nodeId, opts);
+      });
+    }
+    get expandBatchServed() { return mockClient.batch; }
+    async expand(...args: unknown[]) {
+      // A prefetch an earlier test left in flight must not count here.
+      const test = mockClient.test;
+      mockClient.single++;
+      mockClient.maxSingle = Math.max(mockClient.maxSingle, mockClient.single);
+      try {
+        return await expand(...args);
+      } finally {
+        if (test === mockClient.test) mockClient.single--;
+      }
+    }
+  },
 }));
 vi.mock("../resolve.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../resolve.js")>(),
@@ -157,7 +185,11 @@ async function expected(graph: Graph, direction: "in" | "out", maxDepth: number,
 }
 
 describe("ix trace directional output against the depth-first walk", () => {
-  beforeEach(() => { inFlight = 0; maxInFlight = 0; });
+  beforeEach(() => {
+    inFlight = 0;
+    maxInFlight = 0;
+    Object.assign(mockClient, { batch: false, single: 0, maxSingle: 0, batchItems: [], test: mockClient.test + 1 });
+  });
   afterEach(() => vi.restoreAllMocks());
 
   // One test per graph: each runs the whole command nine times, and all twelve
@@ -188,6 +220,24 @@ describe("ix trace directional output against the depth-first walk", () => {
     serve(randomGraph(4, 150, 4), 9);
     await trace(["--depth", "4", "--cap", "400"]);
     expect(maxInFlight).toBe(EXPAND_CONCURRENCY);
+  });
+
+  // Every predicate in one expand is read for edges a batch answer leaves out
+  // (`splitByPredicate`), so it stays single, under the old bound, even when
+  // the batch route lets other expands keep more requests open.
+  it(`sends every-predicate expands alone, under ${EXPAND_CONCURRENCY} in flight, with the batch route`, async () => {
+    mockClient.batch = true;
+    serve(randomGraph(4, 150, 4));
+    // Every answer held a while, so the walk fills whatever bound it has.
+    const answer = expand.getMockImplementation()!;
+    expand.mockImplementation(async (...args: unknown[]) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return answer(...args);
+    });
+    const out = await trace(["--depth", "4", "--cap", "400"]);
+    expect(out.downstream.summary.nodes_visited).toBeGreaterThan(EXPAND_CONCURRENCY * 2);
+    expect(mockClient.maxSingle).toBe(EXPAND_CONCURRENCY);
+    expect(mockClient.batchItems.filter((r) => r.predicates.length > 1)).toEqual([]);
   });
 
   it("sends one expand per visited node and direction, asking for every predicate", async () => {
