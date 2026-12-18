@@ -55,6 +55,8 @@ function nextState(state: HookState, outcome: HookOutcome, edited: string[], fp:
     reported: [...new Set([...state.reported, ...outcome.reported])],
     ...(editedFiles.length > 0 ? { editedFiles } : {}),
     ...(pending.size > 0 ? { pending: [...pending.values()].slice(-MAX_REMEMBERED) } : {}),
+    // The Stop hook's record is its own: kept as it is.
+    ...(state.stop ? { stop: state.stop } : {}),
   };
 }
 
