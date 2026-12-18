@@ -122,4 +122,16 @@ describe("Formula/ix.rb builds what the release builds (#977)", () => {
     expect(formula.split("\n").filter((l) => /url ".*"/.test(l))).toHaveLength(1);
     expect(formula.split("\n").filter((l) => /sha256 ".*"|# sha256 /.test(l))).toHaveLength(1);
   });
+
+  it("gets its version from the release job, since the archive url names a commit", () => {
+    // The install step and the test read `version.to_s`. The release job's url
+    // is archive/<commit>.tar.gz, from which Homebrew cannot work out a
+    // version, so the job writes a `  version "X"` line after the url line (or
+    // replaces the one there). The formula must keep at most one such line.
+    expect(release).toContain('TARBALL_URL="https://github.com/${REPO}/archive/${SHA}.tar.gz"');
+    expect(release).toContain(`sed -i "s|^  version .*|  version \\"\${VERSION}\\"|" Formula/ix.rb`);
+    expect(release).toContain(`sed -i "/^  url \\"/a\\\\  version \\"\${VERSION}\\"" Formula/ix.rb`);
+    expect(install).toContain("version.to_s");
+    expect(formula.split("\n").filter((l) => /^ {2}version /.test(l)).length).toBeLessThanOrEqual(1);
+  });
 });
