@@ -627,6 +627,11 @@ export async function runVerify(client: VerifyClient, rootInput: string, opts: R
       opts.onFirstReadSuccess?.();
     } catch (err) {
       if (isBackendUnreachable(err)) throw err;
+      // The backend answered this read with an error status (an older route
+      // absent, or a 5xx): the transport still reached it, so arm the flag.
+      // Otherwise a later in-flight drop would be mislabeled as a backend that
+      // never came up (Ix#1231 review).
+      opts.onFirstReadSuccess?.();
       storedHashes = null;
     }
   }
