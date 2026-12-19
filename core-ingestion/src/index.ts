@@ -6214,6 +6214,11 @@ export function resolveEdges(
         for (const suffix of suffixes) candidatePaths.push(`${base}${suffix}`);
       } else {
         candidatePaths.push(target);
+        // A dot in the last segment is not always an extension: `./account.store`
+        // names `account.store.ts`, as `./accountStore` names `accountStore.ts`.
+        // Tried after the literal path, so a tracked file of that exact name wins.
+        addSourceVariants(target);
+        addSourceVariants(nodePath.posix.join(target, 'index'));
       }
       // A path into build output (`../pkg/dist/x.js`, typical of a dynamic
       // import of a sibling package's compiled module) names a file that is
