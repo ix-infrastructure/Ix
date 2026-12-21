@@ -1,0 +1,699 @@
+TAP version 13
+# Subtest: add
+    # Subtest: adds 0 and 1
+    ok 1 - adds 0 and 1
+      ---
+      duration_ms: 2.012157
+      type: 'test'
+      ...
+    # Subtest: adds 1 and 2
+    ok 2 - adds 1 and 2
+      ---
+      duration_ms: 0.097813
+      type: 'test'
+      ...
+    # Subtest: adds 2 and 3
+    ok 3 - adds 2 and 3
+      ---
+      duration_ms: 0.084408
+      type: 'test'
+      ...
+    # Subtest: adds 3 and 4
+    ok 4 - adds 3 and 4
+      ---
+      duration_ms: 0.087083
+      type: 'test'
+      ...
+    # Subtest: adds 4 and 5
+    ok 5 - adds 4 and 5
+      ---
+      duration_ms: 0.094507
+      type: 'test'
+      ...
+    # Subtest: adds 5 and 6
+    ok 6 - adds 5 and 6
+      ---
+      duration_ms: 0.071994
+      type: 'test'
+      ...
+    # Subtest: adds 6 and 7
+    ok 7 - adds 6 and 7
+      ---
+      duration_ms: 0.075371
+      type: 'test'
+      ...
+    # Subtest: adds 7 and 8
+    ok 8 - adds 7 and 8
+      ---
+      duration_ms: 0.142798
+      type: 'test'
+      ...
+    # Subtest: adds 8 and 9
+    ok 9 - adds 8 and 9
+      ---
+      duration_ms: 0.201527
+      type: 'test'
+      ...
+    # Subtest: adds 9 and 10
+    ok 10 - adds 9 and 10
+      ---
+      duration_ms: 0.28319
+      type: 'test'
+      ...
+    # Subtest: adds 10 and 11
+    ok 11 - adds 10 and 11
+      ---
+      duration_ms: 0.073047
+      type: 'test'
+      ...
+    # Subtest: adds 11 and 12
+    ok 12 - adds 11 and 12
+      ---
+      duration_ms: 0.051937
+      type: 'test'
+      ...
+    # Subtest: adds 12 and 13
+    ok 13 - adds 12 and 13
+      ---
+      duration_ms: 0.049363
+      type: 'test'
+      ...
+    # Subtest: adds 13 and 14
+    ok 14 - adds 13 and 14
+      ---
+      duration_ms: 0.043071
+      type: 'test'
+      ...
+    # Subtest: adds 14 and 15
+    ok 15 - adds 14 and 15
+      ---
+      duration_ms: 0.041318
+      type: 'test'
+      ...
+    # Subtest: adds 15 and 16
+    ok 16 - adds 15 and 16
+      ---
+      duration_ms: 0.040726
+      type: 'test'
+      ...
+    # Subtest: adds 16 and 17
+    ok 17 - adds 16 and 17
+      ---
+      duration_ms: 0.040596
+      type: 'test'
+      ...
+    # Subtest: adds 17 and 18
+    ok 18 - adds 17 and 18
+      ---
+      duration_ms: 0.038672
+      type: 'test'
+      ...
+    # Subtest: adds 18 and 19
+    ok 19 - adds 18 and 19
+      ---
+      duration_ms: 0.040215
+      type: 'test'
+      ...
+    # Subtest: adds 19 and 20
+    ok 20 - adds 19 and 20
+      ---
+      duration_ms: 0.038803
+      type: 'test'
+      ...
+    # Subtest: adds 20 and 21
+    ok 21 - adds 20 and 21
+      ---
+      duration_ms: 0.038762
+      type: 'test'
+      ...
+    # Subtest: adds 21 and 22
+    ok 22 - adds 21 and 22
+      ---
+      duration_ms: 0.043241
+      type: 'test'
+      ...
+    # Subtest: adds 22 and 23
+    ok 23 - adds 22 and 23
+      ---
+      duration_ms: 0.038622
+      type: 'test'
+      ...
+    # Subtest: adds 23 and 24
+    ok 24 - adds 23 and 24
+      ---
+      duration_ms: 0.038032
+      type: 'test'
+      ...
+    # Subtest: adds 24 and 25
+    ok 25 - adds 24 and 25
+      ---
+      duration_ms: 0.038292
+      type: 'test'
+      ...
+    # Subtest: adds 25 and 26
+    ok 26 - adds 25 and 26
+      ---
+      duration_ms: 0.054171
+      type: 'test'
+      ...
+    # Subtest: adds 26 and 27
+    ok 27 - adds 26 and 27
+      ---
+      duration_ms: 0.046136
+      type: 'test'
+      ...
+    # Subtest: adds 27 and 28
+    ok 28 - adds 27 and 28
+      ---
+      duration_ms: 0.04271
+      type: 'test'
+      ...
+    # Subtest: adds 28 and 29
+    ok 29 - adds 28 and 29
+      ---
+      duration_ms: 0.043251
+      type: 'test'
+      ...
+    # Subtest: adds 29 and 30
+    ok 30 - adds 29 and 30
+      ---
+      duration_ms: 0.050154
+      type: 'test'
+      ...
+    # Subtest: adds 30 and 31
+    ok 31 - adds 30 and 31
+      ---
+      duration_ms: 0.744774
+      type: 'test'
+      ...
+    # Subtest: adds 31 and 32
+    ok 32 - adds 31 and 32
+      ---
+      duration_ms: 0.052589
+      type: 'test'
+      ...
+    # Subtest: adds 32 and 33
+    ok 33 - adds 32 and 33
+      ---
+      duration_ms: 0.044333
+      type: 'test'
+      ...
+    # Subtest: adds 33 and 34
+    ok 34 - adds 33 and 34
+      ---
+      duration_ms: 0.04282
+      type: 'test'
+      ...
+    # Subtest: adds 34 and 35
+    ok 35 - adds 34 and 35
+      ---
+      duration_ms: 0.092664
+      type: 'test'
+      ...
+    # Subtest: adds 35 and 36
+    ok 36 - adds 35 and 36
+      ---
+      duration_ms: 0.054211
+      type: 'test'
+      ...
+    # Subtest: adds 36 and 37
+    ok 37 - adds 36 and 37
+      ---
+      duration_ms: 0.045114
+      type: 'test'
+      ...
+    # Subtest: adds 37 and 38
+    ok 38 - adds 37 and 38
+      ---
+      duration_ms: 0.03758
+      type: 'test'
+      ...
+    # Subtest: adds 38 and 39
+    ok 39 - adds 38 and 39
+      ---
+      duration_ms: 0.245479
+      type: 'test'
+      ...
+    # Subtest: adds 39 and 40
+    ok 40 - adds 39 and 40
+      ---
+      duration_ms: 0.045164
+      type: 'test'
+      ...
+    # Subtest: adds 40 and 41
+    ok 41 - adds 40 and 41
+      ---
+      duration_ms: 0.043361
+      type: 'test'
+      ...
+    # Subtest: adds 41 and 42
+    ok 42 - adds 41 and 42
+      ---
+      duration_ms: 0.03747
+      type: 'test'
+      ...
+    # Subtest: adds 42 and 43
+    ok 43 - adds 42 and 43
+      ---
+      duration_ms: 0.036489
+      type: 'test'
+      ...
+    # Subtest: adds 43 and 44
+    ok 44 - adds 43 and 44
+      ---
+      duration_ms: 0.039453
+      type: 'test'
+      ...
+    # Subtest: adds 44 and 45
+    ok 45 - adds 44 and 45
+      ---
+      duration_ms: 0.038412
+      type: 'test'
+      ...
+    # Subtest: adds 45 and 46
+    ok 46 - adds 45 and 46
+      ---
+      duration_ms: 0.037079
+      type: 'test'
+      ...
+    # Subtest: adds 46 and 47
+    ok 47 - adds 46 and 47
+      ---
+      duration_ms: 0.046427
+      type: 'test'
+      ...
+    # Subtest: adds 47 and 48
+    ok 48 - adds 47 and 48
+      ---
+      duration_ms: 0.038292
+      type: 'test'
+      ...
+    # Subtest: adds 48 and 49
+    ok 49 - adds 48 and 49
+      ---
+      duration_ms: 0.03745
+      type: 'test'
+      ...
+    # Subtest: adds 49 and 50
+    ok 50 - adds 49 and 50
+      ---
+      duration_ms: 0.038923
+      type: 'test'
+      ...
+    # Subtest: adds 50 and 51
+    ok 51 - adds 50 and 51
+      ---
+      duration_ms: 0.036889
+      type: 'test'
+      ...
+    # Subtest: adds 51 and 52
+    ok 52 - adds 51 and 52
+      ---
+      duration_ms: 0.034906
+      type: 'test'
+      ...
+    # Subtest: adds 52 and 53
+    ok 53 - adds 52 and 53
+      ---
+      duration_ms: 0.035216
+      type: 'test'
+      ...
+    # Subtest: adds 53 and 54
+    ok 54 - adds 53 and 54
+      ---
+      duration_ms: 0.034795
+      type: 'test'
+      ...
+    # Subtest: adds 54 and 55
+    ok 55 - adds 54 and 55
+      ---
+      duration_ms: 0.037159
+      type: 'test'
+      ...
+    # Subtest: adds 55 and 56
+    ok 56 - adds 55 and 56
+      ---
+      duration_ms: 0.034645
+      type: 'test'
+      ...
+    # Subtest: adds 56 and 57
+    ok 57 - adds 56 and 57
+      ---
+      duration_ms: 0.03715
+      type: 'test'
+      ...
+    # Subtest: adds 57 and 58
+    ok 58 - adds 57 and 58
+      ---
+      duration_ms: 0.034435
+      type: 'test'
+      ...
+    # Subtest: adds 58 and 59
+    ok 59 - adds 58 and 59
+      ---
+      duration_ms: 0.034826
+      type: 'test'
+      ...
+    # Subtest: adds 59 and 60
+    ok 60 - adds 59 and 60
+      ---
+      duration_ms: 0.053139
+      type: 'test'
+      ...
+    # Subtest: adds 60 and 61
+    ok 61 - adds 60 and 61
+      ---
+      duration_ms: 0.036829
+      type: 'test'
+      ...
+    # Subtest: adds 61 and 62
+    ok 62 - adds 61 and 62
+      ---
+      duration_ms: 0.034415
+      type: 'test'
+      ...
+    # Subtest: adds 62 and 63
+    ok 63 - adds 62 and 63
+      ---
+      duration_ms: 0.037009
+      type: 'test'
+      ...
+    # Subtest: adds 63 and 64
+    ok 64 - adds 63 and 64
+      ---
+      duration_ms: 0.036939
+      type: 'test'
+      ...
+    # Subtest: adds 64 and 65
+    ok 65 - adds 64 and 65
+      ---
+      duration_ms: 0.035266
+      type: 'test'
+      ...
+    # Subtest: adds 65 and 66
+    ok 66 - adds 65 and 66
+      ---
+      duration_ms: 0.034064
+      type: 'test'
+      ...
+    # Subtest: adds 66 and 67
+    ok 67 - adds 66 and 67
+      ---
+      duration_ms: 0.033623
+      type: 'test'
+      ...
+    # Subtest: adds 67 and 68
+    ok 68 - adds 67 and 68
+      ---
+      duration_ms: 0.032
+      type: 'test'
+      ...
+    # Subtest: adds 68 and 69
+    ok 69 - adds 68 and 69
+      ---
+      duration_ms: 0.033132
+      type: 'test'
+      ...
+    # Subtest: adds 69 and 70
+    ok 70 - adds 69 and 70
+      ---
+      duration_ms: 0.034565
+      type: 'test'
+      ...
+    # Subtest: adds 70 and 71
+    ok 71 - adds 70 and 71
+      ---
+      duration_ms: 0.042019
+      type: 'test'
+      ...
+    # Subtest: adds 71 and 72
+    ok 72 - adds 71 and 72
+      ---
+      duration_ms: 0.052168
+      type: 'test'
+      ...
+    # Subtest: adds 72 and 73
+    ok 73 - adds 72 and 73
+      ---
+      duration_ms: 0.042861
+      type: 'test'
+      ...
+    # Subtest: adds 73 and 74
+    ok 74 - adds 73 and 74
+      ---
+      duration_ms: 0.041718
+      type: 'test'
+      ...
+    # Subtest: adds 74 and 75
+    ok 75 - adds 74 and 75
+      ---
+      duration_ms: 0.039524
+      type: 'test'
+      ...
+    # Subtest: adds 75 and 76
+    ok 76 - adds 75 and 76
+      ---
+      duration_ms: 0.043
+      type: 'test'
+      ...
+    # Subtest: adds 76 and 77
+    ok 77 - adds 76 and 77
+      ---
+      duration_ms: 0.040566
+      type: 'test'
+      ...
+    # Subtest: adds 77 and 78
+    ok 78 - adds 77 and 78
+      ---
+      duration_ms: 0.040296
+      type: 'test'
+      ...
+    # Subtest: adds 78 and 79
+    ok 79 - adds 78 and 79
+      ---
+      duration_ms: 0.039975
+      type: 'test'
+      ...
+    # Subtest: adds 79 and 80
+    ok 80 - adds 79 and 80
+      ---
+      duration_ms: 0.038212
+      type: 'test'
+      ...
+    # Subtest: adds 80 and 81
+    ok 81 - adds 80 and 81
+      ---
+      duration_ms: 0.038331
+      type: 'test'
+      ...
+    # Subtest: adds 81 and 82
+    ok 82 - adds 81 and 82
+      ---
+      duration_ms: 0.038432
+      type: 'test'
+      ...
+    # Subtest: adds 82 and 83
+    ok 83 - adds 82 and 83
+      ---
+      duration_ms: 0.049583
+      type: 'test'
+      ...
+    # Subtest: adds 83 and 84
+    ok 84 - adds 83 and 84
+      ---
+      duration_ms: 0.039394
+      type: 'test'
+      ...
+    # Subtest: adds 84 and 85
+    ok 85 - adds 84 and 85
+      ---
+      duration_ms: 0.039214
+      type: 'test'
+      ...
+    # Subtest: adds 85 and 86
+    ok 86 - adds 85 and 86
+      ---
+      duration_ms: 0.042349
+      type: 'test'
+      ...
+    # Subtest: adds 86 and 87
+    ok 87 - adds 86 and 87
+      ---
+      duration_ms: 0.040807
+      type: 'test'
+      ...
+    # Subtest: adds 87 and 88
+    ok 88 - adds 87 and 88
+      ---
+      duration_ms: 0.039114
+      type: 'test'
+      ...
+    # Subtest: adds 88 and 89
+    ok 89 - adds 88 and 89
+      ---
+      duration_ms: 0.041577
+      type: 'test'
+      ...
+    # Subtest: adds 89 and 90
+    ok 90 - adds 89 and 90
+      ---
+      duration_ms: 0.071173
+      type: 'test'
+      ...
+    # Subtest: adds 90 and 91
+    ok 91 - adds 90 and 91
+      ---
+      duration_ms: 0.044493
+      type: 'test'
+      ...
+    # Subtest: adds 91 and 92
+    ok 92 - adds 91 and 92
+      ---
+      duration_ms: 0.045365
+      type: 'test'
+      ...
+    # Subtest: adds 92 and 93
+    ok 93 - adds 92 and 93
+      ---
+      duration_ms: 0.04296
+      type: 'test'
+      ...
+    # Subtest: adds 93 and 94
+    ok 94 - adds 93 and 94
+      ---
+      duration_ms: 0.043081
+      type: 'test'
+      ...
+    # Subtest: adds 94 and 95
+    ok 95 - adds 94 and 95
+      ---
+      duration_ms: 0.040436
+      type: 'test'
+      ...
+    # Subtest: adds 95 and 96
+    ok 96 - adds 95 and 96
+      ---
+      duration_ms: 0.043592
+      type: 'test'
+      ...
+    # Subtest: adds 96 and 97
+    ok 97 - adds 96 and 97
+      ---
+      duration_ms: 0.041408
+      type: 'test'
+      ...
+    # Subtest: adds 97 and 98
+    ok 98 - adds 97 and 98
+      ---
+      duration_ms: 0.041297
+      type: 'test'
+      ...
+    # Subtest: adds 98 and 99
+    ok 99 - adds 98 and 99
+      ---
+      duration_ms: 0.039524
+      type: 'test'
+      ...
+    # Subtest: adds 99 and 100
+    ok 100 - adds 99 and 100
+      ---
+      duration_ms: 0.051456
+      type: 'test'
+      ...
+    # Subtest: adds large numbers
+    not ok 101 - adds large numbers
+      ---
+      duration_ms: 0.606636
+      type: 'test'
+      location: '/work/test/calc.node.test.js:11:3'
+      failureType: 'testCodeFailure'
+      error: |-
+        Expected values to be strictly equal:
+        
+        152 !== 151
+        
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: 151
+      actual: 152
+      operator: 'strictEqual'
+      stack: |-
+        TestContext.<anonymous> (/work/test/calc.node.test.js:12:12)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+        Suite.processPendingSubtests (node:internal/test_runner/test:744:18)
+        Test.postRun (node:internal/test_runner/test:1173:19)
+        Test.run (node:internal/test_runner/test:1101:12)
+        async Suite.processPendingSubtests (node:internal/test_runner/test:744:7)
+      ...
+    1..101
+not ok 1 - add
+  ---
+  duration_ms: 10.829916
+  type: 'suite'
+  location: '/work/test/calc.node.test.js:5:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: loadConfig
+    # Subtest: reads the name
+    ok 1 - reads the name
+      ---
+      duration_ms: 0.103213
+      type: 'test'
+      ...
+    # Subtest: reads a config with a trailing comma
+    not ok 2 - reads a config with a trailing comma
+      ---
+      duration_ms: 0.083667
+      type: 'test'
+      location: '/work/test/calc.node.test.js:20:3'
+      failureType: 'testCodeFailure'
+      error: 'Expected double-quoted property name in JSON at position 12 (line 1 column 13)'
+      code: 'ERR_TEST_FAILURE'
+      name: 'SyntaxError'
+      stack: |-
+        JSON.parse (<anonymous>)
+        loadConfig (/work/src/calc.js:6:23)
+        TestContext.<anonymous> (/work/test/calc.node.test.js:21:24)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+        Suite.processPendingSubtests (node:internal/test_runner/test:744:18)
+        Test.postRun (node:internal/test_runner/test:1173:19)
+        Test.run (node:internal/test_runner/test:1101:12)
+        async Promise.all (index 0)
+        async Suite.run (node:internal/test_runner/test:1442:7)
+      ...
+    1..2
+not ok 2 - loadConfig
+  ---
+  duration_ms: 0.299901
+  type: 'suite'
+  location: '/work/test/calc.node.test.js:16:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: total
+    # Subtest: sums prices
+    ok 1 - sums prices
+      ---
+      duration_ms: 0.090379
+      type: 'test'
+      ...
+    1..1
+ok 3 - total
+  ---
+  duration_ms: 0.139732
+  type: 'suite'
+  ...
+1..3
+# tests 104
+# suites 3
+# pass 102
+# fail 2
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 119.989913
