@@ -1,0 +1,141 @@
+
+
+  add
+    ✔ adds 0 and 1
+    ✔ adds 1 and 2
+    ✔ adds 2 and 3
+    ✔ adds 3 and 4
+    ✔ adds 4 and 5
+    ✔ adds 5 and 6
+    ✔ adds 6 and 7
+    ✔ adds 7 and 8
+    ✔ adds 8 and 9
+    ✔ adds 9 and 10
+    ✔ adds 10 and 11
+    ✔ adds 11 and 12
+    ✔ adds 12 and 13
+    ✔ adds 13 and 14
+    ✔ adds 14 and 15
+    ✔ adds 15 and 16
+    ✔ adds 16 and 17
+    ✔ adds 17 and 18
+    ✔ adds 18 and 19
+    ✔ adds 19 and 20
+    ✔ adds 20 and 21
+    ✔ adds 21 and 22
+    ✔ adds 22 and 23
+    ✔ adds 23 and 24
+    ✔ adds 24 and 25
+    ✔ adds 25 and 26
+    ✔ adds 26 and 27
+    ✔ adds 27 and 28
+    ✔ adds 28 and 29
+    ✔ adds 29 and 30
+    ✔ adds 30 and 31
+    ✔ adds 31 and 32
+    ✔ adds 32 and 33
+    ✔ adds 33 and 34
+    ✔ adds 34 and 35
+    ✔ adds 35 and 36
+    ✔ adds 36 and 37
+    ✔ adds 37 and 38
+    ✔ adds 38 and 39
+    ✔ adds 39 and 40
+    ✔ adds 40 and 41
+    ✔ adds 41 and 42
+    ✔ adds 42 and 43
+    ✔ adds 43 and 44
+    ✔ adds 44 and 45
+    ✔ adds 45 and 46
+    ✔ adds 46 and 47
+    ✔ adds 47 and 48
+    ✔ adds 48 and 49
+    ✔ adds 49 and 50
+    ✔ adds 50 and 51
+    ✔ adds 51 and 52
+    ✔ adds 52 and 53
+    ✔ adds 53 and 54
+    ✔ adds 54 and 55
+    ✔ adds 55 and 56
+    ✔ adds 56 and 57
+    ✔ adds 57 and 58
+    ✔ adds 58 and 59
+    ✔ adds 59 and 60
+    ✔ adds 60 and 61
+    ✔ adds 61 and 62
+    ✔ adds 62 and 63
+    ✔ adds 63 and 64
+    ✔ adds 64 and 65
+    ✔ adds 65 and 66
+    ✔ adds 66 and 67
+    ✔ adds 67 and 68
+    ✔ adds 68 and 69
+    ✔ adds 69 and 70
+    ✔ adds 70 and 71
+    ✔ adds 71 and 72
+    ✔ adds 72 and 73
+    ✔ adds 73 and 74
+    ✔ adds 74 and 75
+    ✔ adds 75 and 76
+    ✔ adds 76 and 77
+    ✔ adds 77 and 78
+    ✔ adds 78 and 79
+    ✔ adds 79 and 80
+    ✔ adds 80 and 81
+    ✔ adds 81 and 82
+    ✔ adds 82 and 83
+    ✔ adds 83 and 84
+    ✔ adds 84 and 85
+    ✔ adds 85 and 86
+    ✔ adds 86 and 87
+    ✔ adds 87 and 88
+    ✔ adds 88 and 89
+    ✔ adds 89 and 90
+    ✔ adds 90 and 91
+    ✔ adds 91 and 92
+    ✔ adds 92 and 93
+    ✔ adds 93 and 94
+    ✔ adds 94 and 95
+    ✔ adds 95 and 96
+    ✔ adds 96 and 97
+    ✔ adds 97 and 98
+    ✔ adds 98 and 99
+    ✔ adds 99 and 100
+    1) adds large numbers
+
+  loadConfig
+    ✔ reads the name
+    2) reads a config with a trailing comma
+
+  total
+    ✔ sums prices
+
+
+  102 passing (9ms)
+  2 failing
+
+  1) add
+       adds large numbers:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+152 !== 151
+
+      + expected - actual
+
+      -152
+      +151
+      
+      at Context.<anonymous> (mt/calc.spec.js:11:12)
+      at process.processImmediate (node:internal/timers:484:21)
+
+  2) loadConfig
+       reads a config with a trailing comma:
+     SyntaxError: Expected double-quoted property name in JSON at position 12 (line 1 column 13)
+      at JSON.parse (<anonymous>)
+      at loadConfig (src/calc.js:6:23)
+      at Context.<anonymous> (mt/calc.spec.js:20:24)
+      at process.processImmediate (node:internal/timers:484:21)
+
+
+
