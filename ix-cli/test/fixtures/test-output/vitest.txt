@@ -1,0 +1,149 @@
+
+ RUN  v4.1.12 /work
+
+ ❯ vt/calc.test.js (104 tests | 2 failed) 13ms
+     ✓ adds 0 and 1 1ms
+     ✓ adds 1 and 2 0ms
+     ✓ adds 2 and 3 0ms
+     ✓ adds 3 and 4 0ms
+     ✓ adds 4 and 5 0ms
+     ✓ adds 5 and 6 0ms
+     ✓ adds 6 and 7 0ms
+     ✓ adds 7 and 8 0ms
+     ✓ adds 8 and 9 0ms
+     ✓ adds 9 and 10 0ms
+     ✓ adds 10 and 11 0ms
+     ✓ adds 11 and 12 0ms
+     ✓ adds 12 and 13 0ms
+     ✓ adds 13 and 14 0ms
+     ✓ adds 14 and 15 0ms
+     ✓ adds 15 and 16 0ms
+     ✓ adds 16 and 17 0ms
+     ✓ adds 17 and 18 0ms
+     ✓ adds 18 and 19 0ms
+     ✓ adds 19 and 20 0ms
+     ✓ adds 20 and 21 0ms
+     ✓ adds 21 and 22 0ms
+     ✓ adds 22 and 23 0ms
+     ✓ adds 23 and 24 0ms
+     ✓ adds 24 and 25 0ms
+     ✓ adds 25 and 26 0ms
+     ✓ adds 26 and 27 0ms
+     ✓ adds 27 and 28 0ms
+     ✓ adds 28 and 29 0ms
+     ✓ adds 29 and 30 0ms
+     ✓ adds 30 and 31 0ms
+     ✓ adds 31 and 32 0ms
+     ✓ adds 32 and 33 0ms
+     ✓ adds 33 and 34 0ms
+     ✓ adds 34 and 35 1ms
+     ✓ adds 35 and 36 0ms
+     ✓ adds 36 and 37 0ms
+     ✓ adds 37 and 38 0ms
+     ✓ adds 38 and 39 0ms
+     ✓ adds 39 and 40 0ms
+     ✓ adds 40 and 41 0ms
+     ✓ adds 41 and 42 0ms
+     ✓ adds 42 and 43 0ms
+     ✓ adds 43 and 44 0ms
+     ✓ adds 44 and 45 0ms
+     ✓ adds 45 and 46 0ms
+     ✓ adds 46 and 47 0ms
+     ✓ adds 47 and 48 0ms
+     ✓ adds 48 and 49 0ms
+     ✓ adds 49 and 50 0ms
+     ✓ adds 50 and 51 0ms
+     ✓ adds 51 and 52 0ms
+     ✓ adds 52 and 53 0ms
+     ✓ adds 53 and 54 0ms
+     ✓ adds 54 and 55 0ms
+     ✓ adds 55 and 56 0ms
+     ✓ adds 56 and 57 0ms
+     ✓ adds 57 and 58 0ms
+     ✓ adds 58 and 59 0ms
+     ✓ adds 59 and 60 0ms
+     ✓ adds 60 and 61 0ms
+     ✓ adds 61 and 62 0ms
+     ✓ adds 62 and 63 0ms
+     ✓ adds 63 and 64 0ms
+     ✓ adds 64 and 65 0ms
+     ✓ adds 65 and 66 0ms
+     ✓ adds 66 and 67 0ms
+     ✓ adds 67 and 68 0ms
+     ✓ adds 68 and 69 0ms
+     ✓ adds 69 and 70 0ms
+     ✓ adds 70 and 71 0ms
+     ✓ adds 71 and 72 0ms
+     ✓ adds 72 and 73 0ms
+     ✓ adds 73 and 74 0ms
+     ✓ adds 74 and 75 0ms
+     ✓ adds 75 and 76 0ms
+     ✓ adds 76 and 77 0ms
+     ✓ adds 77 and 78 0ms
+     ✓ adds 78 and 79 0ms
+     ✓ adds 79 and 80 0ms
+     ✓ adds 80 and 81 0ms
+     ✓ adds 81 and 82 0ms
+     ✓ adds 82 and 83 0ms
+     ✓ adds 83 and 84 0ms
+     ✓ adds 84 and 85 0ms
+     ✓ adds 85 and 86 0ms
+     ✓ adds 86 and 87 0ms
+     ✓ adds 87 and 88 0ms
+     ✓ adds 88 and 89 0ms
+     ✓ adds 89 and 90 0ms
+     ✓ adds 90 and 91 0ms
+     ✓ adds 91 and 92 0ms
+     ✓ adds 92 and 93 0ms
+     ✓ adds 93 and 94 0ms
+     ✓ adds 94 and 95 0ms
+     ✓ adds 95 and 96 0ms
+     ✓ adds 96 and 97 0ms
+     ✓ adds 97 and 98 0ms
+     ✓ adds 98 and 99 0ms
+     ✓ adds 99 and 100 0ms
+     × adds large numbers 4ms
+     ✓ reads the name 0ms
+     × reads a config with a trailing comma 0ms
+     ✓ sums prices 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  vt/calc.test.js > add > adds large numbers
+AssertionError: expected 152 to be 151 // Object.is equality
+
+- Expected
++ Received
+
+- 151
++ 152
+
+ ❯ vt/calc.test.js:11:25
+      9|   }
+     10|   test("adds large numbers", () => {
+     11|     expect(add(150, 1)).toBe(151);
+       |                         ^
+     12|   });
+     13| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  vt/calc.test.js > loadConfig > reads a config with a trailing comma
+SyntaxError: Expected double-quoted property name in JSON at position 12 (line 1 column 13)
+ ❯ loadConfig src/calc.js:6:23
+ ❯ vt/calc.test.js:20:12
+     18|   });
+     19|   test("reads a config with a trailing comma", () => {
+     20|     expect(loadConfig('{"name":"a",}').name).toBe("a");
+       |            ^
+     21|   });
+     22| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 102 passed (104)
+   Start at  04:05:16
+   Duration  146ms (transform 16ms, setup 0ms, import 27ms, tests 13ms, environment 0ms)
+
