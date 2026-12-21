@@ -108,6 +108,7 @@ describe("hook subcommands: one list", () => {
   it("knows claude-post-edit, and no inherited or unknown name", () => {
     expect(hookSubcommand("claude-post-edit")).toBeTypeOf("function");
     expect(hookSubcommand("claude-test-output")).toBeTypeOf("function");
+    expect(hookSubcommand("claude-stop")).toBeTypeOf("function");
     for (const name of [undefined, "", "bogus", "toString", "__proto__", "constructor"]) {
       expect(hookSubcommand(name)).toBeUndefined();
     }
@@ -142,6 +143,12 @@ describe("a hook subcommand as a process", () => {
       }
       for (const input of ["", "not json", "{}", JSON.stringify({ session_id: "s", cwd, tool_name: "Bash", tool_input: { command: "ls" } })]) {
         const r = run(["hook", "claude-test-output"], input, home, cwd);
+        expect({ input, status: r.status, stdout: r.stdout, stderr: r.stderr }).toEqual({ input, status: 0, stdout: "", stderr: "" });
+      }
+      // The Stop hook: outside git, already continuing, or not a payload at all.
+      for (const input of ["", "not json", JSON.stringify({ session_id: "s", cwd, hook_event_name: "Stop" }),
+        JSON.stringify({ session_id: "s", cwd, hook_event_name: "Stop", stop_hook_active: true })]) {
+        const r = run(["hook", "claude-stop"], input, home, cwd);
         expect({ input, status: r.status, stdout: r.stdout, stderr: r.stderr }).toEqual({ input, status: 0, stdout: "", stderr: "" });
       }
       // Nothing was edited, so nothing was remembered.

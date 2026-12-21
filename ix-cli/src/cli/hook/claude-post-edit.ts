@@ -492,19 +492,28 @@ function fitInterfaceBlocks(all: Block[], budget: number): { text: string; shown
   return done();
 }
 
+/** The interface changes in a set of answers, as blocks, and what each symbol's fate was. */
+interface InterfaceBlocks {
+  blocks: Block[];
+  /** Symbols with nothing to show: body-only, or no untouched confident dependents. */
+  reported: string[];
+  notes: string[];
+  logs: SymbolLog[];
+  /** False when symbols were left out by `maxSymbols`. */
+  complete: boolean;
+}
+
 /**
- * The default mode's answer: speak only about symbols whose interface the
- * edit changed and that still have confident, untouched dependents. A
- * body-only edit, or an interface change whose dependents are all touched or
- * below the bar, counts as told. Nothing at all while the graph is degraded
- * or empty: an incomplete list would read as a complete one.
+ * Sort a set of answers into blocks to show (interface changes with
+ * untouched confident dependents, at most `maxSymbols`) and symbols that
+ * have nothing to show. A degraded or empty graph contributes nothing.
  */
-function summarizeInterface(results: AroundResult[], budget: number): HookOutcome {
+function interfaceBlocks(results: AroundResult[], maxSymbols: number): InterfaceBlocks {
   const reported: string[] = [];
   const notes: string[] = [];
   const logs: SymbolLog[] = [];
   const blocks: Block[] = [];
-  let slots = MAX_SYMBOLS;
+  let slots = maxSymbols;
   let complete = true;
   for (const r of results) {
     if (r.graph) { notes.push(`${r.path}: graph_${r.graph.status}`); continue; }
@@ -532,6 +541,19 @@ function summarizeInterface(results: AroundResult[], budget: number): HookOutcom
       blocks.push(toBlock(r.path, s));
     }
   }
+  return { blocks, reported, notes, logs, complete };
+}
+
+/**
+ * The default mode's answer: speak only about symbols whose interface the
+ * edit changed and that still have confident, untouched dependents. A
+ * body-only edit, or an interface change whose dependents are all touched or
+ * below the bar, counts as told. Nothing at all while the graph is degraded
+ * or empty: an incomplete list would read as a complete one.
+ */
+function summarizeInterface(results: AroundResult[], budget: number): HookOutcome {
+  const { blocks, reported, notes, logs, complete: allSlots } = interfaceBlocks(results, MAX_SYMBOLS);
+  let complete = allSlots;
   if (blocks.length === 0) return { reported, complete, notes, symbols: logs };
   const fitted = fitInterfaceBlocks(blocks, budget);
   const pending: PendingChange[] = [];
@@ -596,55 +618,146 @@ export async function reportChangedFiles(
 ): Promise<HookOutcome> {
   const debug = deps.debug ?? (() => {});
   try {
-    const roots = resolveRoots(opts.worktree ?? ctx.repoRoot, opts, deps);
-    const read = deps.readFile ?? defaultReadFile;
-    const showHead = deps.showHead ?? gitShowHead;
-    const gather = gatherWith(deps, opts);
-    const files = new SourceFiles(roots.sourceRoot);
     const mode = reportMode(opts.env ?? process.env);
-
-    // A site on a line the working tree's diff wrote (or next to one) was already updated.
-    const written = new Map<string, OldRange[]>();
-    for (const f of ctx.files) {
-      if (!f.newPath || !f.newRanges?.length) continue;
-      const rel = graphPath(roots, path.join(ctx.repoRoot, f.newPath));
-      if (rel) written.set(rel, f.newRanges);
-    }
-    const classify: ClassifyOptions | undefined = mode === "interface"
-      ? {
-        minConfidence: minConfidence(opts.env ?? process.env),
-        touched: (p, line) => (written.get(p) ?? []).some((r) => line >= r.start - 1 && line <= r.end + 1),
-      }
-      : undefined;
-
-    const requests: AroundRequest[] = [];
-    for (const f of ctx.files) {
-      if (requests.length >= MAX_FILES) break;
-      if (!f.oldPath) continue; // new file: nothing in the graph
-      const relPath = graphPath(roots, path.join(ctx.repoRoot, f.oldPath));
-      if (!relPath) { debug(`skip ${f.oldPath}`); continue; }
-      const head = showHead(ctx.repoRoot, f.oldPath);
-      if (head === undefined) continue;
-      const current = f.newPath ? read(path.join(ctx.repoRoot, f.newPath)) ?? "" : "";
-      const exclude = new Set([...ctx.already].filter((k) => k.startsWith(`${relPath}#`)).map((k) => k.slice(relPath.length + 1)));
-      requests.push({
-        relPath, ranges: f.oldRanges, anchorLines: head.split("\n"), currentLines: current.split("\n"), files, exclude,
-        caps: classify ? INTERFACE_CAPS : HOOK_CAPS,
-        ...(classify ? { classify } : {}),
-      });
-      debug(`${relPath} old-side ${JSON.stringify(f.oldRanges)}`);
-    }
-    if (requests.length === 0) return NOTHING;
-    const settled = await Promise.allSettled(requests.map((r) => gather(r)));
-    const results = settled.flatMap((s, i) => {
-      if (s.status === "fulfilled") return [s.value];
-      debug(`${requests[i].relPath}: ${s.reason instanceof Error ? s.reason.message : String(s.reason)}`);
-      return [];
-    });
+    const results = await gatherChangedFiles(ctx, mode, mode === "interface" ? INTERFACE_CAPS : HOOK_CAPS, opts, deps);
+    if (results === undefined) return NOTHING;
     return summarize(results, opts.budget ?? DEFAULT_TOKEN_BUDGET, mode);
   } catch (err) {
     debug(`failed: ${err instanceof Error ? err.message : String(err)}`);
     return NOTHING;
+  }
+}
+
+/**
+ * The graph's answer for each changed file of a diff: located by its hunks'
+ * old side in HEAD's text, re-anchored from there, and -- in the `interface`
+ * mode -- classified, with dependents below the bar or on lines the diff
+ * wrote filtered out. Undefined when no changed file is one the graph can
+ * hold. A file whose request fails is left out. Throws on a setup failure.
+ */
+async function gatherChangedFiles(
+  ctx: { repoRoot: string; files: FileDiff[]; already: Set<string> },
+  mode: ReportMode,
+  caps: AroundRequest["caps"],
+  opts: HookOptions,
+  deps: HookDeps,
+): Promise<AroundResult[] | undefined> {
+  const debug = deps.debug ?? (() => {});
+  const roots = resolveRoots(opts.worktree ?? ctx.repoRoot, opts, deps);
+  const read = deps.readFile ?? defaultReadFile;
+  const showHead = deps.showHead ?? gitShowHead;
+  const gather = gatherWith(deps, opts);
+  const files = new SourceFiles(roots.sourceRoot);
+
+  // A site on a line the working tree's diff wrote (or next to one) was already updated.
+  const written = new Map<string, OldRange[]>();
+  for (const f of ctx.files) {
+    if (!f.newPath || !f.newRanges?.length) continue;
+    const rel = graphPath(roots, path.join(ctx.repoRoot, f.newPath));
+    if (rel) written.set(rel, f.newRanges);
+  }
+  const classify: ClassifyOptions | undefined = mode === "interface"
+    ? {
+      minConfidence: minConfidence(opts.env ?? process.env),
+      touched: (p, line) => (written.get(p) ?? []).some((r) => line >= r.start - 1 && line <= r.end + 1),
+    }
+    : undefined;
+
+  const requests: AroundRequest[] = [];
+  for (const f of ctx.files) {
+    if (requests.length >= MAX_FILES) break;
+    if (!f.oldPath) continue; // new file: nothing in the graph
+    const relPath = graphPath(roots, path.join(ctx.repoRoot, f.oldPath));
+    if (!relPath) { debug(`skip ${f.oldPath}`); continue; }
+    const head = showHead(ctx.repoRoot, f.oldPath);
+    if (head === undefined) continue;
+    const current = f.newPath ? read(path.join(ctx.repoRoot, f.newPath)) ?? "" : "";
+    const exclude = new Set([...ctx.already].filter((k) => k.startsWith(`${relPath}#`)).map((k) => k.slice(relPath.length + 1)));
+    requests.push({
+      relPath, ranges: f.oldRanges, anchorLines: head.split("\n"), currentLines: current.split("\n"), files, exclude,
+      caps,
+      ...(classify ? { classify } : {}),
+    });
+    debug(`${relPath} old-side ${JSON.stringify(f.oldRanges)}`);
+  }
+  if (requests.length === 0) return undefined;
+  const settled = await Promise.allSettled(requests.map((r) => gather(r)));
+  return settled.flatMap((s, i) => {
+    if (s.status === "fulfilled") return [s.value];
+    debug(`${requests[i].relPath}: ${s.reason instanceof Error ? s.reason.message : String(s.reason)}`);
+    return [];
+  });
+}
+
+// ── The check before Stop (`ix hook claude-stop`) ───────────────────────────
+
+/** Rows asked for at Stop: more callers per symbol, and more symbols, than after an edit. */
+export const STOP_CAPS = { symbols: 5, callers: 5, users: 3, tests: 0, importers: 0 };
+/** Symbols listed at Stop, across all files. */
+const STOP_MAX_SYMBOLS = 5;
+const STOP_END = "If these are intended, say so and stop.";
+
+function stopLead(sites: number): string {
+  return `Ix: before you finish, ${sites} call ${plural(sites, "site", "sites")} may still use the old form of what you changed:`;
+}
+
+/** What is still unresolved when the agent stops. */
+export interface StopCheck {
+  /** The text for the agent, within the budget. */
+  text: string;
+  /**
+   * The unresolved set, one line per symbol key and per site
+   * (`path:line`), in order: two checks with the same set are the same
+   * finding.
+   */
+  unresolved: string[];
+  /** The `path#id` keys of the symbols listed. */
+  keys: string[];
+  /** Call sites counted in the lead line. */
+  sites: number;
+  notes: string[];
+  symbols: SymbolLog[];
+  renderedTokens: number;
+}
+
+/**
+ * The end-of-task check: every file the working tree's diff changed, all of
+ * its symbols (whatever the post-edit hook already said), classified as in
+ * the `interface` mode. Undefined when no interface change has an untouched
+ * dependent above the bar -- or on any failure: this never stands between
+ * the agent and stopping without a reason. Never throws.
+ */
+export async function checkBeforeStop(
+  ctx: { repoRoot: string; files: FileDiff[] },
+  opts: HookOptions = {},
+  deps: HookDeps = {},
+): Promise<StopCheck | undefined> {
+  const debug = deps.debug ?? (() => {});
+  try {
+    const results = await gatherChangedFiles({ ...ctx, already: new Set() }, "interface", STOP_CAPS, opts, deps);
+    if (results === undefined) return undefined;
+    const { blocks, notes, logs } = interfaceBlocks(results, STOP_MAX_SYMBOLS);
+    if (blocks.length === 0) { debug("nothing unresolved"); return undefined; }
+    const budget = opts.budget ?? DEFAULT_TOKEN_BUDGET;
+    // The lead's count is not known until the blocks are fitted: leave room for a long one.
+    const frame = estimateTokens(stopLead(9999)) + estimateTokens(STOP_END) + 2;
+    const fitted = fitInterfaceBlocks(blocks, Math.max(40, budget - frame));
+    const listed = blocks.slice(0, fitted.shown.length);
+    const sites = listed.reduce((n, b) => n + b.total, 0);
+    const text = [stopLead(sites), fitted.text, STOP_END].join("\n");
+    listed.forEach((b, i) => {
+      const log = logs.find((l) => l.symbol === `${b.path}#${b.symbol.name}`)!;
+      log.shown = fitted.shown[i];
+      log.tiers = b.sites.slice(0, fitted.shown[i]).map((r) => r.tier ?? "unknown");
+      notes.push(`${b.path}#${b.symbol.name}: unresolved ${b.symbol.change!.kind}`);
+    });
+    const unresolved = listed.flatMap((b) => [b.key, ...b.sites.map((r) => `${r.path}:${r.line ?? ""}`)]);
+    return {
+      text, unresolved, keys: listed.map((b) => b.key), sites, notes, symbols: logs, renderedTokens: estimateTokens(text),
+    };
+  } catch (err) {
+    debug(`failed: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
   }
 }
 
