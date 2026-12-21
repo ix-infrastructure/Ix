@@ -201,6 +201,21 @@ export interface HookState {
   pending?: PendingChange[];
   /** Test commands this session was shown ("Tests that reach this:"), each shown once. */
   suggestedTests?: string[];
+  /** What `ix hook claude-stop` already raised this session. */
+  stop?: StopState;
+}
+
+export interface StopState {
+  /** Times it stopped the agent (or, in `context` mode, spoke) this session. */
+  blocks: number;
+  /** The fingerprint of each unresolved set it raised, so the same set is raised once. */
+  fingerprints: string[];
+}
+
+function isStopState(v: unknown): v is StopState {
+  const s = v as StopState;
+  return !!s && typeof s === "object" && Number.isSafeInteger(s.blocks) && s.blocks >= 0
+    && Array.isArray(s.fingerprints) && s.fingerprints.every((f) => typeof f === "string");
 }
 
 export interface PendingChange {
@@ -273,6 +288,7 @@ export function loadState(file: string): HookState {
       ...(Array.isArray(parsed.suggestedTests)
         ? { suggestedTests: parsed.suggestedTests.filter((r): r is string => typeof r === "string") }
         : {}),
+      ...(isStopState(parsed.stop) ? { stop: { blocks: parsed.stop.blocks, fingerprints: [...parsed.stop.fingerprints] } } : {}),
     };
   } catch {
     return { reported: [] };
