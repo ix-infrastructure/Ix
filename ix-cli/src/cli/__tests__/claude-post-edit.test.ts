@@ -1,7 +1,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { describe, expect, it } from "vitest";
-import { locateEdit, locateText, patchRanges, type PostToolUseInput } from "../hook/claude-post-edit.js";
+import { DEFAULT_MIN_CONFIDENCE, locateEdit, locateText, minConfidence, patchRanges, reportMode, type PostToolUseInput } from "../hook/claude-post-edit.js";
 
 const ORIGINAL = [
   "export function add(a, b) {", //  1
@@ -103,3 +103,20 @@ describe("locateEdit", () => {
   });
 });
 
+
+describe("IX_HOOK_REPORT and IX_HOOK_MIN_CONFIDENCE", () => {
+  it("defaults to interface changes only; `all` restores the report on every edited symbol", () => {
+    expect(reportMode({})).toBe("interface");
+    expect(reportMode({ IX_HOOK_REPORT: "interface" })).toBe("interface");
+    expect(reportMode({ IX_HOOK_REPORT: " ALL " })).toBe("all");
+    expect(reportMode({ IX_HOOK_REPORT: "everything" })).toBe("interface");
+  });
+
+  it("defaults the bar to 0.8 and accepts only a number from 0 to 1", () => {
+    expect(DEFAULT_MIN_CONFIDENCE).toBe(0.8);
+    expect(minConfidence({})).toBe(0.8);
+    expect(minConfidence({ IX_HOOK_MIN_CONFIDENCE: "0.7" })).toBe(0.7);
+    expect(minConfidence({ IX_HOOK_MIN_CONFIDENCE: "0" })).toBe(0);
+    for (const bad of ["", "high", "1.5", "-0.1"]) expect(minConfidence({ IX_HOOK_MIN_CONFIDENCE: bad }), bad).toBe(0.8);
+  });
+});
