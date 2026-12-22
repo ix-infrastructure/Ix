@@ -1,7 +1,8 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 /**
  * The directory Ix keeps its state in: `$IX_HOME` when set, else `~/.ix`.
@@ -30,4 +31,69 @@ import { join } from "node:path";
  */
 export function ixHome(): string {
   return process.env.IX_HOME || join(homedir(), ".ix");
+}
+
+/**
+ * Resolve the boundary above IX_HOME. Components above this boundary (e.g.
+ * /home when it is a symlink to /data/home) are allowed: only the path from
+ * IX_HOME downward is checked for symlinks. The boundary itself is resolved
+ * with realpath so that a symlinked ancestor is followed once, not rejected.
+ */
+export function resolveIxHomeBoundary(): string {
+  const home = ixHome();
+  const parent = resolve(home, "..");
+  try {
+    return realpathSync(parent);
+  } catch {
+    return parent;
+  }
+}
+
+/**
+ * Resolve a path and reject every existing symbolic-link/reparse component
+ * below the given boundary. Components at or above the boundary are allowed
+ * (they may be legitimate host symlinks such as /home -> /data/home).
+ * Missing components are allowed so callers can safely create a new IX_HOME.
+ *
+ * When no boundary is given, defaults to the IX_HOME parent boundary.
+ */
+export function assertNoSymlinkComponents(path: string, boundary?: string): string {
+  if (typeof path !== "string" || path.trim() === "") throw new Error("path must be a non-empty string");
+  const absolute = resolve(path);
+  const limit = resolve(boundary ?? resolveIxHomeBoundary());
+  const root = parse(absolute).root;
+
+  // Only check components below the boundary.
+  const relativeToBoundary = relative(limit, absolute);
+  if (relativeToBoundary === "" || relativeToBoundary.startsWith("..") || isAbsolute(relativeToBoundary)) {
+    // Path is at or above the boundary: nothing to check below it.
+    return absolute;
+  }
+  const components = relativeToBoundary.split(sep).filter(Boolean);
+  let current = limit;
+
+  for (let index = 0; index < components.length; index += 1) {
+    current = join(current, components[index]);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      throw new Error(`cannot inspect path component ${current}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`refusing path with a symbolic-link/reparse component: ${current}`);
+    }
+    if (index < components.length - 1 && !stat.isDirectory()) {
+      throw new Error(`path component is not a directory: ${current}`);
+    }
+  }
+  return absolute;
+}
+
+/** Return true only when child is a strict descendant of parent. */
+export function isPathWithin(parent: string, child: string): boolean {
+  const relativePath = relative(resolve(parent), resolve(child));
+  return relativePath !== "" && relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath);
 }
