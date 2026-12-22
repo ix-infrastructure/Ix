@@ -1474,11 +1474,11 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
     # Extract into a staging directory beside the install and swap it in only
     # once it holds a launcher. Extracting straight into $INSTALL_DIR after
     # deleting it left no CLI at all whenever the download or the extract failed.
-     CLI_STAGING=$(mktemp -d "$IX_HOME/.cli-staging.XXXXXX") || err "Could not create a private CLI staging directory under $IX_HOME."
-     if ix_path_has_symlink_component "$CLI_STAGING" "${IX_HOME%/}" || [ ! -d "$CLI_STAGING" ] || [ -L "$CLI_STAGING" ]; then
-       rm -rf "$CLI_STAGING" "$TMP_DIR" || true
-       err "The CLI staging directory is unsafe; refusing to extract the release."
-     fi
+    CLI_STAGING=$(mktemp -d "$IX_HOME/.cli-staging.XXXXXX") || err "Could not create a private CLI staging directory under $IX_HOME."
+    if ix_path_has_symlink_component "$CLI_STAGING" "${IX_HOME%/}" || [ ! -d "$CLI_STAGING" ] || [ -L "$CLI_STAGING" ]; then
+      rm -rf "$CLI_STAGING" "$TMP_DIR" || true
+      err "The CLI staging directory is unsafe; refusing to extract the release."
+    fi
     if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-tar.gz "$TMP_FILE" "$CLI_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256") || [ ! -x "$CLI_STAGING/ix" ]; then
       rm -rf "$CLI_STAGING" "$TMP_DIR" || true
       err "The CLI archive failed byte-pinned verification/extraction or did not contain an ix release. The existing install is untouched."
