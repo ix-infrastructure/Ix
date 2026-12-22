@@ -3,7 +3,7 @@
 import * as path from "node:path";
 import { llmLine } from "./llm.js";
 import { graphHealthJson, graphHealthLlmFields } from "./graph-health.js";
-import type { AroundRef, AroundResult, AroundSection, AroundSymbol } from "./around.js";
+import type { AroundRef, AroundResult, AroundSection, AroundSymbol, AroundTestCommand } from "./around.js";
 
 /**
  * Renderers for `ix around`. All three show the same facts; text is also what
@@ -83,8 +83,14 @@ export function renderAroundText(result: AroundResult, opts: AroundTextOptions =
       if (rest > 0 && imp.rows.length > 0) lines.push(`  +${rest} more`);
     }
   }
+  if (result.testCommand !== undefined) lines.push(testCommandText(result.testCommand));
   if (opts.footer && lines.length > 1) lines.push(opts.footer);
   return lines.join("\n");
+}
+
+/** `ix around --tests`: the same line the post-edit hook prints. */
+function testCommandText(t: AroundTestCommand | null): string {
+  return t ? `Tests that reach this: ${t.command}` : "Tests that reach this: none with a known command.";
 }
 
 function refFields(r: AroundRef): Array<[string, string | number | undefined]> {
@@ -118,7 +124,8 @@ function symbolLlm(s: AroundSymbol, many: boolean): string[] {
  * `around path=... symbols=<n>`, then per symbol a `symbol` record carrying
  * the totals and the `caller` / `user` / `test` rows shown, then the file's
  * `file_tests` header and `file_test` rows (when gathered), then its
- * `importers` header and rows. Fewer rows than a total means the list was cut.
+ * `importers` header and rows, then with `--tests` a `test_command` record.
+ * Fewer rows than a total means the list was cut.
  */
 export function renderAroundLlm(result: AroundResult): string[] {
   const many = result.symbols.length > 1;
@@ -140,6 +147,12 @@ export function renderAroundLlm(result: AroundResult): string[] {
       ["shown", result.importers.rows.length], ["total", result.importers.total], ["tests", result.importers.tests],
     ]));
     for (const r of result.importers.rows) out.push(llmLine("importer", refFields(r)));
+  }
+  if (result.testCommand !== undefined) {
+    out.push(llmLine("test_command", [
+      ["command", result.testCommand?.command],
+      ["tests", result.testCommand ? result.testCommand.tests.map((t) => t.path).join(",") : undefined],
+    ]));
   }
   return out;
 }
