@@ -45,6 +45,7 @@ COMPOSE_DIR="$IX_HOME/backend"
 # checking only the final directory misses a symlinked parent.
 ix_path_has_symlink_component() {
   path=$1
+  boundary=${2-}
   case "$path" in
     ..|../*|*/..|*/../*) return 0 ;;
   esac
@@ -52,12 +53,34 @@ ix_path_has_symlink_component() {
     /*) current="/"; rest=${path#/} ;;
     *) current="."; rest=$path ;;
   esac
+  # Resolve boundary to a physical path when possible.
+  boundary_real=""
+  if [ -n "$boundary" ]; then
+    if command -v realpath >/dev/null 2>&1; then
+      boundary_real=$(realpath "$boundary" 2>/dev/null || printf '%s' "$boundary")
+    elif command -v readlink >/dev/null 2>&1; then
+      boundary_real=$(readlink -f "$boundary" 2>/dev/null || printf '%s' "$boundary")
+    else
+      boundary_real=$boundary
+    fi
+  fi
   while [ -n "$rest" ]; do
     component=${rest%%/*}
     if [ "$rest" = "$component" ]; then rest=""; else rest=${rest#*/}; fi
     [ -n "$component" ] || continue
     [ "$component" = "." ] && continue
     if [ "$current" = "/" ]; then current="/$component"; else current="${current%/}/$component"; fi
+    # Skip components at or above the boundary (allowed host symlinks).
+    if [ -n "$boundary_real" ]; then
+      case "$current" in
+        "$boundary_real"|"$boundary_real"/*) ;;
+        "$boundary"|"$boundary"/*) ;;
+        *) continue ;;
+      esac
+      if [ "$current" = "$boundary_real" ] || [ "$current" = "$boundary" ]; then
+        continue
+      fi
+    fi
     [ -L "$current" ] && return 0
   done
   return 1
@@ -72,7 +95,7 @@ ix_path_has_symlink_component() {
 write_version_stamp() {
   stamp_path=$1
   stamp_value=$2
-  if ix_path_has_symlink_component "$stamp_path" || [ -L "$stamp_path" ]; then
+  if ix_path_has_symlink_component "$stamp_path" "${IX_HOME%/}" || [ -L "$stamp_path" ]; then
     return 1
   fi
   if [ -e "$stamp_path" ] && [ ! -f "$stamp_path" ]; then
@@ -86,7 +109,7 @@ write_version_stamp() {
     rm -f "$stamp_tmp"
     return 1
   fi
-  if ix_path_has_symlink_component "$stamp_path" || [ -L "$stamp_path" ] ||
+  if ix_path_has_symlink_component "$stamp_path" "${IX_HOME%/}" || [ -L "$stamp_path" ] ||
       { [ -e "$stamp_path" ] && [ ! -f "$stamp_path" ]; }; then
     rm -f "$stamp_tmp"
     return 1
@@ -1003,10 +1026,10 @@ warn_port_conflict() {
 if [ "${IX_SKIP_BACKEND:-}" = "1" ]; then
   echo "  (skipped via IX_SKIP_BACKEND=1)"
 else
-  if ix_path_has_symlink_component "$COMPOSE_DIR" || [ -L "$COMPOSE_DIR" ] || { [ -e "$COMPOSE_DIR" ] && [ ! -d "$COMPOSE_DIR" ]; }; then
+  if ix_path_has_symlink_component "$COMPOSE_DIR" "${IX_HOME%/}" || [ -L "$COMPOSE_DIR" ] || { [ -e "$COMPOSE_DIR" ] && [ ! -d "$COMPOSE_DIR" ]; }; then
     err "Refusing to use an unsafe backend destination: $COMPOSE_DIR"
   fi
-  if ix_path_has_symlink_component "$COMPOSE_DIR/docker-compose.yml" || [ -L "$COMPOSE_DIR/docker-compose.yml" ] || { [ -e "$COMPOSE_DIR/docker-compose.yml" ] && [ ! -f "$COMPOSE_DIR/docker-compose.yml" ]; }; then
+  if ix_path_has_symlink_component "$COMPOSE_DIR/docker-compose.yml" "${IX_HOME%/}" || [ -L "$COMPOSE_DIR/docker-compose.yml" ] || { [ -e "$COMPOSE_DIR/docker-compose.yml" ] && [ ! -f "$COMPOSE_DIR/docker-compose.yml" ]; }; then
     err "Refusing to overwrite an unsafe Compose destination: $COMPOSE_DIR/docker-compose.yml"
   fi
   compose_managed=1
@@ -1312,11 +1335,11 @@ fi
 swap_into_place() {
   staging=$1
   CLI_BACKUP_DIR=""
-  if ix_path_has_symlink_component "$INSTALL_DIR" || [ -L "$INSTALL_DIR" ] || { [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; }; then
+  if ix_path_has_symlink_component "$INSTALL_DIR" "${IX_HOME%/}" || [ -L "$INSTALL_DIR" ] || { [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; }; then
     rm -rf "$staging" "$TMP_DIR" || true
     err "Refusing to swap through an unsafe CLI installation path: $INSTALL_DIR"
   fi
-  if ix_path_has_symlink_component "$staging" || [ ! -d "$staging" ] || [ -L "$staging" ]; then
+  if ix_path_has_symlink_component "$staging" "${IX_HOME%/}" || [ ! -d "$staging" ] || [ -L "$staging" ]; then
     rm -rf "$staging" "$TMP_DIR" || true
     err "Refusing to swap an unsafe staging directory: $staging"
   fi
@@ -1329,7 +1352,7 @@ swap_into_place() {
       rm -rf "$staging" "$TMP_DIR" || true
       err "Could not create a private CLI backup directory under $IX_HOME. The existing install is untouched."
     }
-    if ix_path_has_symlink_component "$CLI_BACKUP_DIR" || [ ! -d "$CLI_BACKUP_DIR" ] || [ -L "$CLI_BACKUP_DIR" ] || ! mv "$INSTALL_DIR" "$CLI_BACKUP_DIR/payload"; then
+    if ix_path_has_symlink_component "$CLI_BACKUP_DIR" "${IX_HOME%/}" || [ ! -d "$CLI_BACKUP_DIR" ] || [ -L "$CLI_BACKUP_DIR" ] || ! mv "$INSTALL_DIR" "$CLI_BACKUP_DIR/payload"; then
       rmdir "$CLI_BACKUP_DIR" 2>/dev/null || true
       rm -rf "$staging" "$TMP_DIR" || true
       err "Could not move the existing install aside from $INSTALL_DIR. It is untouched."
@@ -1344,7 +1367,7 @@ swap_into_place() {
     # if/else, not `mv ... && warn`: with && a *failed* restore short-circuits
     # and says nothing at all, so the user is never told the only surviving
     # copy is at $CLI_BACKUP — which is the case the backup exists for.
-    if [ -n "$CLI_BACKUP_DIR" ] && [ -d "$CLI_BACKUP_DIR/payload" ] && [ ! -L "$CLI_BACKUP_DIR/payload" ] && ! ix_path_has_symlink_component "$CLI_BACKUP_DIR/payload" && [ ! -e "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && ! ix_path_has_symlink_component "$INSTALL_DIR" && mv "$CLI_BACKUP_DIR/payload" "$INSTALL_DIR"; then
+    if [ -n "$CLI_BACKUP_DIR" ] && [ -d "$CLI_BACKUP_DIR/payload" ] && [ ! -L "$CLI_BACKUP_DIR/payload" ] && ! ix_path_has_symlink_component "$CLI_BACKUP_DIR/payload" "${IX_HOME%/}" && [ ! -e "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && ! ix_path_has_symlink_component "$INSTALL_DIR" "${IX_HOME%/}" && mv "$CLI_BACKUP_DIR/payload" "$INSTALL_DIR"; then
       warn "Restored the previous CLI after a failed update."
       rmdir "$CLI_BACKUP_DIR" 2>/dev/null || true
     elif [ -n "$CLI_BACKUP_DIR" ] && [ -d "$CLI_BACKUP_DIR/payload" ]; then
@@ -1452,7 +1475,7 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
     # once it holds a launcher. Extracting straight into $INSTALL_DIR after
     # deleting it left no CLI at all whenever the download or the extract failed.
      CLI_STAGING=$(mktemp -d "$IX_HOME/.cli-staging.XXXXXX") || err "Could not create a private CLI staging directory under $IX_HOME."
-     if ix_path_has_symlink_component "$CLI_STAGING" || [ ! -d "$CLI_STAGING" ] || [ -L "$CLI_STAGING" ]; then
+     if ix_path_has_symlink_component "$CLI_STAGING" "${IX_HOME%/}" || [ ! -d "$CLI_STAGING" ] || [ -L "$CLI_STAGING" ]; then
        rm -rf "$CLI_STAGING" "$TMP_DIR" || true
        err "The CLI staging directory is unsafe; refusing to extract the release."
      fi
@@ -1548,11 +1571,11 @@ fi
 # install mislabelled by the pre-#376 installer. One line, semver build
 # metadata: see the note in release.yml on why this file must stay readable by
 # already-shipped CLIs.
-if ix_path_has_symlink_component "$IX_HOME/cli/compass/index.html" || [ -L "$IX_HOME/cli/compass/index.html" ]; then
+if ix_path_has_symlink_component "$IX_HOME/cli/compass/index.html" "${IX_HOME%/}" || [ -L "$IX_HOME/cli/compass/index.html" ]; then
   warn "Refusing to inspect a Compass bundle through a symlinked path: $IX_HOME/cli/compass/index.html"
 elif [ -f "$IX_HOME/cli/compass/index.html" ]; then
   if [ "$CLI_EXTRACTED" = "1" ]; then
-    if ix_path_has_symlink_component "$IX_HOME/cli/compass/.version" || [ -L "$IX_HOME/cli/compass/.version" ] ||
+    if ix_path_has_symlink_component "$IX_HOME/cli/compass/.version" "${IX_HOME%/}" || [ -L "$IX_HOME/cli/compass/.version" ] ||
         { [ -e "$IX_HOME/cli/compass/.version" ] && [ ! -f "$IX_HOME/cli/compass/.version" ]; }; then
       warn "Refusing to write a Compass version stamp through a symlink or non-file path: $IX_HOME/cli/compass/.version"
     elif [ ! -s "$IX_HOME/cli/compass/.version" ] &&
