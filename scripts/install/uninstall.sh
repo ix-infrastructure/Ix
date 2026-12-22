@@ -64,6 +64,7 @@ has_symlink_parent() {
 # references are rejected too: they make lexical component checks ambiguous.
 has_symlink_component() {
   path=$1
+  boundary=${2-}
   case "$path" in
     ..|../*|*/..|*/../*) return 0 ;;
   esac
@@ -71,12 +72,32 @@ has_symlink_component() {
     /*) current="/"; rest=${path#/} ;;
     *) current="."; rest=$path ;;
   esac
+  boundary_real=""
+  if [ -n "$boundary" ]; then
+    if command -v realpath >/dev/null 2>&1; then
+      boundary_real=$(realpath "$boundary" 2>/dev/null || printf '%s' "$boundary")
+    elif command -v readlink >/dev/null 2>&1; then
+      boundary_real=$(readlink -f "$boundary" 2>/dev/null || printf '%s' "$boundary")
+    else
+      boundary_real=$boundary
+    fi
+  fi
   while [ -n "$rest" ]; do
     component=${rest%%/*}
     if [ "$rest" = "$component" ]; then rest=""; else rest=${rest#*/}; fi
     [ -n "$component" ] || continue
     [ "$component" = "." ] && continue
     if [ "$current" = "/" ]; then current="/$component"; else current="${current%/}/$component"; fi
+    if [ -n "$boundary_real" ]; then
+      case "$current" in
+        "$boundary_real"|"$boundary_real"/*) ;;
+        "$boundary"|"$boundary"/*) ;;
+        *) continue ;;
+      esac
+      if [ "$current" = "$boundary_real" ] || [ "$current" = "$boundary" ]; then
+        continue
+      fi
+    fi
     [ -L "$current" ] && return 0
   done
   return 1
