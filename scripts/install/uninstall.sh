@@ -193,7 +193,7 @@ assert_no_nested_mounts() {
 # IX_HOME is the ownership boundary for every payload path below. Refuse a
 # symlink (including a dangling one) before touching the launcher or backend:
 # otherwise a caller-provided IX_HOME could redirect cleanup into user data.
-if has_symlink_component "$IX_HOME"; then
+if [ -L "$IX_HOME" ]; then
   warn "Refusing to uninstall through a symlinked or ambiguous IX_HOME path: $IX_HOME"
   exit 1
 fi
