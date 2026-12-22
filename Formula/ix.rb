@@ -32,7 +32,7 @@ class Ix < Formula
 
       # Runtime modules imported by the compiled CLI are a single relocatable
       # directory in releases that ship it. Until the next release, the stable
-      # v0.14.0 source archive still has the banner renderer under scripts/.
+      # source archives before the runtime move (pre-v0.15.0) still have the banner renderer under scripts/.
       (libexec/"assets").install "assets/logo.png"
       runtime_files = Dir["runtime/*"]
       if runtime_files.empty?
@@ -101,7 +101,7 @@ class Ix < Formula
       assert_path_exists libexec/"runtime/skill-harnesses.mjs"
       assert_path_exists libexec/"runtime/archive-safety.mjs"
     else
-      # The current stable source archive (v0.14.0) predates the runtime move.
+      # Source archives before the runtime move (pre-v0.15.0) predate it.
       assert_path_exists libexec/"scripts/render-logo.mjs"
     end
     assert_empty Dir["#{libexec}/dist/**/__tests__"]
