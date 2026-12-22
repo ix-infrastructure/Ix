@@ -52,61 +52,6 @@ file becomes graph patches, and the rules that hold it together — read
 4. Open a PR using the pull request template
 5. Ensure CI passes before merge
 
-## Releasing
-
-Releases are created by pushing a version tag from a commit on `main`, for
-example:
-
-```bash
-git switch main
-git pull --ff-only
-# The gate needs a successful `CI Passed` check on this exact commit. Wait for
-# it before tagging; if the run list is empty, wait for the push run to start.
-SHA=$(git rev-parse HEAD)
-RUN_ID=$(gh run list --workflow ci.yml --commit "$SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
-gh run watch "$RUN_ID" --exit-status
-git tag vX.Y.Z
-git push origin vX.Y.Z
-```
-
-The release workflow verifies that the tagged commit is on `main`, has a
-successful `CI Passed` check from GitHub Actions, and still points at the tag
-on `origin` before it publishes. It builds and publishes the exact commit it
-checked. If `CI Passed` failed only because a runner was unavailable, rerun CI
-on that commit first, then rerun the release.
-
-The publishing job waits for approval in the `release` environment. Manual
-runs must be started from the release tag; for example:
-
-```bash
-gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z
-```
-
-Allow only `v*` tags in the `release` environment, not `main`. A manual run
-started from `main` will therefore stop at the publishing job. The checks and
-the approval requirement belong to the copy of `release.yml` the run uses: a
-tag push or a manual run started from a tag uses that tag's copy, so a tag cut
-before this change runs without them; a manual run started from `main` uses
-`main`'s copy, so it runs the checks, but the `v*`-only environment stops it
-before publishing. A commit with an older or edited workflow can likewise omit
-these checks and the environment requirement. These workflow checks catch
-mistakes; the `v*` tag ruleset controls who can release and must not be treated
-as optional. Pull requests that change the packaging surface still run the
-build-only dry-run.
-
-Repository administrators must configure the following protections in GitHub
-before a change adding or relying on this workflow gate is merged:
-
-- Add an active tag ruleset targeting `v*`. Restrict creation, updates and
-  deletion, and allow the release-maintainer team to bypass those restrictions.
-- Create the `release` environment and require at least one reviewer. Restrict
-  deployments to `v*` tags only; do not allow `main`.
-
-These are repository settings: an environment that does not already exist is
-created on first use without required reviewers, so the environment must be
-created and configured before the workflow change is merged. Neither setting
-is created by a repository change.
-
 ## Before you open a PR
 
 The one required check on `main` is `CI Passed`, and it waits for every job in
@@ -116,11 +61,9 @@ and the parser smoke test.
 
 ```bash
 # From the repo root
-python3 .github/scripts/copyright-headers.py   # Linux/macOS; --fix adds missing headers
-python  .github/scripts/copyright-headers.py   # Windows, where python3 is not on PATH
-python .github/scripts/test_copyright_headers.py   # Windows regression tests
-python3 .github/scripts/test_copyright_headers.py  # scanner regression tests
+python3 .github/scripts/copyright-headers.py   # copyright header on every source file (--fix adds them)
 node ix-cli/scripts/check-links.mjs            # dead links in markdown (--offline skips the URL probes)
+# Installer path-safety and mount-boundary test scripts arrive with PR #1245.
 
 cd ix-cli
 npm run lint
@@ -325,31 +268,23 @@ assume.
 
 ## Copyright Headers
 
-Eligible source files start with this line in their language's comment syntax:
+Every source file starts with the copyright line, in that language's comment syntax:
 
 ```ts
 // Copyright 2026 Ix Infrastructure Inc.
 ```
 
-A shebang stays first. The required `CI Passed` check enforces the header; use
-`--fix` to add it to files that have no existing copyright notice:
+A shebang stays on line 1 — the header goes directly beneath it. This is enforced
+by the `Lint & Typecheck` job, so it gates merges through the required `CI Passed`
+check. If you add a file and it goes red, fix every offender at once:
 
 ```bash
-python3 .github/scripts/copyright-headers.py --fix   # Linux/macOS
-python  .github/scripts/copyright-headers.py --fix   # Windows, where python3 is not on PATH
+python3 .github/scripts/copyright-headers.py --fix
 ```
 
-The checker finds the repository root itself, preserves BOMs and line endings,
-and fails if its scan finds no source files. Test fixtures, vendored code and
-files marked `linguist-generated` in `.gitattributes` are excluded. Existing
-third-party notices are never removed: a notice without an Ix header is reported
-for manual review, while notices alongside a correctly placed Ix header are
-preserved. Convert invalid UTF-8 files to UTF-8 before rerunning the check.
-For this boolean attribute, the checker accepts Git's truthy values `set`,
-`true`, `1`, and `yes`.
-
-The standard-library regression suite is already listed in
-[Before you open a PR](#before-you-open-a-pr).
+Test fixtures, vendored code, and anything marked `linguist-generated` in
+`.gitattributes` are deliberately exempt — the parser tests snapshot fixture line
+numbers, and generated files lose the header on their next regeneration.
 
 ## Security Checks
 
