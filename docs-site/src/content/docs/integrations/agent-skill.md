@@ -13,7 +13,7 @@ their own skills directory.
 
 ## Install
 
-From a checkout of the Ix repository:
+From any installed Ix CLI (release archive or Homebrew):
 
 ```bash
 ix install                                # menu: pick agents, preview or apply, then confirm
@@ -21,11 +21,13 @@ bash scripts/install-skill.sh             # deploy to every agent found on this 
 bash scripts/install-skill.sh --dry-run   # preview where it would go
 ```
 
-`ix install` runs the same script. The menu lists what the script's `--dry-run --json` preview found,
+`ix install` runs the bundled Node runtime. The runtime and skill ship with release archives and Homebrew,
+so no source checkout, Bash or Git Bash is required. The menu lists what the runtime's `--dry-run --json` preview found,
 asks which agents to install to, whether to preview or apply and, if a different skill named `ix` is in
 the way, whether to overwrite it. Nothing is written until you confirm. With `--json`, stdout is the
-script's own report. Off a terminal there is no menu: `ix install --dry-run` and `ix install --yes`
-pass their options to the script, and anything else prints a hint and writes nothing.
+runtime's own report. Off a terminal there is no menu: `ix install --dry-run` and `ix install --yes`
+pass their options to the same runtime, and anything else prints a hint and writes nothing. From a source
+checkout, `bash scripts/install-skill.sh` remains a compatibility wrapper over that runtime.
 
 Start a new agent session so the skill is loaded, then ask:
 
