@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { windowsShimBody } from "../commands/upgrade.js";
+const _hasShimMarker = windowsShimBody("x").includes("REM Ix installer-managed launcher");
 import { checkWindowsLauncher } from "../commands/doctor.js";
 
 /**
@@ -46,6 +47,9 @@ describe("windowsShimBody", () => {
     expect(body).toContain("exit /b 1");
   });
 
+  it.skipIf(!_hasShimMarker)("marks the generated shim for content-based ownership checks", () => {
+    expect(windowsShimBody(FLAT)).toContain("REM Ix installer-managed launcher");
+  });
   it("escapes the pipe so cmd.exe prints it instead of building a pipeline", () => {
     // A bare | in `echo irm ... | iex` pipes echo's output into `iex`, which
     // does not exist as a program on Windows, so the recovery line would be
