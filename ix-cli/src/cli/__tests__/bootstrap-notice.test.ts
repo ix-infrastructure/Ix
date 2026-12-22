@@ -6,7 +6,7 @@ import { renameSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { emitSetupNotice } from "../bootstrap.js";
 import { renderBanner, resetBannerCacheForTests } from "../banner.js";
-import { renderLogo, resolveColorMode, LogoError } from "../../../scripts/render-logo.mjs";
+import { renderLogo, resolveColorMode, LogoError } from "../../../runtime/render-logo.mjs";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 // install layout — npm tarball or release staging — ever carried them). These
 // bases serve both the behavioral pins below and the deliverability pin.
 const PKG_ROOT = join(fileURLToPath(import.meta.url), "..", "..", "..", ".."); // ix-cli/
-const RENDERER = join(PKG_ROOT, "scripts", "render-logo.mjs");
+const RENDERER = join(PKG_ROOT, "runtime", "render-logo.mjs");
 const LOGO_ASSET = join(PKG_ROOT, "assets", "logo.png");
 
 // Every renderer subprocess this file needs, keyed by its invocation. Each one
@@ -189,13 +189,9 @@ describe("renderBanner", () => {
   });
 });
 
-describe("banner deliverability (the inputs must ship)", () => {
-  // History: the first banner PR kept scripts/render-logo.mjs + assets/logo.png
-  // at the repo ROOT — a layout no delivery path packs (npm publishes from
-  // ix-cli/; release staging copies exactly three trees) — so every installed
-  // run silently fell back to the plain heading while all tests (run from a
-  // checkout, where the files exist) passed. These pins turn that failure loud
-  // at PR time: if the inputs leave the package or the staging tree, CI fails.
+describe("runtime deliverability (the inputs must ship)", () => {
+  // The renderer and skill installer share one relocatable runtime directory.
+  // Release and Homebrew packages must not depend on source-only scripts paths.
 
   it("npm pack carries the renderer and the asset inside the tarball", () => {
     const res = spawnSync("npm", ["pack", "--dry-run", "--json"], {
@@ -205,15 +201,61 @@ describe("banner deliverability (the inputs must ship)", () => {
     });
     expect(res.status).toBe(0);
     const packed = (JSON.parse(res.stdout)[0].files as { path: string }[]).map((f) => f.path);
-    expect(packed).toContain("scripts/render-logo.mjs");
+    expect(packed).toContain("runtime/render-logo.mjs");
+    expect(packed).toContain("runtime/skill-harnesses.mjs");
     expect(packed).toContain("assets/logo.png");
-  }, 30_000); // budget, not a weaker assertion: npm pack is slow under full-suite load
+  }, 180_000); // npm 12 took 112s on the WSL validation filesystem under suite load; keep content assertions strict
 
-  it("release staging carries them beside dist/cli, with a gate that refuses to publish without them", () => {
+  it("release and Homebrew staging carry the runtime tree beside dist/cli", () => {
     const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "release.yml"), "utf8");
-    expect(wf).toContain("ix-cli/scripts/render-logo.mjs");
+    const runtimeCopy = wf.indexOf('cp -rL ix-cli/runtime/. "$STAGING/cli/runtime/"');
+    const runtimeGuard = wf.indexOf('test -f "$STAGING/cli/runtime/render-logo.mjs"');
+    expect(runtimeCopy).toBeGreaterThanOrEqual(0);
+    expect(runtimeGuard).toBeGreaterThan(runtimeCopy);
+    expect(wf).toContain("cli/runtime/render-logo.mjs");
+    expect(wf).toContain("cli/runtime/skill-harnesses.mjs");
     expect(wf).toContain("ix-cli/assets/logo.png");
-    expect(wf).toContain("banner inputs missing");
+    expect(wf).toContain("runtime inputs missing");
+    expect(wf).not.toContain("ix-cli/scripts/render-logo.mjs");
+    expect(wf).not.toContain("ix-cli/scripts/skill-harnesses.mjs");
+
+    const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
+    expect(formula).toContain('Dir["runtime/*"]');
+    expect(formula).toContain('runtime_files = Dir["runtime/*"]');
+    expect(formula).toContain('(libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"');
+
+    const banner = readFileSync(join(PKG_ROOT, "src", "cli", "banner.ts"), "utf8");
+    expect(banner).toContain('join(pkgDir, "runtime", "render-logo.mjs")');
+    expect(banner).not.toContain('join(pkgDir, "scripts", "render-logo.mjs")');
+  });
+
+  it("preserves the legacy Homebrew banner while the formula still builds v0.14.0", () => {
+    const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
+    expect(formula).toContain("if runtime_files.empty?");
+    expect(formula).toContain('(libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"');
+    expect(formula).toContain('if (libexec/"runtime/install-skill.mjs").exist?');
+    expect(formula).toContain('assert_path_exists libexec/"scripts/render-logo.mjs"');
+  });
+
+  it("does not require PR-only runtime files from the older published release in Unix installer E2E", () => {
+    const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "unix-install.yml"), "utf8");
+    expect(wf).toContain('if [[ -f "$IX_HOME/cli/runtime/install-skill.mjs" && -f "$IX_HOME/cli/skills/ix/SKILL.md" ]]; then');
+    expect(wf).toContain("Published release predates the bundled skill runtime");
+    expect(wf).not.toContain("cli/dist/cli/main.js");
+    expect(wf).not.toContain("cli/runtime/skill-harnesses.mjs; do");
+  });
+
+  it("normalizes Windows path separators in the Windows harness smoke assertion", () => {
+    const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "ci.yml"), "utf8");
+    const windowsJob = wf.slice(wf.indexOf("harness-install-smoke-windows:"));
+    expect(windowsJob).toContain("normalized_install_out=$(printf");
+    expect(windowsJob).toContain("tr '\\\\' '/'");
+    expect(windowsJob).toContain("grep -Eq '^would install \\[claude\\]: .*/\\.claude/skills/ix$'");
+    expect(windowsJob).toContain('const dest = join(process.env.HOME, ".claude/skills", "ix");');
+    expect(windowsJob).toContain('const normalizedDest = claude?.dest?.replaceAll("\\\\", "/");');
+    expect(windowsJob).toContain('if (!normalizedDest?.endsWith("/.claude/skills/ix"))');
+    expect(windowsJob).toContain('shell_json=$(bash scripts/install-skill.sh --dry-run --json) || json_status=$?');
+    expect(windowsJob).toContain('if [ "$json_status" -ne 0 ]; then');
   });
 });
 
@@ -338,15 +380,17 @@ describe("output stability (golden fixtures)", () => {
 // banner cache. A later renderBanner() call would only re-render (slower,
 // never wrong), but keeping it last means nothing after it pays that.
 describe("emitSetupNotice without the asset", () => {
-  it("falls back to the plain text heading when the asset is absent (absent-safe)", () => {
-    // A layout without the packaged asset must degrade to the old heading —
-    // never throw, never leave the notice block empty. The renderer reads the
-    // asset at call time, so renaming it exercises exactly that layout.
+  it("still prints the frozen banner when the asset is absent (absent-safe)", () => {
+    // The banner used to be rendered from assets/logo.png at print time, so a
+    // layout that shipped dist/ without the asset lost it — which is exactly
+    // the installed tree `ix install` runs from. The art is frozen into
+    // banner-art.ts now, so removing the asset must change nothing: no throw,
+    // no empty notice block, the same banner. The renderer still reads the
+    // asset when IX_BANNER_DYNAMIC is set, so renaming it exercises the old
+    // failure path that this contract now covers.
     // Within-file tests run sequentially and beforeAll awaited every
     // subprocess render, so the temporary rename is invisible to the other
-    // pins. The banner cache is cleared on both sides of the rename: before,
-    // so this render actually reads the (missing) asset; after, so the
-    // fallback is not left cached.
+    // pins. The banner cache is cleared on both sides of the rename.
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -354,10 +398,11 @@ describe("emitSetupNotice without the asset", () => {
     resetBannerCacheForTests();
     renameSync(LOGO_ASSET, assetBackup);
     try {
+      const withoutAsset = renderBanner();
+      expect(withoutAsset).not.toBeNull();
       emitSetupNotice(true, false, "ws");
       const stderrText = err.mock.calls.map((c) => String(c[0])).join("\n");
-      expect(stderrText).toContain("Ix");
-      expect(stderrText).not.toContain("▀");
+      expect(stderrText).toContain(withoutAsset!);
     } finally {
       renameSync(assetBackup, LOGO_ASSET);
       resetBannerCacheForTests();
