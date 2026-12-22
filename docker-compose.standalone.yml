@@ -1,4 +1,5 @@
 # docker-compose.standalone.yml — Remote install (no repo checkout needed)
+# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix
 #
 # Used by: curl -fsSL .../install.sh | bash
 # Location when installed: ~/.ix/backend/docker-compose.yml
