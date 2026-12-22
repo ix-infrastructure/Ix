@@ -4,6 +4,7 @@ class Ix < Formula
   desc "Persistent memory for LLM systems — CLI for the Ix knowledge graph"
   homepage "https://github.com/ix-infrastructure/Ix"
   url "https://github.com/ix-infrastructure/Ix/archive/refs/tags/v0.15.0.tar.gz"
+  version "0.15.0"
   sha256 "d8504bae4bd522f44f1f10cf72b191168a1bd45ccb13ecbcc1373810687fe433"
   license "Apache-2.0"
   head "https://github.com/ix-infrastructure/Ix.git", branch: "main"
