@@ -199,6 +199,8 @@ export interface HookState {
   editedFiles?: string[];
   /** The interface changes this session was told about, for a later end-of-task check. */
   pending?: PendingChange[];
+  /** Test commands this session was shown ("Tests that reach this:"), each shown once. */
+  suggestedTests?: string[];
   /** What `ix hook claude-stop` already raised this session. */
   stop?: StopState;
 }
@@ -283,6 +285,9 @@ export function loadState(file: string): HookState {
         ? { editedFiles: parsed.editedFiles.filter((r): r is string => typeof r === "string") }
         : {}),
       ...(Array.isArray(parsed.pending) ? { pending: parsed.pending.filter(isPending) } : {}),
+      ...(Array.isArray(parsed.suggestedTests)
+        ? { suggestedTests: parsed.suggestedTests.filter((r): r is string => typeof r === "string") }
+        : {}),
       ...(isStopState(parsed.stop) ? { stop: { blocks: parsed.stop.blocks, fingerprints: [...parsed.stop.fingerprints] } } : {}),
     };
   } catch {
