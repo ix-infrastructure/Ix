@@ -1,7 +1,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Command } from "commander";
 
@@ -299,6 +299,45 @@ describe("around test selection", () => {
     expect([limitOption("-1"), limitOption("abc"), limitOption("0"), limitOption(undefined)]).toEqual([1, 8, 0, undefined]);
     // Unlimited lists must still terminate when fitting the normal text budget.
     expect((await command(["--limit", "0"])).length).toBeLessThan(1800);
+  });
+
+  it("adds the test command with --tests, in text and json, and leaves the default output alone", async () => {
+    fixture("src/widget.ts", {
+      "package.json": JSON.stringify({ scripts: { test: "vitest run" } }),
+      "src/widget.test.ts": 'import { run } from "./widget";\nrun();',
+    }, ["src/widget.test.ts"]);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    async function command(args: string[]) {
+      const program = new Command();
+      registerAroundCommand(program);
+      await program.parseAsync(["around", "src/widget.ts", ...args], { from: "user" });
+      return String(output.mock.calls.at(-1)![0]);
+    }
+    const plain = await command([]);
+    expect(plain).not.toContain("Tests that reach this");
+    const plainJson = JSON.parse(await command(["--format", "json"]));
+    expect(plainJson).not.toHaveProperty("testCommand");
+    expect(plainJson.symbols[0].tests.rows[0]).not.toHaveProperty("tier");
+
+    // Run from the workspace's parent here, so the command says where to go first.
+    const want = `cd ${relative(process.cwd(), state.root)} && npx vitest run src/widget.test.ts`;
+    const text = await command(["--tests"]);
+    expect(text.split("\n").at(-1)).toBe(`Tests that reach this: ${want}`);
+    expect(text.split("\n").slice(0, -1).join("\n")).toBe(plain);
+    const json = JSON.parse(await command(["--format", "json", "--tests"]));
+    expect(json.testCommand).toEqual({ command: want, tests: [{ path: "src/widget.test.ts", evidence: "agreeing" }] });
+    expect((await command(["--format", "llm", "--tests"])).split("\n").at(-1)).toMatch(/^test_command /);
+  });
+
+  it("says when no test reached has a known command", async () => {
+    fixture("src/widget.ts", { "src/widget.test.ts": 'import { run } from "./widget";\nrun();' }, ["src/widget.test.ts"]);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    const program = new Command();
+    registerAroundCommand(program);
+    await program.parseAsync(["around", "src/widget.ts", "--format", "json", "--tests"], { from: "user" });
+    expect(JSON.parse(String(output.mock.calls.at(-1)![0])).testCommand).toBeNull();
+    await program.parseAsync(["around", "src/widget.ts", "--tests"], { from: "user" });
+    expect(String(output.mock.calls.at(-1)![0]).split("\n").at(-1)).toBe("Tests that reach this: none with a known command.");
   });
 });
 
