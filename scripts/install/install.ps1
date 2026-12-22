@@ -651,7 +651,22 @@ $composeFile = "$ComposeDir\docker-compose.yml"
 $ComposeManaged = $true
 if (-not $SkipBackend -and (Test-Path -LiteralPath $composeFile -PathType Leaf) -and
     -not (Select-String -LiteralPath $composeFile -Quiet -Pattern '^# Ix-Managed-Compose: https://github\.com/ix-infrastructure/Ix$')) {
-    $ComposeManaged = $false
+    $legacy = $false
+    try {
+        $raw = Get-Content -LiteralPath $composeFile -Raw -ErrorAction Stop
+        if ($raw -match 'ix-memory-layer' -and $raw -match 'ix') { $legacy = $true }
+    } catch { $legacy = $false }
+    if ($legacy) {
+        $marker = '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix'
+        $tmp = "$composeFile.legacy-tmp"
+        Set-Content -LiteralPath $tmp -Value $marker -NoNewline
+        Add-Content -LiteralPath $tmp -Value (Get-Content -LiteralPath $composeFile -Raw)
+        Move-Item -LiteralPath $tmp -Destination $composeFile -Force
+        Write-Host "  Migrated legacy Compose file by adding ownership marker: $composeFile"
+        $ComposeManaged = $true
+    } else {
+        $ComposeManaged = $false
+    }
 }
 
 if ($SkipBackend) {
