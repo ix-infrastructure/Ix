@@ -1,0 +1,5 @@
+# False positive, not a secret: the `generic-api-key` rule matches a synthetic
+# fixture value in a test file that commit 9df68604 added and a later commit
+# removed. Pinned by the exact commit:path:rule:line fingerprint the scan
+# reports, so every other finding still fails the scan.
+9df68604f50dde37963d73613bec69677998e29a:ix-cli/src/cli/__tests__/cost-audit.test.ts:generic-api-key:26
