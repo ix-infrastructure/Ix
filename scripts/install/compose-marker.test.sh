@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright 2026 Ix Infrastructure Inc.
 set -eu
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 pass() { printf 'PASS %s\n' "$*"; }

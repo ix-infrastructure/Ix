@@ -1,3 +1,4 @@
+# Copyright 2026 Ix Infrastructure Inc.
 $ErrorActionPreference = "Stop"
 # ix-home-symlink.test.ps1 - 4 cases for symlink/ancestor handling.
 $fail = 0

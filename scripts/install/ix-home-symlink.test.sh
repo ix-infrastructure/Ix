@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright 2026 Ix Infrastructure Inc.
 set -eu
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ix-symlink.XXXXXX")
 ROOT=$(CDPATH='' cd "$ROOT" && pwd -P)
