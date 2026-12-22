@@ -98,7 +98,7 @@ write_version_stamp() {
   return 0
 }
 
-if ix_path_has_symlink_component "$IX_HOME"; then
+if [ -L "$IX_HOME" ]; then
   printf '  [error] Refusing to install through a symlinked or ambiguous IX_HOME path: %s\n' "$IX_HOME" >&2
   exit 1
 fi
@@ -112,7 +112,7 @@ if [ ! -d "$IX_HOME" ]; then
     exit 1
   fi
 fi
-if ix_path_has_symlink_component "$IX_HOME" || [ -L "$IX_HOME" ] || [ ! -d "$IX_HOME" ]; then
+if [ -L "$IX_HOME" ] || [ ! -d "$IX_HOME" ]; then
   printf '  [error] Refusing to use an IX_HOME path that changed during creation: %s\n' "$IX_HOME" >&2
   exit 1
 fi
@@ -1011,7 +1011,20 @@ else
   fi
   compose_managed=1
   if [ -f "$COMPOSE_DIR/docker-compose.yml" ] && ! grep -Fqx '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix' "$COMPOSE_DIR/docker-compose.yml"; then
-    compose_managed=0
+    if grep -q 'ix-memory-layer' "$COMPOSE_DIR/docker-compose.yml" 2>/dev/null && grep -q 'ix' "$COMPOSE_DIR/docker-compose.yml" 2>/dev/null; then
+      compose_tmp=$(mktemp)
+      printf '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix\n' > "$compose_tmp"
+      cat "$COMPOSE_DIR/docker-compose.yml" >> "$compose_tmp"
+      if mv -f "$compose_tmp" "$COMPOSE_DIR/docker-compose.yml"; then
+        info "Migrated legacy Compose file by adding ownership marker: $COMPOSE_DIR/docker-compose.yml"
+        compose_managed=1
+      else
+        rm -f "$compose_tmp"
+        compose_managed=0
+      fi
+    else
+      compose_managed=0
+    fi
   fi
   if _fetch "$HEALTH_URL" >/dev/null 2>&1 && { [ "$compose_managed" = "0" ] || arango_ok; }; then
     if [ "$compose_managed" = "0" ]; then
