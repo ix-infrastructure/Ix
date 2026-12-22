@@ -34,6 +34,10 @@ case "$IX_SOURCE_REF" in
 esac
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_ORG}/${GITHUB_REPO}/${IX_SOURCE_REF}"
 ARCHIVE_VERIFIER_SHA256="1d5ebc85b137e3f374818980f4d4fa54a6289d15f665897abd5fd608575767e3"
+# Pinned to a specific commit of ix-cli/runtime/archive-safety.mjs. Both this
+# hash and IX_SOURCE_REF must change together. raw.githubusercontent.com caches
+# each file separately for a few minutes, so a verifier change can briefly fail
+# every curl | sh install until the cache expires. See CONTRIBUTING.md.
 
 IX_HOME="${IX_HOME:-$HOME/.ix}"
 CLI_OWNER_FILE="$IX_HOME/.ix-owner"
