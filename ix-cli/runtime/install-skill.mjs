@@ -294,7 +294,7 @@ function main(argv = process.argv.slice(2)) {
     }
 
     try {
-      assertNoSymlinkComponents(destination);
+      if (!options.dryRun) assertNoSymlinkComponents(destination);
     } catch (error) {
       process.stderr.write(`error: ${error.message}\n`);
       decisions.push({ id: row.id, action: "failed", dest: destination.split(sep).join("/"), detectedVia: probe.via });
