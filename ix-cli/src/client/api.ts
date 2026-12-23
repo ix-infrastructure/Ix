@@ -1,8 +1,8 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { DEFAULT_ENDPOINT, isLoopbackEndpoint } from "../cli/endpoint.js";
-import { isPreConnectionFailure, RESET_RECONCILIATION_ERROR } from "./transport.js";
-import { httpStatusOf, isIxHttpError, IxHttpError, jsonCode } from "./http-error.js";
+import { DROPPED_CONNECTION_CODES, hasConnectionErrorCode, isPreConnectionFailure, RESET_RECONCILIATION_ERROR } from "./transport.js";
+import { httpStatusOf, IxHttpError, jsonCode } from "./http-error.js";
 import { Limiter, mapLimit, RequestMemo } from "./request-memo.js";
 import { featureOff, markFeatureOff, routeMissing } from "./features.js";
 import { CORRELATION_ID_HEADER, debugRequest, nextCorrelationId } from "./correlation.js";
@@ -82,23 +82,6 @@ export interface IxClientOptions {
 
 /** Statuses a proxy or a restarting backend answers with, for which one retry is worth it. */
 const RETRYABLE_READ_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
-
-/**
- * A connection dropped mid-request. Not safe to repeat for a write, which may
- * have been applied; a read can simply be asked again.
- */
-const DROPPED_CONNECTION_CODES = new Set(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"]);
-
-function hasCode(err: unknown, codes: ReadonlySet<string>): boolean {
-  for (let e: unknown = err, hops = 0; e && hops < 5; hops++) {
-    // The server answered: its body's `code` is not a socket code.
-    if (isIxHttpError(e)) return false;
-    const code = (e as { code?: unknown }).code;
-    if (typeof code === "string" && codes.has(code)) return true;
-    e = (e as { cause?: unknown }).cause;
-  }
-  return false;
-}
 
 /**
  * The reads `shareReads` may answer from an earlier response: lookups whose
@@ -1198,7 +1181,7 @@ export class IxClient {
     if (!this.retryReads) return false;
     if (this.deadlineSignal?.aborted) return false;
     if (this.readDeadlineAt !== undefined && Date.now() >= this.readDeadlineAt) return false;
-    if (isPreConnectionFailure(err) || hasCode(err, DROPPED_CONNECTION_CODES)) return true;
+    if (isPreConnectionFailure(err) || hasConnectionErrorCode(err, DROPPED_CONNECTION_CODES)) return true;
     const status = httpStatusOf(err);
     return status !== undefined && RETRYABLE_READ_STATUSES.has(status);
   }

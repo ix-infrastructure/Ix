@@ -83,6 +83,9 @@ function documentedCommands(section: string): Set<string> {
 const NOT_FOR_CONTRIBUTORS: Record<string, string> = {
   "ix-cli\0npm ci --silent": "install step; the setup commands cover it",
   "ix-cli\0npm run test:coverage": "the test:unit suite with coverage, on one matrix leg",
+  ".\0ix --version": "smokes the CLI installed by the setup-ix action",
+  '.\0node -e \'const {execSync}=require("node:child_process"); const actual=execSync("ix --version",{encoding:"utf8"}).trim(); const expected=process.env.EXPECTED_VERSION; if(actual!==expected) throw new Error("expected ix "+expected+", got "+actual); console.log("Installed ix "+actual);\'':
+    "checks the version installed by the setup-ix action against its reported output",
   ".\0docker compose -f docker-compose.standalone.yml up -d --wait --wait-timeout 180":
     "the smoke backend; Local Setup starts the same stack with ./scripts/backend.sh up",
   'ix-cli\0node scripts/perf-gate.mjs "$GITHUB_WORKSPACE/perf-fixture" --out "$RUNNER_TEMP/perf-results.json"':
@@ -123,6 +126,23 @@ describe("CONTRIBUTING lists what CI gates on (#988)", () => {
   it("links the e2e harness README", () => {
     expect(beforePrSection()).toContain("(ix-cli/test/e2e/README.md)");
     expect(existsSync(join(ROOT, "ix-cli/test/e2e/README.md"))).toBe(true);
+  });
+
+  it("does not gate CI Passed on the latest-release smoke test", () => {
+    // setup-ix-smoke installs the latest published release. If it were
+    // required, a broken release would fail every PR here — including the one
+    // that fixes it (#1180).
+    const wf = parse(read(".github/workflows/ci.yml")) as {
+      jobs: Record<string, { needs?: string[]; steps?: CiStep[] }>;
+    };
+    const gate = wf.jobs["ci-success"];
+    expect(gate.needs ?? []).not.toContain("setup-ix-smoke");
+    const gateScript = (gate.steps ?? []).map((s) => s.run ?? "").join("\n");
+    expect(gateScript).not.toContain("needs.setup-ix-smoke.result");
+    expect(read("CONTRIBUTING.md")).toMatch(
+      /`setup-ix-smoke`[\s\S]{0,400}does not gate `CI Passed`/,
+    );
+    expect(read("docs/architecture.md")).toContain("advisory, not required by `CI Passed`");
   });
 
   it("does not claim Trivy scans a Docker image no workflow scans", () => {
@@ -227,5 +247,112 @@ describe("the architecture document (#987)", () => {
     expect(read("ix-cli/src/client/graph-schema.ts")).toBe(read("core-ingestion/src/schema.ts"));
     expect(doc).toContain("`core-ingestion/src/schema.ts`");
     expect(doc).toContain("`ix-cli/src/client/graph-schema.ts`");
+  });
+});
+
+describe("the release runbook (#1177)", () => {
+  const RUNBOOK = "docs/releasing.md";
+  // Said while release.yml has no environment gate, and only then: the
+  // environment's reviewers do nothing until the job names the environment.
+  const NOT_YET = "does not declare `environment: release` yet";
+
+  interface ReleaseWorkflow {
+    on: {
+      push?: { tags?: string[] };
+      workflow_dispatch?: { inputs?: Record<string, unknown> };
+    };
+    jobs: Record<string, { environment?: string | { name?: string } }>;
+  }
+  const workflow = () => parse(read(".github/workflows/release.yml")) as ReleaseWorkflow;
+  const releaseEnv = () => {
+    const env = workflow().jobs.release?.environment;
+    return typeof env === "string" ? env : env?.name;
+  };
+  /** The body of the runbook's `## <title>` section. */
+  const section = (title: string) => {
+    const part = read(RUNBOOK)
+      .split(/^## /m)
+      .find((s) => s.startsWith(`${title}\n`));
+    expect(part, `${RUNBOOK} has a "## ${title}" section`).toBeDefined();
+    return part ?? "";
+  };
+
+  it("exists and is linked from the docs index and the architecture document", () => {
+    expect(existsSync(join(ROOT, RUNBOOK)), `${RUNBOOK} exists`).toBe(true);
+    expect(read("docs/README.md")).toContain("(releasing.md)");
+    expect(read("docs/architecture.md")).toContain("(releasing.md)");
+  });
+
+  it("protects every tag pattern the release workflow triggers on", () => {
+    const tags = workflow().on.push?.tags ?? [];
+    expect(tags.length).toBeGreaterThan(0);
+    const doc = read(RUNBOOK);
+    for (const tag of tags) expect(doc).toContain(`\`refs/tags/${tag}\``);
+  });
+
+  it("names the publishing job and the environment it uses", () => {
+    const { jobs } = workflow();
+    expect(Object.keys(jobs)).toContain("release");
+    const doc = read(RUNBOOK);
+    expect(doc).toContain("`release` job");
+    const envName = releaseEnv();
+    // This flips when #1176 gives the `release` job its environment. The change
+    // that does so must also rewrite docs/releasing.md: drop the "not yet"
+    // sentence and the "until #1176" wording in the release sections.
+    if (envName === undefined) {
+      expect(doc, "the runbook says the gate is not in the workflow yet").toContain(NOT_YET);
+    } else {
+      expect(envName).toBe("release");
+      expect(
+        doc,
+        "release.yml now names the environment: update docs/releasing.md in the same change",
+      ).not.toContain(NOT_YET);
+    }
+  });
+
+  it("does not describe the approval as in force before the workflow names the environment", () => {
+    // The approval steps only exist once the job names the environment, so
+    // while it doesn't, the sections that describe them say so (#1176).
+    if (releaseEnv() === undefined) {
+      for (const title of ["Cutting a release", "Re-running a release"]) {
+        expect(section(title), `"${title}" ties the approval to #1176`).toContain("#1176");
+      }
+    }
+    expect(read(RUNBOOK)).not.toMatch(/can never publish|decide who can publish/);
+    expect(read("docs/README.md")).not.toContain("decide who can publish");
+  });
+
+  it("says what the ruleset and the environment do not stop", () => {
+    const gaps = section("What these settings don't cover");
+    // Write access reaches a release around both settings.
+    expect(gaps).toMatch(/releases API/);
+    expect(gaps).toContain("`permissions: contents: write`");
+    expect(gaps).toContain("overwrite=true");
+    // Tags cut before the gate carry a release.yml without it, and a dispatch
+    // runs the workflow as it was at the tag.
+    expect(section("Re-running a release")).toMatch(/older tag runs its old `release\.yml`/);
+  });
+
+  it("checks the environment's tag rule with the endpoint that returns it", () => {
+    // The environment endpoint returns only deployment_branch_policy booleans;
+    // the `v*` pattern itself comes from deployment-branch-policies.
+    const checks = section("Checking the settings");
+    expect(checks).toContain("gh api repos/ix-infrastructure/Ix/environments/release\n");
+    expect(checks).toContain(
+      "gh api repos/ix-infrastructure/Ix/environments/release/deployment-branch-policies",
+    );
+  });
+
+  it("dispatches re-runs from the tag, with inputs the workflow accepts", () => {
+    const inputs = Object.keys(workflow().on.workflow_dispatch?.inputs ?? {});
+    const runs = [...read(RUNBOOK).matchAll(/^gh workflow run release\.yml .*$/gm)].map(
+      (m) => m[0],
+    );
+    expect(runs.length).toBeGreaterThan(0);
+    for (const run of runs) {
+      // From the tag, never from main: the environment admits `v*` tags only.
+      expect(run).toMatch(/--ref (v\S+) -f tag=\1(?:\s|$)/);
+      for (const [, name] of run.matchAll(/-f ([a-z_]+)=/g)) expect(inputs).toContain(name);
+    }
   });
 });
