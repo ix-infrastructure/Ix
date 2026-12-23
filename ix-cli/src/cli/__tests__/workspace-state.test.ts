@@ -110,6 +110,17 @@ describe("readState / writeStateAtomic", () => {
     fs.mkdirSync(path.join(dir, "x"), { recursive: true });
     expect(() => writeFileAtomic(dir, "new")).toThrow();
     expect(fs.readdirSync(path.dirname(file())).sort()).toEqual(["d.json", "s.json"]);
+    // The same with a mode to set: still no temp file left behind.
+    expect(() => writeFileAtomic(dir, "new", 0o600)).toThrow();
+    expect(fs.readdirSync(path.dirname(file())).sort()).toEqual(["d.json", "s.json"]);
+  });
+
+  it.skipIf(process.platform === "win32")("writes the mode it is given, whatever the umask", () => {
+    const target = path.join(home, "state", "m.json");
+    writeFileAtomic(target, "x", 0o640);
+    expect(fs.statSync(target).mode & 0o777).toBe(0o640);
+    writeFileAtomic(target, "y", 0o600);
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
   });
 });
 

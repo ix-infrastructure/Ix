@@ -20,13 +20,16 @@ import * as path from "node:path";
  * Write `contents` to `target` via a temp file and a rename, so a process
  * killed mid-write leaves the previous file rather than a truncated one.
  * Creates the directory. On failure the temp file is removed and the error
- * rethrown; callers decide whether a lost write matters.
+ * rethrown; callers decide whether a lost write matters. `mode`, when given,
+ * is the file's permissions from the start (the file it replaces, say), not
+ * narrowed by the umask and never wider in between.
  */
-export function writeFileAtomic(target: string, contents: string): void {
+export function writeFileAtomic(target: string, contents: string, mode?: number): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const tmp = `${target}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, contents);
+    fs.writeFileSync(tmp, contents, mode === undefined ? undefined : { mode });
+    if (mode !== undefined) fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, target);
   } catch (err) {
     // A failed rename (a locked target on Windows, say) must not leave the
