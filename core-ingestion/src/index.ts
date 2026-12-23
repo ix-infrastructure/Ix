@@ -5219,6 +5219,7 @@ export function summarizeParseResult(r: FileParseResult): FileSummary {
         ...(typeof rel.importRaw === 'string' ? { importRaw: rel.importRaw } : {}),
         ...(rel.importVia ? { importVia: rel.importVia } : {}),
         ...(rel.importAliased ? { importAliased: true } : {}),
+        ...(rel.importLocal ? { importLocal: rel.importLocal } : {}),
       });
     } else if (rel.predicate === 'CALLS' || rel.predicate === 'REFERENCES' || rel.predicate === 'EXTENDS') {
       refs.add(rel.dstName);
@@ -6657,8 +6658,8 @@ export function resolveEdges(
    * namespace. `\App\Base` names itself. A name the repo does not define (a
    * framework base class) has no provider. Neither does a name this cannot
    * place, which is a relative `Models\Base`, any name in a file with several
-   * namespaces, or an unbound name in a file with a `use ... as` alias, since
-   * it may be that alias.
+   * namespaces, or an unbound name in a file whose summary has an alias but not
+   * the name it binds (written before importLocal), since it may be that alias.
    */
   function phpReceiverProviders(context: string, summary: FileSummary | undefined, rawType: string): Array<{ fp: string; type: string }> {
     const typesOf = (fqcn: string) => (phpFqcnToTypes.get(fqcn.toLowerCase()) ?? []).map(entry => ({ fp: entry.filePath, type: entry.typeName }));
@@ -6671,11 +6672,12 @@ export function resolveEdges(
     // A file that declares no type is only ever the calling file.
     const namespace = namespaces.size === 1 ? [...namespaces][0] : namespaces.size === 0 ? phpCallerNamespace.get(context) : undefined;
     if (namespace === undefined) return [];
-    const imported = summary.imports.filter(i => !i.importAliased && typeof i.importRaw === 'string')
-      .map(i => trimPhpNamespace(i.importRaw).toLowerCase())
-      .filter(fqcn => fqcn.split('\\').pop() === local);
+    const imported = summary.imports.filter(i => typeof i.importRaw === 'string')
+      .map(i => ({ fqcn: trimPhpNamespace(i.importRaw).toLowerCase(), alias: i.importLocal?.toLowerCase(), aliased: i.importAliased }))
+      .filter(i => (i.aliased ? i.alias : i.fqcn.split('\\').pop()) === local)
+      .map(i => i.fqcn);
     if (imported.length) return new Set(imported).size === 1 ? typesOf(imported[0]) : [];
-    if (summary.imports.some(i => i.importAliased)) return [];
+    if (summary.imports.some(i => i.importAliased && !i.importLocal)) return [];
     return typesOf(namespace ? `${namespace}\\${local}` : local);
   }
 

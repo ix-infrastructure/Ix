@@ -29,7 +29,7 @@ export interface FileSummary {
    */
   exportPublicNames?: Array<[string, string, string?]>;
   /** The file's IMPORTS relationships, as the import resolver reads them. */
-  imports: Array<{ dstName: string; importRaw?: string; importVia?: string; importAliased?: boolean }>;
+  imports: Array<{ dstName: string; importRaw?: string; importVia?: string; importAliased?: boolean; importLocal?: string }>;
   /** `[fqcn, typeName]` for unambiguous PHP types. */
   phpTypes?: Array<[string, string]>;
   /** Receiver inference facts needed across incremental batches. */
@@ -195,7 +195,7 @@ export function importsChanged(before: StoredFileSummary | undefined, after: Sto
     JSON.stringify((s.imports ?? [])
       // An aliased Python import resolves by full path only, so adding or
       // dropping `as m` changes what it names. Unaliased keys stay as they were.
-      .map(i => `${i.dstName ?? ''}\0${i.importRaw ?? ''}${i.importAliased ? '\0aliased' : ''}`).sort());
+      .map(i => `${i.dstName ?? ''}\0${i.importRaw ?? ''}${i.importAliased ? '\0aliased' : ''}${i.importLocal ? `\0${i.importLocal}` : ''}`).sort());
   return key(before) !== key(after);
 }
 

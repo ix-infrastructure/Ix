@@ -482,6 +482,48 @@ function run(${alias} $a): void {
       expect(to(resolveEdges([consumer, account(), legacy()]), '/repo/app/Models/Account.php')).toEqual([]);
     });
 
+    describe('inherited members', () => {
+      const base = () => parseFile(
+        '/repo/app/Base.php',
+        '<?php\nnamespace App;\nclass Base { public function save(): void {} }\n',
+      )!;
+      const inherited = (use: string, parent: string, drop = false) => {
+        const child = parseFile('/repo/app/Admin/Child.php', `<?php
+namespace App\\Admin;
+${use}
+class Child extends ${parent} { public function run(): void { $this->save(); } }
+`)!;
+        if (drop) for (const rel of child.relationships) delete rel.importLocal;
+        return resolveEdges([child, base(), account()])
+          .filter(edge => edge.predicate === 'CALLS')
+          .map(edge => `${edge.srcName} ${edge.dstFilePath} ${edge.dstQualifiedKey}`);
+      };
+      const save = ['Child.run /repo/app/Base.php Base.save'];
+
+      it('resolves through a parent named by its alias', () => {
+        expect(inherited('use App\\Base as Root;', 'Root')).toEqual(save);
+      });
+
+      it('resolves through a same-namespace parent when an unrelated class is aliased', () => {
+        const sibling = parseFile('/repo/app/Sibling.php', `<?php
+namespace App;
+use App\\Models\\Account as Acct;
+class Sibling extends Base { public function run(): void { $this->save(); } }
+`)!;
+        expect(resolveEdges([sibling, base(), account()]).filter(edge => edge.predicate === 'CALLS')).toEqual([
+          expect.objectContaining({ srcName: 'Sibling.run', dstFilePath: '/repo/app/Base.php', dstQualifiedKey: 'Base.save' }),
+        ]);
+      });
+
+      it('does not bind the name an alias hides', () => {
+        expect(inherited('use App\\Base as Root;', 'Base')).toEqual([]);
+      });
+
+      it('stays unresolved when the parse result lacks the bound name', () => {
+        expect(inherited('use App\\Base as Root;', 'Root', true)).toEqual([]);
+      });
+    });
+
     it('sends each import to its own class when an alias and a plain use share a short name', () => {
       const consumer = parseFile(
         '/repo/app/Both.php',
