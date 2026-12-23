@@ -7,7 +7,7 @@ import chalk from "chalk";
 import { IxClient } from "../../client/api.js";
 import { createClient } from "../../client/factory.js";
 import { absoluteFromSourceUri, isReadablePath, readableRoots, resolveWorkspaceRoot } from "../config.js";
-import { resolveEntityFull, activeReadScope, ensureReadScope } from "../resolve.js";
+import { resolveEntityFull, resolveFileOrEntityFull, activeReadScope, ensureReadScope } from "../resolve.js";
 import { stderr } from "../stderr.js";
 import { isFileStale } from "../stale.js";
 import { anchorSpan, bareName } from "../edge-sites.js";
@@ -741,7 +741,11 @@ async function trySymbolMatch(
   opts: { kind?: string; path?: string; pick?: number; format?: string }
 ): Promise<SymbolResult> {
   const preferredKinds: GraphKind[] = ["file", "class", "object", "trait", "interface", "module", "function", "method", "constant"];
-  const full = await resolveEntityFull(client, symbol, preferredKinds, opts);
+  let full = await resolveEntityFull(client, symbol, preferredKinds, opts);
+  if (!full.resolved && !full.ambiguous && /[^.#:/\\](?:\.|#|::)[^.#:/\\]/.test(symbol)) {
+    // `Class.method`: read the member, as the other commands resolve it.
+    full = await resolveFileOrEntityFull(client, symbol, { ...opts, silentMiss: true });
+  }
 
   if (full.resolved) {
     if (full.notices?.length) reportResolutionNotices(full.notices, opts.format, opts);
