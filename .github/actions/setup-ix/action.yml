@@ -1,0 +1,40 @@
+name: Set up Ix
+description: Download and verify the Ix CLI release for this runner
+
+inputs:
+  version:
+    description: "Ix version to install (latest or an exact version, with or without the v prefix)"
+    required: false
+    default: latest
+  sha256:
+    description: "Optional expected SHA256 checksum for the selected release asset"
+    required: false
+    default: ""
+
+outputs:
+  version:
+    description: Resolved Ix version
+    value: ${{ steps.install.outputs.version || steps.install-windows.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Ix on Linux or macOS
+      id: install
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        IX_ACTION_PATH: ${{ github.action_path }}
+        IX_VERSION: ${{ inputs.version }}
+        IX_SHA256: ${{ inputs.sha256 }}
+      run: bash "$IX_ACTION_PATH/setup-ix.sh"
+
+    - name: Install Ix on Windows
+      id: install-windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        IX_ACTION_PATH: ${{ github.action_path }}
+        IX_VERSION: ${{ inputs.version }}
+        IX_SHA256: ${{ inputs.sha256 }}
+      run: '& "$env:IX_ACTION_PATH\setup-ix.ps1"'
