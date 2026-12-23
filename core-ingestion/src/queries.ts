@@ -1252,8 +1252,8 @@ export const PHP_QUERIES = `
   scope: (_) @_qualifier
   name: (name) @call.name) @call
 
-; Constructor call: new User()
-(object_creation_expression (name) @call.name) @call
+; Constructor call: new User(), new \\App\\User()
+(object_creation_expression [(name) (qualified_name)] @call.name) @call
 
 ; Typed properties: private Service $s / private ?Service $s
 ;
@@ -1319,7 +1319,7 @@ export const PHP_QUERIES = `
       [(name) (qualified_name)] @heritage.trait))) @heritage
 
 ; ── Type references ───────────────────────────────────────────────────────────
-(named_type (name) @reference.type)
+(named_type [(name) (qualified_name)] @reference.type)
 `;
 
 // Ruby queries - works with tree-sitter-ruby
