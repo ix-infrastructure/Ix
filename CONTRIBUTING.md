@@ -358,6 +358,15 @@ The standard-library regression suite is already listed in
 
 ## Security Checks
 
+### Archive safety verifier pin
+
+`scripts/install/install.sh` downloads `ix-cli/runtime/archive-safety.mjs` from
+`IX_SOURCE_REF` (default `main`) and checks it against `ARCHIVE_VERIFIER_SHA256`
+pinned in the same file. Both must change in the same commit. Because
+raw.githubusercontent.com caches each file separately for a few minutes, a
+verifier change can briefly fail every `curl | sh` install until the cache
+expires. Edit both together and test the install path after changing either.
+
 PRs and pushes to `main` run automated security checks:
 
 - **Dependency review** — flags new dependencies with known vulnerabilities (PRs only)
