@@ -258,6 +258,30 @@ class Child extends Base implements Named
     ]);
   });
 
+  it('records the heritage of interfaces, traits and enums', () => {
+    const result = parseFile(
+      '/repo/Heritage.php',
+      `<?php
+namespace App;
+interface Child extends First, Second {}
+trait Outer { use Inner; }
+enum Status: string implements HasLabel
+{
+    use Labels;
+    case Open = 'open';
+}
+      `,
+    );
+
+    expect(result?.relationships.filter(rel => rel.predicate === 'EXTENDS')).toEqual([
+      { srcName: 'Child', dstName: 'First', predicate: 'EXTENDS' },
+      { srcName: 'Child', dstName: 'Second', predicate: 'EXTENDS' },
+      { srcName: 'Outer', dstName: 'Inner', predicate: 'EXTENDS' },
+      { srcName: 'Status', dstName: 'HasLabel', predicate: 'EXTENDS' },
+      { srcName: 'Status', dstName: 'Labels', predicate: 'EXTENDS' },
+    ]);
+  });
+
   it('qualifies a static call with the class it names', () => {
     const result = parseFile(
       '/repo/Child.php',
