@@ -72,8 +72,8 @@ async function run(args: string[], env: NodeJS.ProcessEnv = {}): Promise<string>
   return res.stdout;
 }
 
-// Goldens remain a repo-root artifact shared by the renderer's own docs.
-const GOLDENS_DIR = join(fileURLToPath(import.meta.url), "..", "..", "..", "..", "..", "output-samples");
+// Goldens are test fixtures of this package; nothing else reads them.
+const GOLDENS_DIR = join(PKG_ROOT, "test", "fixtures", "banner");
 const goldens = readdirSync(GOLDENS_DIR).filter((f) => f.endsWith(".ans"));
 /** Each golden's filename encodes its invocation: width-color[-bg-none].ans. */
 function goldenArgs(g: string): string[] | null {
@@ -310,7 +310,7 @@ describe("render-logo CLI contract", () => {
 });
 
 describe("output stability (golden fixtures)", () => {
-  // output-samples/*.ans are byte-pinned renders. Each filename encodes its
+  // test/fixtures/banner/*.ans are byte-pinned renders. Each filename encodes its
   // invocation (width-color[-bg-none]); the pin re-renders and compares, so
   // accidental visual drift fails CI. Update goldens ONLY in a dedicated,
   // stated commit that says what changed and why. (GOLDENS_DIR, goldens and
