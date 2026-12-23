@@ -338,6 +338,15 @@ export class FakeBackend {
    * from `readGraph` if set, else from the stored graph (needs `semantics`).
    */
   failList: number | undefined = undefined;
+  /**
+   * Source URIs whose commit requests are answered `Idempotent` unconditionally,
+   * as if the backend already held that patch. Used to drive resume-replay
+   * cases (Ix#1215) where the interrupted and resumed runs can select different
+   * patch-id candidates; the decision under test is the CLI's accounting of an
+   * Idempotent replay inside a resumed rebuild, not id equality across runs.
+   * Empty by default, so no existing test changes behavior.
+   */
+  readonly forceIdempotentUris = new Set<string>();
   private readonly hashes = new Map<string, { workspaceId: string | null; uri: string; hash: string }>();
 
   /**
@@ -471,6 +480,15 @@ export class FakeBackend {
   }
 
   private commitToGraph(path: string, patches: SentPatch[], send: (code: number, payload: unknown) => void): void {
+    if (
+      patches.length > 0 &&
+      patches.every((p) => {
+        const uri = p.source?.uri;
+        return uri !== undefined && this.forceIdempotentUris.has(uri);
+      })
+    ) {
+      return send(200, { rev: this.rev, applied: 0, status: "Idempotent" });
+    }
     if (path === "/v1/patch") {
       const [patch] = patches;
       if (patch?.patchId !== undefined && this.alreadyCommitted(patch.patchId)) {
