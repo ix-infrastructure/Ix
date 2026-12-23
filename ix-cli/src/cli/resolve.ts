@@ -346,7 +346,20 @@ export async function rankEntity(
   const { workspaceId, systemId } = activeScope();
   const kindFilter = opts?.kind;
   const searchLimit = opts?.searchLimit ?? (effectivePath ? 200 : looksTypeLikeSymbol(symbol) ? 50 : 30);
-  let nodes = await client.search(symbol, {
+  // Exact name first: an index lookup (~5 ms) where the name-only search
+  // scans by substring (~300 ms on a 500k-node graph). Its answer stands only
+  // when it holds a definition of the name -- the case the resolver settles
+  // on anyway, since the name-only window orders exact names first. A miss, a
+  // different case or only imports falls back to the name-only search, as
+  // before. An older backend ignores `exact` and answers the name-only search
+  // itself, so nothing changes there.
+  const exact = process.env.IX_SEARCH_EXACT !== "0"
+    ? await client.search(symbol, { limit: searchLimit, kind: kindFilter, exact: true, nameOnly: true, workspaceId, systemId })
+    : [];
+  // A name other than the symbol means the backend ignored `exact`: that
+  // answer IS the name-only search, and asking again would repeat it.
+  const ignoredExact = exact.some((n: any) => String(n.name ?? "") !== symbol);
+  let nodes = hasDefinitionOf(exact, symbol) || ignoredExact ? exact : await client.search(symbol, {
     limit: searchLimit,
     kind: kindFilter,
     nameOnly: true,

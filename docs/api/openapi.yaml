@@ -282,6 +282,7 @@ paths:
                 language: { type: string }
                 asOfRev: { type: integer }
                 nameOnly: { type: boolean }
+                exact: { type: boolean, description: "Only nodes named exactly `term`, case-sensitive, from the name index (capability search_exact). Older backends ignore it and answer the name-only search." }
                 workspaceId: { type: string }
                 systemId: { type: string }
       responses:
