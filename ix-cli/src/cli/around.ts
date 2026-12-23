@@ -4,7 +4,7 @@ import * as path from "node:path";
 import type { IxClient } from "../client/api.js";
 import { activeReadScope, ensureReadScope } from "./resolve.js";
 import {
-  SourceFiles, anchorSpan, bareName, findEdgeSite, findImports, findUses, importKeys, type EdgeSite,
+  SourceFiles, anchorSpan, bareName, countDeclarations, findEdgeSite, findImports, findUses, importKeys, type EdgeSite,
 } from "./edge-sites.js";
 import { rowLocation } from "./format.js";
 import { checkGraphHealth, isUnhealthy, type GraphHealth } from "./graph-health.js";
@@ -57,6 +57,25 @@ export interface FileDef {
 export interface PlacedDef extends FileDef {
   start: number;
   end: number;
+  /** Whether a declaration of the name was found in the text (see `anchorSpan`). */
+  anchored?: boolean;
+}
+
+/**
+ * What an edit did to a definition, for the post-edit hook (`classify`):
+ * `removed` -- its name is no longer declared (a rename too); `signature` --
+ * its declaration header changed (parameters, return type, modifiers such as
+ * `export`); `members` -- a type's declarations outside its members (fields,
+ * enum constants, interface members) changed; `body` -- none of these.
+ */
+export type ChangeKind = "removed" | "signature" | "members" | "body";
+
+export interface SymbolChange {
+  kind: ChangeKind;
+  /** The header, or the changed declaration lines, before the edit (trimmed, at most 2). */
+  before?: string[];
+  /** The same after it. */
+  after?: string[];
 }
 
 export interface AroundRef {
@@ -70,6 +89,18 @@ export interface AroundRef {
   via?: string;
   /** Evidence for a test file; multiple sources indicate agreement. */
   sources?: Array<"graph" | "import" | "naming">;
+  /**
+   * With `classify` (callers, users) or `testEvidence` (tests) only: how the
+   * row reaches the symbol -- the edge's resolution tier (`type`, `import`,
+   * ...), `same_file` for an edge inside the file, `importer` for an importer
+   * that names the symbol, `via_caller` for a test reached through a caller.
+   */
+  tier?: string;
+  /**
+   * With `classify` or `testEvidence` only: the best edge confidence, when the
+   * edge carries one (for a test reached through a caller, both edges' product).
+   */
+  confidence?: number;
 }
 
 export interface AroundSection {
@@ -106,6 +137,13 @@ export interface AroundSymbol {
    * counted, not listed.
    */
   declarations?: { lineStart: number; lineEnd: number };
+  /** With `classify` only: what the edit did to it. */
+  change?: SymbolChange;
+  /**
+   * With `classify` only: dependents left out of `callers` and `users`, rows
+   * and totals -- below the confidence bar, or already touched this session.
+   */
+  filtered?: { belowBar: number; touched: number };
 }
 
 /**
@@ -156,6 +194,16 @@ export interface AroundResult {
    * outside every definition from one inside a definition it already reported.
    */
   excluded?: number;
+  /**
+   * `ix around --tests` only: the command that runs the tests reaching these
+   * symbols (see `test-select.ts`), or null when none has a known command.
+   */
+  testCommand?: AroundTestCommand | null;
+}
+
+export interface AroundTestCommand {
+  command: string;
+  tests: Array<{ path: string; name?: string; evidence: string }>;
 }
 
 export interface AroundCaps {
@@ -269,8 +317,150 @@ export function placeDefs(defs: FileDef[], lines: string[]): PlacedDef[] {
       const estimated = nextAnchor.start - gap;
       if (estimated >= a.start) end = estimated;
     }
-    return { ...d, start: a.start, end: Math.max(a.start, Math.min(end, lines.length || end)) };
+    return { ...d, start: a.start, end: Math.max(a.start, Math.min(end, lines.length || end)), anchored: a.anchored };
   });
+}
+
+// ── What an edit changed ─────────────────────────────────────────────────────
+
+/** Lines a declaration header may span (a long parameter list), and comments or annotations skipped above it. */
+const HEADER_MAX_LINES = 8;
+
+const SKIP_ABOVE_HEADER = [
+  /^\s*$/,
+  /^\s*(?:\/\/|\/\*|\*|#\s|#$|"""|''')/, // comments and docstring openers
+  /^\s*@[\w.]+(?:\(.*\))?\s*$/, // an annotation or decorator on its own line
+  /^\s*@[\w.]+\([^)]*$/, // ... or one whose arguments go on to the next lines
+  /^\s*#\[.*\]\s*$/, // a Rust attribute
+];
+
+function stripComments(line: string): string {
+  return line
+    .replace(/\/\*.*?\*\//g, " ")
+    .replace(/(^|\s)\/\/.*$/, "$1")
+    .replace(/(^|\s)#\s.*$/, "$1");
+}
+
+/** Whitespace and trailing-comma spellings that do not change a declaration. */
+function normalizeHeader(text: string): string {
+  return text
+    .replace(/\s+/g, " ")
+    .replace(/([([])\s+/g, "$1")
+    .replace(/\s+([)\],])/g, "$1")
+    .replace(/,([)\]])/g, "$1")
+    .trim();
+}
+
+/**
+ * The declaration header of the definition starting at `start` (1-based):
+ * its line joined with the next ones until the parentheses and brackets close
+ * and the line ends the header -- before a `{` opening the body, at a `=>`, at
+ * the `=` of an expression body, or at the end of a line (Python's `:`, an
+ * interface member's `;`). At most {@link HEADER_MAX_LINES} lines; comments
+ * dropped, whitespace collapsed. Comment, decorator and annotation lines
+ * above the header are skipped. Undefined when there is nothing to read.
+ */
+export function declarationHeader(lines: string[], start: number): string | undefined {
+  let i = start - 1;
+  let skipped = 0;
+  while (i < lines.length && skipped < HEADER_MAX_LINES && SKIP_ABOVE_HEADER.some((re) => re.test(lines[i] ?? ""))) {
+    // A multi-line annotation: skip to its closing parenthesis.
+    if (/^\s*@/.test(lines[i]) && delimiterDepth(lines[i]) > 0) {
+      let depth = delimiterDepth(lines[i]);
+      while (depth > 0 && i + 1 < lines.length && skipped < HEADER_MAX_LINES) { i++; skipped++; depth += delimiterDepth(lines[i]); }
+    }
+    i++;
+    skipped++;
+  }
+  if (i < 0 || i >= lines.length) return undefined;
+  let out = "";
+  let depth = 0;
+  let closedParen = false;
+  for (let n = 0; n < HEADER_MAX_LINES && i + n < lines.length; n++) {
+    const text = stripComments(lines[i + n]);
+    for (let c = 0; c < text.length; c++) {
+      const ch = text[c];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") { depth--; if (ch === ")") closedParen = true; }
+      else if (depth <= 0 && ch === "{") return normalizeHeader(out) || undefined;
+      else if (depth <= 0 && ch === "=" && text[c + 1] === ">") return normalizeHeader(`${out}=>`);
+      else if (depth <= 0 && ch === "=" && closedParen && !/[=!<>]/.test(text[c - 1] ?? "") && text[c + 1] !== "=") {
+        return normalizeHeader(`${out}=`);
+      }
+      out += ch;
+    }
+    out += " ";
+    if (depth <= 0) break;
+  }
+  const header = normalizeHeader(out);
+  return header || undefined;
+}
+
+/**
+ * Whether some line still declares `name` in a form `anchorSpan` does not
+ * know: a typed method (`public int name(`, `fun name(`) whose line opens a
+ * body or a parameter list, or ends an expression-bodied header.
+ */
+function looselyDeclared(lines: string[], name: string): boolean {
+  const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^\\s*(?:[\\w$<>\\[\\],?*&:@]+\\s+)*${n}\\s*(?:<[^()]*>)?\\s*\\(`);
+  return lines.some((l) => {
+    if (!re.test(l)) return false;
+    const t = stripComments(l).trim();
+    return /[{(,:]$/.test(t) || /\)\s*(?::[^=]*)?=\s*\S/.test(t);
+  });
+}
+
+/** Lines of `a` not in `b`, as a multiset, trimmed and non-empty, in order. */
+function linesNotIn(a: string[], b: string[]): string[] {
+  const left = new Map<string, number>();
+  for (const l of b) { const t = l.trim(); if (t) left.set(t, (left.get(t) ?? 0) + 1); }
+  const out: string[] = [];
+  for (const l of a) {
+    const t = l.trim();
+    if (!t) continue;
+    const n = left.get(t) ?? 0;
+    if (n > 0) left.set(t, n - 1); else out.push(t);
+  }
+  return out;
+}
+
+/**
+ * What an edit did to one definition: `anchor` is where it was in the text
+ * before the edit, `current` where it is now (`anchored: false` when no
+ * declaration of its name was found there), `declarations` set when the edit
+ * touched a type's lines outside its members ({@link declarationLines}).
+ * Anything it cannot read falls back to `body`, which the hook keeps quiet
+ * about.
+ */
+export function classifyChange(args: {
+  name: string;
+  anchorLines: string[];
+  currentLines: string[];
+  anchor: { start: number; end: number };
+  current: { start: number; end: number; anchored?: boolean };
+  declarations?: { start: number; end: number };
+}): SymbolChange {
+  const bare = bareName(args.name);
+  const { anchorLines, currentLines, anchor, current } = args;
+  if (current.anchored === false && countDeclarations(currentLines, bare) === 0 && !looselyDeclared(currentLines, bare)) {
+    const before = declarationHeader(anchorLines, anchor.start);
+    return { kind: "removed", ...(before ? { before: [before] } : {}) };
+  }
+  const before = declarationHeader(anchorLines, anchor.start);
+  const after = declarationHeader(currentLines, current.start);
+  if (before !== undefined && after !== undefined && before !== after) {
+    return { kind: "signature", before: [before], after: [after] };
+  }
+  if (args.declarations) {
+    // The ends are estimates; reach as far as the file grew or shrank, and
+    // let the lines both sides share cancel out.
+    const growth = currentLines.length - anchorLines.length;
+    const was = anchorLines.slice(anchor.start - 1, anchor.end + Math.max(0, -growth));
+    const now = currentLines.slice(current.start - 1, current.end + Math.max(0, growth));
+    return { kind: "members", before: linesNotIn(was, now).slice(0, 2), after: linesNotIn(now, was).slice(0, 2) };
+  }
+  return { kind: "body" };
 }
 
 function spanOverlaps(d: PlacedDef, r: LineRange): boolean {
@@ -375,6 +565,17 @@ function wordIn(text: string, name: string): boolean {
 export function findUseInImporter(
   lines: string[], importLines: number[], symbol: { name: string; container?: string },
 ): number | undefined {
+  return importerUse(lines, importLines, symbol)?.line;
+}
+
+/**
+ * {@link findUseInImporter}, saying also whether the import names the symbol
+ * itself (`namesSymbol`) or only the class holding it. The post-edit hook
+ * counts only the first as a confident user.
+ */
+export function importerUse(
+  lines: string[], importLines: number[], symbol: { name: string; container?: string },
+): { line: number; namesSymbol: boolean } | undefined {
   const bare = bareName(symbol.name);
   const statements = importLines.map((l) => importStatementText(lines, l));
   const namesSymbol = statements.some((s) => wordIn(s.text, bare));
@@ -384,8 +585,9 @@ export function findUseInImporter(
   // Through its class only a call counts: `expand: true` in an object, or the
   // word in a help string, is not a use of `IxClient.expand`.
   const call = callPattern(bare);
-  return findUses(lines, bare, 1, lines.length)
+  const line = findUses(lines, bare, 1, lines.length)
     .find((l) => !inImport(l) && (namesSymbol || call.test(lines[l - 1])));
+  return line === undefined ? undefined : { line, namesSymbol };
 }
 
 function callPattern(name: string): RegExp {
@@ -422,6 +624,32 @@ export interface AroundRequest {
    * not, so it stays cheap and reports only what the graph links to a symbol.
    */
   heuristicTests?: boolean;
+  /**
+   * Mark each test row with how it reaches the symbol, for test selection
+   * (`test-select.ts`): `tier` (`same_file`, the edge's tier, `importer`)
+   * and `confidence` -- the edge's own for a direct caller, the product of
+   * both edges for a test reached through a caller. Off by default, so the
+   * rows of `ix around` are unchanged unless `--tests` asks for them.
+   */
+  testEvidence?: boolean;
+  /**
+   * The post-edit hook's mode: say what the edit did to each symbol
+   * (`change`), and keep in `callers` and `users` only confident dependents
+   * not yet touched -- see {@link ClassifyOptions}. `ix around` never sets
+   * it, so its output is unchanged.
+   */
+  classify?: ClassifyOptions;
+}
+
+export interface ClassifyOptions {
+  /**
+   * A caller in another file is kept only when its edge carries a
+   * `confidence` at least this high; a caller in the same file always is.
+   * An importer is kept only when its import names the symbol itself.
+   */
+  minConfidence: number;
+  /** Whether a site (workspace-relative path, current line) was already edited this session. */
+  touched?: (path: string, line: number) => boolean;
 }
 
 type AroundClient = Pick<IxClient, "search" | "expand" | "workspaceSystem" | "currentRevision" | "stats"> & { endpoint?: string };
@@ -455,17 +683,45 @@ export function defsFromContains(fileId: string, expansion: { nodes: any[]; edge
 
 interface CallerSets {
   hop1: any[];
+  /** Per hop-1 caller id, its strongest edge to the symbol (classify only reads it). */
+  edgeOf: Map<string, { confidence?: number; tier?: string }>;
   hop2: { nodes: any[]; edges: any[] };
 }
 
 /** Callers one hop back (unless already fetched), and two hops back for the tests. */
-async function callerSets(client: AroundClient, id: string, hop1Known?: any[]): Promise<CallerSets> {
+async function callerSets(
+  client: AroundClient, id: string, hop1Known?: { nodes: any[]; edges?: any[] },
+): Promise<CallerSets> {
   const predicates = ["CALLS", "REFERENCES"];
   const [hop1, hop2] = await Promise.all([
-    hop1Known ?? client.expand(id, { direction: "in", predicates }).then((r) => r.nodes),
+    hop1Known ?? client.expand(id, { direction: "in", predicates }),
     client.expand(id, { direction: "in", predicates, hops: 2 }),
   ]);
-  return { hop1: hop1.filter((n: any) => n.id !== id), hop2 };
+  return { hop1: hop1.nodes.filter((n: any) => n.id !== id), edgeOf: strongestEdges(id, hop1.edges ?? []), hop2 };
+}
+
+/**
+ * The best-confidence edge from each caller to `id`. Cross-file edges carry
+ * `attrs.confidence` and `attrs.tier` (extractor 1.28 and later); same-file
+ * edges carry none.
+ */
+function strongestEdges(id: string, edges: any[]): Map<string, { confidence?: number; tier?: string }> {
+  const out = new Map<string, { confidence?: number; tier?: string }>();
+  for (const e of edges) {
+    if (e?.dst !== id || typeof e?.src !== "string") continue;
+    const c = typeof e.attrs?.confidence === "number" ? e.attrs.confidence : undefined;
+    const tier = typeof e.attrs?.tier === "string" ? e.attrs.tier : undefined;
+    const prev = out.get(e.src);
+    if (!prev || (c ?? -1) > (prev.confidence ?? -1)) out.set(e.src, { confidence: c, tier });
+  }
+  return out;
+}
+
+/** Whether `name` is on the current line of a site: a removed name gone from it was already updated. */
+function siteStillNames(files: SourceFiles, ref: AroundRef, name: string): boolean {
+  if (ref.line === undefined) return false;
+  const line = files.lines(ref.path)?.[ref.line - 1];
+  return line !== undefined && wordIn(line, name);
 }
 
 function siteRef(row: any, site: EdgeSite | undefined, extra: Partial<AroundRef> = {}): AroundRef {
@@ -507,7 +763,7 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
 
   // Which definitions to report on.
   let chosen: PlacedDef[];
-  const preloaded = new Map<string, any[]>();
+  const preloaded = new Map<string, { nodes: any[]; edges?: any[] }>();
   let alreadyReported = 0;
   if (req.ranges && req.ranges.length > 0) {
     const edited = selectEdited(anchorPlaced, req.ranges, Number.MAX_SAFE_INTEGER);
@@ -522,7 +778,7 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       .slice(0, WHOLE_FILE_CANDIDATES);
     const counts = await Promise.all(candidates.map(async (d) => {
       const r = await client.expand(d.id, { direction: "in", predicates: ["CALLS", "REFERENCES"] });
-      preloaded.set(d.id, r.nodes.filter((n: any) => n.id !== d.id));
+      preloaded.set(d.id, { nodes: r.nodes, edges: r.edges });
       return r.nodes.length;
     }));
     chosen = candidates
@@ -557,16 +813,65 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
     const near = (r: any) => localityRank(relPath, rowLocation(r).path ?? "");
     const crossFirst = [...nonTest].sort((a, b) =>
       Number(rowLocation(a).path === relPath) - Number(rowLocation(b).path === relPath) || near(a) - near(b));
-    const callers = crossFirst.slice(0, caps.callers)
-      .map((row, i) => siteRef(row, i < MAX_CALLER_SITES ? safeSite("callers", row, target, req.files) : undefined));
+    const here = current.get(d.id) ?? d;
+    const decl = req.ranges && req.ranges.length > 0 ? declarationLines(d, anchorPlaced, req.ranges) : undefined;
+    const cls = req.classify;
+    const change = cls
+      ? classifyChange({
+        name: d.name, anchorLines: req.anchorLines, currentLines: req.currentLines ?? req.anchorLines,
+        anchor: d, current: here, declarations: decl,
+      })
+      : undefined;
+    const filtered = { belowBar: 0, touched: 0 };
+    // A site the agent already edited this session; for a removed name, also
+    // one whose line no longer says the name.
+    const isTouched = (ref: AroundRef): boolean => {
+      if (change?.kind === "removed" && !siteStillNames(req.files, ref, bareName(d.name))) return true;
+      return ref.line !== undefined && !!cls?.touched?.(ref.path, ref.line);
+    };
+
+    let callers: AroundRef[];
+    let callerTotal: number;
+    if (!cls) {
+      callers = crossFirst.slice(0, caps.callers)
+        .map((row, i) => siteRef(row, i < MAX_CALLER_SITES ? safeSite("callers", row, target, req.files) : undefined));
+      callerTotal = nonTest.length;
+    } else {
+      // Only confident callers: one in this file, or one whose edge clears the bar.
+      const confident = crossFirst.filter((row) => rowLocation(row).path === relPath
+        || (sets.edgeOf.get(row.id)?.confidence ?? -1) >= cls.minConfidence);
+      filtered.belowBar += crossFirst.length - confident.length;
+      const kept: AroundRef[] = [];
+      confident.forEach((row, i) => {
+        const edge = sets.edgeOf.get(row.id);
+        const tier = rowLocation(row).path === relPath ? "same_file" : edge?.tier;
+        const ref = siteRef(row, i < MAX_CALLER_SITES ? safeSite("callers", row, target, req.files) : undefined, {
+          ...(tier ? { tier } : {}),
+          ...(edge?.confidence !== undefined ? { confidence: edge.confidence } : {}),
+        });
+        if (isTouched(ref)) filtered.touched++; else kept.push(ref);
+      });
+      callers = kept.slice(0, caps.callers);
+      callerTotal = kept.length;
+    }
+    // Every caller's file, below the bar too: one does not come back as a user.
     const callerPaths = new Set(hop1.map((r) => rowLocation(r).path));
 
     // Tests: callers that are tests, then tests calling a caller, then test
     // files that import the file and use the symbol. One row per test file.
     const tests = new Map<string, AroundRef>();
+    const withEvidence = req.testEvidence ?? false;
+    // An edge inside one file carries no confidence and needs none.
+    const edgeConfidence = (from: string, to: string, edge?: { confidence?: number }): number | undefined =>
+      from !== "" && from === to ? 1 : edge?.confidence;
     for (const row of hop1) {
       const p = rowLocation(row).path ?? "";
-      if (isTestFile(p) && !tests.has(p)) tests.set(p, siteRef(row, safeSite("callers", row, target, req.files)));
+      if (!isTestFile(p) || tests.has(p)) continue;
+      const edge = sets.edgeOf.get(row.id);
+      const confidence = withEvidence ? edgeConfidence(p, relPath, edge) : undefined;
+      tests.set(p, siteRef(row, safeSite("callers", row, target, req.files), withEvidence
+        ? { tier: p === relPath ? "same_file" : edge?.tier ?? "unknown", ...(confidence !== undefined ? { confidence } : {}) }
+        : {}));
     }
     const hop1Ids = new Map(hop1.map((r) => [r.id, r]));
     const hop2ById = new Map(sets.hop2.nodes.map((n: any) => [n.id, n]));
@@ -576,8 +881,15 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       if (!via || !row || row.id === d.id) continue;
       const p = rowLocation(row).path ?? "";
       if (!isTestFile(p) || tests.has(p)) continue;
-      const viaTarget = { name: via.name, kind: via.kind, path: rowLocation(via).path };
-      tests.set(p, siteRef(row, safeSite("callers", row, viaTarget, req.files), { via: via.name }));
+      const viaPath = rowLocation(via).path ?? "";
+      const viaTarget = { name: via.name, kind: via.kind, path: viaPath };
+      let evidence: Partial<AroundRef> = {};
+      if (withEvidence) {
+        const first = edgeConfidence(viaPath, relPath, sets.edgeOf.get(via.id));
+        const second = edgeConfidence(p, viaPath, typeof e?.attrs?.confidence === "number" ? { confidence: e.attrs.confidence } : undefined);
+        evidence = { tier: "via_caller", ...(first !== undefined && second !== undefined ? { confidence: first * second } : {}) };
+      }
+      tests.set(p, siteRef(row, safeSite("callers", row, viaTarget, req.files), { via: via.name, ...evidence }));
     }
 
     const users: AroundRef[] = [];
@@ -585,13 +897,18 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       if (callerPaths.has(p) && !isTestFile(p)) continue;
       const text = req.files.lines(p);
       if (!text || lines.length === 0) continue;
-      const use = findUseInImporter(text, lines, d);
-      if (use === undefined) continue;
+      const found = importerUse(text, lines, d);
+      if (found === undefined) continue;
+      const use = found.line;
       const ref: AroundRef = { path: p, line: use, snippet: text[use - 1].trim() };
-      if (isTestFile(p)) { if (!tests.has(p)) tests.set(p, ref); } else users.push(ref);
+      if (isTestFile(p)) { if (!tests.has(p)) tests.set(p, withEvidence ? { ...ref, tier: "importer" } : ref); continue; }
+      if (!cls) { users.push(ref); continue; }
+      // Confident only when the import names the symbol, not just its class.
+      if (!found.namesSymbol) { filtered.belowBar++; continue; }
+      if (isTouched(ref)) { filtered.touched++; continue; }
+      users.push({ ...ref, tier: "importer" });
     }
 
-    const here = current.get(d.id) ?? d;
     const sameName = defs
       .filter((o) => o.id !== d.id && bareName(o.name) === bareName(d.name))
       .map((o) => {
@@ -611,7 +928,6 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
     // Graph agreeing with a file-level source first, then graph alone, each in graph order.
     const testRows = [...tests.values()].sort((a, b) =>
       Number((a.sources?.length ?? 1) === 1) - Number((b.sources?.length ?? 1) === 1));
-    const decl = req.ranges && req.ranges.length > 0 ? declarationLines(d, anchorPlaced, req.ranges) : undefined;
     // In the current file's coordinates, like the symbol's own span.
     const shift = here.start - d.start;
     return {
@@ -622,7 +938,7 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       lineStart: here.start,
       lineEnd: here.end,
       movedFrom: here.start !== d.lineStart ? d.lineStart : undefined,
-      callers: { total: nonTest.length, rows: callers },
+      callers: { total: callerTotal, rows: callers },
       users: {
         total: users.length,
         rows: [...users].sort((x, y) => localityRank(relPath, x.path) - localityRank(relPath, y.path)).slice(0, caps.users),
@@ -630,6 +946,7 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       tests: { total: testRows.length, rows: testRows.slice(0, caps.tests) },
       sameName,
       ...(decl ? { declarations: { lineStart: decl.start + shift, lineEnd: decl.end + shift } } : {}),
+      ...(change ? { change, filtered } : {}),
     };
   }));
 
