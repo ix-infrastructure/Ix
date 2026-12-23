@@ -87,6 +87,18 @@ describe("inferTestCommand", () => {
     expect(inferTestCommand(workspace({ "tests/test_api.py": "" }), { path: "tests/test_api.py" })).toBeUndefined();
   });
 
+  it("names a pytest method with the class that holds it, and the whole file when two hold it", () => {
+    const run = (text: string) => inferTestCommand(
+      workspace({ "pytest.ini": "[pytest]\n", "tests/test_cart.py": text }), { path: "tests/test_cart.py", name: "test_total" });
+    expect(run("class TestCart:\n    def test_total(self):\n        pass\n")).toBe("python -m pytest tests/test_cart.py::TestCart::test_total -q");
+    expect(run("class TestCart:\n    class TestEmpty:\n        async def test_total(self):\n            pass\n"))
+      .toBe("python -m pytest tests/test_cart.py::TestCart::TestEmpty::test_total -q");
+    expect(run("class TestCart:\n    def test_other(self):\n        pass\n\n\ndef test_total():\n    pass\n"))
+      .toBe("python -m pytest tests/test_cart.py::test_total -q");
+    expect(run("class TestA:\n    def test_total(self): pass\n\n\nclass TestB:\n    def test_total(self): pass\n"))
+      .toBe("python -m pytest tests/test_cart.py -q");
+  });
+
   it("runs go test on the package, a Test function by name", () => {
     const ws = workspace({ "go.mod": "module x\n", "pkg/api/api_test.go": "" });
     expect(inferTestCommand(ws, { path: "pkg/api/api_test.go", name: "TestGet" })).toBe("go test ./pkg/api -run '^TestGet$'");
