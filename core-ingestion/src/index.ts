@@ -7081,6 +7081,28 @@ export function resolveEdges(
     };
   }
 
+  /**
+   * The type a PHP name with a namespace separator means: `\A\B` names
+   * itself, and the first segment of `B\C` is an imported name or else sits
+   * in the current namespace. Undefined for any other name.
+   */
+  function qualifiedPhpType(srcFilePath: string, rel: ParsedRelationship): ReturnType<typeof importedPhpType> {
+    if (rel.predicate === 'IMPORTS' || !rel.dstName.includes('\\')) return undefined;
+    const name = rel.dstName.toLowerCase();
+    const typesOf = (fqcn: string) => ({ entries: phpFqcnToTypes.get(fqcn) ?? [] });
+    if (name.startsWith('\\')) return typesOf(trimPhpNamespace(name));
+    const first = name.slice(0, name.indexOf('\\'));
+    const rest = name.slice(first.length);
+    const imports = phpFqcnImportsByLocal.get(srcFilePath);
+    if (imports?.has(first)) {
+      const imported = imports.get(first);
+      return imported ? typesOf(imported + rest) : { entries: [] };
+    }
+    const namespace = phpCallerNamespace.get(srcFilePath);
+    if (namespace === undefined) return { entries: [] };
+    return typesOf(namespace ? `${namespace}\\${name}` : name);
+  }
+
   const resolved: ResolvedEdge[] = [];
 
   for (const result of results) {
@@ -7269,7 +7291,7 @@ export function resolveEdges(
       }
 
       const phpType = srcLanguage === SupportedLanguages.PHP
-        ? importedPhpType(srcFilePath, rel)
+        ? qualifiedPhpType(srcFilePath, rel) ?? importedPhpType(srcFilePath, rel)
         : undefined;
       if (phpType) {
         if (phpType.entries.length === 1) {
