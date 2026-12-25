@@ -87,6 +87,37 @@ describe("FakeBackend /v1/stats", () => {
   });
 });
 
+describe("ix read with a qualified name", () => {
+  const src = "class Circle {\n  describe() { return 'circle'; }\n}\nclass Square {\n  describe() { return 'square'; }\n}\n";
+  const node = (id: string, kind: string, name: string, start: number, end: number) =>
+    ({ id: id.repeat(32), kind, name, uri: "shapes.ts", attrs: { language: "typescript", line_start: start, line_end: end } });
+  const contains = (id: string, from: string, to: string) =>
+    ({ id: id.repeat(32), src: from.repeat(32), dst: to.repeat(32), predicate: "CONTAINS" });
+
+  beforeEach(() => {
+    writeFileSync(join(repo, "shapes.ts"), src);
+    backend.readGraph = {
+      nodes: [
+        node("a", "file", "shapes.ts", 1, 6), node("b", "class", "Circle", 1, 3), node("c", "class", "Square", 4, 6),
+        node("d", "method", "describe", 2, 2), node("e", "method", "describe", 5, 5),
+      ],
+      edges: [contains("1", "a", "b"), contains("2", "a", "c"), contains("3", "b", "d"), contains("4", "c", "e")],
+      files: { "shapes.ts": src },
+    };
+  });
+
+  it.each([["Circle.describe", "circle"], ["Square#describe", "square"]])("reads the member %s names", async (target, shape) => {
+    const run = await ix("read", target, "--root", repo, "--format", "json");
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout).content).toBe(`  describe() { return '${shape}'; }`);
+  });
+
+  it("still misses when the class has no such member", async () => {
+    const run = await ix("read", "Circle.missing", "--root", repo, "--format", "json");
+    expect(run.exitCode).toBe(3);
+  });
+});
+
 describe("FakeBackend failList", () => {
   it("fails /v1/list in readGraph mode too", async () => {
     backend.readGraph = SMALL_READ_GRAPH;
