@@ -371,6 +371,31 @@ function run(Alpha $a): void { new Alpha(); }
     expect(edges.filter((edge) => edge.dstFilePath === '/repo/Other/Alpha.php')).toEqual([]);
   });
 
+  it.each([
+    ['an interface that extends the declaring one',
+      'interface Base { public function handle(): void; }',
+      'interface Child extends Base {}',
+      'class Runner { public function run(Child $c): void { $c->handle(); } }',
+      'Runner.run', 'Base.handle'],
+    ['a trait nested in another trait',
+      'trait Base { public function handle(): void {} }',
+      'trait Child { use Base; }',
+      'class Runner { use Child; public function run(): void { $this->handle(); } }',
+      'Runner.run', 'Base.handle'],
+    ['a trait used by an enum',
+      'trait Base { public function handle(): void {} }',
+      'interface Child {}',
+      'enum Runner { use Base; public function run(): void { $this->handle(); } }',
+      'Runner.run', 'Base.handle'],
+  ])('resolves a PHP member inherited through %s', (_, base, child, runner, src, key) => {
+    const files = Object.entries({ Base: base, Child: child, Runner: runner })
+      .map(([name, code]) => parseFile(`/repo/app/${name}.php`, `<?php\nnamespace App;\n${code}\n`)!);
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS')).toEqual([
+      expect.objectContaining({ srcName: src, dstFilePath: '/repo/app/Base.php', dstQualifiedKey: key }),
+    ]);
+  });
+
   describe('PHP aliased imports (#1021)', () => {
     const account = () => parseFile(
       '/repo/app/Models/Account.php',
