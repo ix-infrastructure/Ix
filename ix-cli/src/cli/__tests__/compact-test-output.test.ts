@@ -272,3 +272,12 @@ describe("testRunner", () => {
     expect(shellWords(`a 'b c' "d \\"e\\"" f\\ g&&h|i;j # note`)).toEqual(["a", "b c", "d \"e\"", "f g", "&&", "h", "|", "i", ";", "j"]);
   });
 });
+
+describe("a runner that lists tests or prints help", () => {
+  it.each([
+    "pytest --collect-only -q", "python -m pytest --co", "pytest --help", "npx vitest list", "npx jest --listTests",
+    "go test -list . ./...", "go test -list=. ./...", "cargo test -- --list", "cargo nextest list", "gradle --version test",
+  ])("is not a test run: %s", (command) => {
+    expect(testRunner(command)).toBeUndefined();
+  });
+});

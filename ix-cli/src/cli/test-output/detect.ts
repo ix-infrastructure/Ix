@@ -123,6 +123,9 @@ const MAVEN_TEST_GOALS = /^(test|verify|integration-test|surefire:test|failsafe:
 const GRADLE_TEST_TASK = /(^|:)(test\w*|check)$/;
 const SBT_TEST_TASK = /^(test|testOnly|testQuick|[\w-]+\/(test|testOnly|testQuick))(\s|$)/;
 
+// Arguments that make a runner print a listing or its help instead of running tests.
+const NOT_A_RUN = /^(--help|-h|--version|--collect-only|--co|--list|--listTests|-list(=.*)?)$/;
+
 /** The runner `command` leads with, or undefined when it is not a test run. */
 export function testRunner(command: string): TestRunner | undefined {
   const segs = segments(command);
@@ -133,8 +136,9 @@ export function testRunner(command: string): TestRunner | undefined {
   if (w.length === 0) return undefined;
   const prog = baseName(w[0]).replace(/\.(cmd|exe|bat)$/i, "");
   const args = w.slice(1);
+  if (args.some((a) => NOT_A_RUN.test(a))) return undefined;
   switch (prog) {
-    case "vitest": return "vitest";
+    case "vitest": return args[0] === "list" ? undefined : "vitest";
     case "jest": return "jest";
     case "mocha": return "mocha";
     case "pytest": case "py.test": return "pytest";
@@ -143,7 +147,7 @@ export function testRunner(command: string): TestRunner | undefined {
       if (prog !== "node" && args[0] === "test") return "script";
       break;
     case "go": return args[0] === "test" ? "go" : undefined;
-    case "cargo": return args[0] === "test" || args[0] === "nextest" ? "cargo" : undefined;
+    case "cargo": return args[0] === "test" || (args[0] === "nextest" && args[1] !== "list") ? "cargo" : undefined;
     case "mvn": case "mvnw":
       return args.some((a) => MAVEN_TEST_GOALS.test(a)) ? "maven" : undefined;
     case "gradle": case "gradlew":
