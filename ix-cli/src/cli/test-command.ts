@@ -175,10 +175,10 @@ export function testRunFor(root: string, test: TestTarget): TestRun | undefined 
   if (abs.endsWith(".py")) {
     let conftest = false;
     for (const dir of dirs) {
-      if (pytestConfigured(realRoot, dir)) return pytestRun(dir, abs, name);
+      if (pytestConfigured(realRoot, dir)) return pytestRun(realRoot, dir, abs, name);
       conftest ||= exists(realRoot, path.join(dir, "conftest.py"));
     }
-    return conftest ? pytestRun(realRoot, abs, name) : undefined;
+    return conftest ? pytestRun(realRoot, realRoot, abs, name) : undefined;
   }
 
   if (abs.endsWith("_test.go")) {
@@ -222,10 +222,31 @@ export function testRunFor(root: string, test: TestTarget): TestRun | undefined 
   return undefined;
 }
 
-function pytestRun(dir: string, abs: string, name: string | undefined): TestRun {
-  const testName = name && /^[A-Za-z_][\w.]*$/.test(name) && /^test/i.test(lastSegment(name))
-    ? name.replace(/\./g, "::")
-    : undefined;
+/**
+ * The node id under its file of the test function `name`: `test_x`, or
+ * `TestCart::test_x` in a class. Undefined when the file declares it more than
+ * once, so the whole file runs instead of a guess at which one was meant.
+ */
+function pytestNodeName(text: string, name: string): string | undefined {
+  const found: string[] = [];
+  let scopes: Array<{ indent: number; name: string }> = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^([ \t]*)(?:class|(?:async[ \t]+)?(def))[ \t]+(\w+)/.exec(line);
+    if (!m) continue;
+    const indent = m[1].length;
+    scopes = scopes.filter((s) => s.indent < indent);
+    if (m[2] && m[3] === name) found.push([...scopes.map((s) => s.name), name].join("::"));
+    scopes.push({ indent, name: m[3] });
+  }
+  return found.length > 1 ? undefined : found[0] ?? name;
+}
+
+function pytestRun(root: string, dir: string, abs: string, name: string | undefined): TestRun {
+  let testName: string | undefined;
+  if (name && /^[A-Za-z_][\w.]*$/.test(name) && /^test/i.test(lastSegment(name))) {
+    // The graph names a method without its class.
+    testName = name.includes(".") ? name.replace(/\./g, "::") : pytestNodeName(readBounded(root, abs) ?? "", name);
+  }
   return { dir, runner: "pytest", items: [{ target: posixRel(dir, abs), name: testName }] };
 }
 
