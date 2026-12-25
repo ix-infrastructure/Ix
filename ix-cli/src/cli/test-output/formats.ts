@@ -74,6 +74,12 @@ const vitest: Reader = {
       (l) => /^ FAIL {2}\S/.test(l),
       (l) => /^⎯+(\[\d+\/\d+\])?⎯*\s*$/.test(l) || /⎯ Failed (Tests|Suites) \d+ ⎯/.test(l) || /^\s*Test Files\s/.test(l))
       .map(generic);
+    // An error outside any test fails the run with no ` FAIL ` block of its own.
+    const unhandled = blocks(lines, 0,
+      (l) => /^⎯+ (Unhandled (Error|Rejection)|Uncaught Exception) ⎯+\s*$/.test(l),
+      (l) => /^⎯{3,}/.test(l) || /^\s*Test Files\s/.test(l))
+      .map(generic);
+    failures.push(...unhandled);
     return { failures, summary: matching(lines, /^\s*(Test Files|Tests|Errors)\s{2,}\d/) };
   },
 };
@@ -129,7 +135,8 @@ const pytest: Reader = {
     const failures = from < 0 ? [] : blocks(lines, from + 1,
       (l) => /^_{3,} .+ _{3,}$/.test(l),
       (l) => /^=+ .* =+$/.test(l) || /^-+ Captured /.test(l))
-      .map((b): Failure => ({ lines: b, style: "pytest" }));
+      // `--tb=native` prints a plain Python traceback, without pytest's `E` lines.
+      .map((b): Failure => ({ lines: b, style: b.some((l) => /^E\s/.test(l)) ? "pytest" : "generic" }));
     const summary = [
       ...matching(lines, /^(FAILED|ERROR) \S/).slice(0, 30),
       ...matching(lines, /^=+ .*\b(passed|failed|errors?|no tests ran)\b.* in [\d.]+s.* =+$/),
@@ -140,6 +147,9 @@ const pytest: Reader = {
 
 // ── Go ─────────────────────────────────────────────────────────────────────
 
+// A package that did not build: `# pkg [pkg.test]`, then the compiler's lines.
+const GO_BUILD_HEAD = /^# \S+( \[\S+\])?$/;
+const GO_BUILD_ERROR = /^(vet: )?\S+\.go:\d+(:\d+)?: /;
 const GO_BOUNDARY = /^\s*(--- (FAIL|PASS|SKIP)|=== (RUN|CONT|PAUSE|NAME))|^(FAIL|ok|PASS)\b|^panic: /;
 
 const goTest: Reader = {
@@ -165,13 +175,19 @@ const goTest: Reader = {
         failures.push(generic([lines[i], ...body]));
         continue;
       }
+      if (GO_BUILD_HEAD.test(lines[i]) && GO_BUILD_ERROR.test(lines[i + 1] ?? "")) {
+        const block = until(lines, i, (l) => GO_BOUNDARY.test(l) || GO_BUILD_HEAD.test(l));
+        failures.push(generic(block));
+        i += block.length - 1;
+        continue;
+      }
       if (/^panic: /.test(lines[i])) {
         const block = until(lines, i, (l) => /^(FAIL|ok)\b|^exit status /.test(l));
         failures.push(generic(block));
         i += block.length - 1;
       }
     }
-    return { failures, summary: matching(lines, /^(ok|FAIL)\s+\S+\s+([\d.]+s|\(cached\))|^(FAIL|ok)$/) };
+    return { failures, summary: matching(lines, /^(ok|FAIL)\s+\S+\s+([\d.]+s|\(cached\))|^FAIL\s+\S+ \[(build|setup) failed\]$|^(FAIL|ok)$/) };
   },
 };
 
