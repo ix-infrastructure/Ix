@@ -371,6 +371,53 @@ function run(Alpha $a): void { new Alpha(); }
     expect(edges.filter((edge) => edge.dstFilePath === '/repo/Other/Alpha.php')).toEqual([]);
   });
 
+  describe('PHP class names without a use clause', () => {
+    const member = (namespace: string) => parseFile(
+      `/repo/app/${namespace}/Member.php`,
+      `<?php
+namespace App\\${namespace};
+class Member {
+    public static function make(): self { return new self(); }
+    public function save(): void {}
+}
+`,
+    )!;
+    const service = parseFile(
+      '/repo/app/Admin/Service.php',
+      `<?php
+namespace App\\Admin;
+class Service extends Member {
+    public function run(Member $m): void {
+        new Member();
+        Member::make();
+        $m->save();
+    }
+}
+`,
+    )!;
+    const targets = (edges: ReturnType<typeof resolveEdges>) =>
+      edges.map(edge => `${edge.predicate} ${edge.dstFilePath} ${edge.dstQualifiedKey}`).sort();
+
+    it('names the class of its own namespace when another namespace has the same class', () => {
+      expect(targets(resolveEdges([service, member('Admin'), member('Shop')]).filter(edge => edge.srcFilePath === service.filePath))).toEqual([
+        'CALLS /repo/app/Admin/Member.php Member',
+        'CALLS /repo/app/Admin/Member.php Member.make',
+        'CALLS /repo/app/Admin/Member.php Member.save',
+        'EXTENDS /repo/app/Admin/Member.php Member',
+        'REFERENCES /repo/app/Admin/Member.php Member',
+      ]);
+    });
+
+    it('stays unresolved when only other namespaces have the class', () => {
+      expect(targets(resolveEdges([service, member('Shop'), member('Blog')]).filter(edge => edge.srcFilePath === service.filePath))).toEqual([]);
+    });
+
+    it('does not take a function call for a constructor call', () => {
+      const caller = parseFile('/repo/app/Admin/call.php', '<?php\nnamespace App\\Admin;\nfunction run(): void { Member(); }\n')!;
+      expect(targets(resolveEdges([caller, member('Admin'), member('Shop')]).filter(edge => edge.srcFilePath === caller.filePath))).toEqual([]);
+    });
+  });
+
   describe('PHP aliased imports (#1021)', () => {
     const account = () => parseFile(
       '/repo/app/Models/Account.php',
