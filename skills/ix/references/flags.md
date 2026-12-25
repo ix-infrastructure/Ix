@@ -109,6 +109,15 @@ surfaces (#575).
   first level is complete before the second begins. (The walk
   used to be depth-first, and could spend the whole cap down its first
   branch.) A walk the cap does not cut is the same tree it always was.
+- **`ix ingest` is deprecated; use `ix map`.** `ix map` takes its flags
+  (`--force`, `--lang`, `--exclude`, and `--github` with `--token`, `--since`
+  and `--limit`). A plain `ix map` sends files, symbols and edges only;
+  `ix map --full-ingest` also sends the chunks (source text for search, read
+  and explain) and claims, as `ix ingest` did. Add `--force` to rewrite files
+  unchanged since a plain map. `ix ingest` still runs, with a warning on stderr,
+  until it is removed. `ix map` refuses `--force`, `--full-ingest`, `--lang`,
+  `--exclude` and `--prune-stale-workspace` (exit 1) while another map holds the
+  workspace, rather than coalescing and dropping them.
 - **`ix ingest <path>` writes to the workspace the path belongs to** -- the
   registered workspace containing it, else its git repository -- and a file or
   directory inside it refreshes just that part, leaving the rest of the
@@ -640,7 +649,7 @@ Show what the given entity imports.
 
 ### `ix ingest [path]`
 
-Ingest source files or GitHub data into the knowledge graph.
+Deprecated: use `ix map --full-ingest` or `ix map --github`. Ingest source files or GitHub data into the knowledge graph.
 
 | Flag | Value | Default | Effect |
 |---|---|---|---|
@@ -732,6 +741,14 @@ Map the architectural hierarchy of a codebase.
 | `--verbose` | — | off | Show raw confidence/crosscut scores and signals, plus per-file ingest diagnostics (including why a patch failed to commit) |
 | `--silent` | — | off | Suppress all output except a one-line summary (useful for LLM hooks) |
 | `--prune-stale-workspace` | — | off | Re-key a workspace whose registered id is not its path-derived id, and delete the old id's graph after a clean ingest. Loopback endpoints only -- and loopback is the URL, not ownership: never use it through a tunnel or proxy to a shared backend |
+| `--force` | — | off | Re-parse and re-send every file even if unchanged (useful after parser upgrades) |
+| `--full-ingest` | — | off | Send full patches with chunks and claims, as `ix ingest` did (ix map otherwise sends files, symbols and edges only) |
+| `--lang` | `<langs>` | — | Comma-separated languages to include (e.g. cpp,c or typescript). Aliases: c++=cpp, c#=csharp, py=python, ts=typescript, js=javascript |
+| `--exclude` | `<glob>` | — | Exclude paths matching this glob (repeatable; same syntax as `.ixignore`) |
+| `--github` | `<owner/repo>` | — | Add issues, PRs and commits from a GitHub repository to the graph (does not map code) |
+| `--token` | `<pat>` | — | GitHub personal access token (with --github) |
+| `--since` | `<date>` | — | With --github: only fetch items updated after this date (ISO 8601; default 30 days ago) |
+| `--limit` | `<n>` | `50` | With --github: max items per category |
 
 ### `ix mcp`
 

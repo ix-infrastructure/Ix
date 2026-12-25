@@ -231,7 +231,7 @@ export function dedupeDiscoveredFilePaths(
  * `git ls-files` reports a committed symlink as an ordinary entry and the
  * `statSync` behind it describes the *target*, so `src/notes.ts` ->
  * `~/.ssh/id_rsa` is discovered, read, parsed into the graph and sent to the
- * configured endpoint. `ix ingest --github owner/repo` runs this over
+ * configured endpoint. `ix map --github owner/repo` runs this over
  * repositories nobody has read, which makes repository contents attacker input.
  *
  * (`walkFiles` is not the hole — readdir Dirents describe the link itself, so
@@ -1721,10 +1721,21 @@ export async function ingestPathSingleFlight(target: string, opts: PathIngestOpt
   }
 }
 
+/**
+ * What `ix ingest` prints, on stderr, on every run: it is deprecated and will
+ * be removed in a later release. stderr keeps `--format json` output parseable,
+ * and the command still runs and exits as before, so scripts keep working
+ * until the removal.
+ */
+export const INGEST_DEPRECATION_NOTICE =
+  'Warning: `ix ingest` is deprecated and will be removed in a future release. ' +
+  'Use `ix map <root> --full-ingest` for the same full patches (with --force, --lang and --exclude as before), ' +
+  'or `ix map --github owner/repo` for GitHub data.';
+
 export function registerIngestCommand(program: Command): void {
   program
     .command('ingest [path]')
-    .description('Ingest source files or GitHub data into the knowledge graph')
+    .description('Deprecated: use `ix map --full-ingest` or `ix map --github`. Ingest source files or GitHub data into the knowledge graph')
     .option('--path <dir>', 'Path to ingest (alternative to positional argument)')
     .option('--no-recursive', 'Do not recurse into subdirectories (recursive is on by default)')
     .option('--github <owner/repo>', 'Ingest issues, PRs, and commits from a GitHub repository')
@@ -1749,6 +1760,7 @@ export function registerIngestCommand(program: Command): void {
       since?: string; limit: string; format: string; root?: string; debug?: boolean; lang?: string;
       exclude?: string[]; pruneStaleWorkspace?: boolean;
     }) => {
+      process.stderr.write(chalk.yellow(INGEST_DEPRECATION_NOTICE) + '\n');
       const effectivePath = positionalPath ?? opts.path;
       if (opts.github && opts.pruneStaleWorkspace) {
         console.error('Error: --prune-stale-workspace applies to a path ingest, not --github.');
@@ -1801,7 +1813,7 @@ export interface IngestFilesSummary {
    * How many of `patchesApplied` the backend answered `Idempotent` — it had
    * already recorded that patch id, so the commit wrote nothing.
    *
-   * Normally uninteresting: `ix ingest --force` re-submits every file (and a
+   * Normally uninteresting: `ix map --force` re-submits every file (and a
    * lost or blank local baseline has the same effect against a backend that
    * still holds the patch records), so a repo whose graph is already correct
    * legitimately deduplicates everything. Note `ix map --full` is NOT such a
@@ -2074,17 +2086,17 @@ export function describeStitchSkipped(
   // recovers the case where it was not.
   const recover =
     rule === "deadline"
-      ? " Raise IX_MAP_DEADLINE_MS or map a smaller path, then re-register with `ix ingest <root> --force`."
+      ? " Raise IX_MAP_DEADLINE_MS or map a smaller path, then re-register with `ix map <root> --force`."
       : rule === "in-flight"
-        ? " Re-run once that finishes; if the cross-repo edges still look stale, `ix ingest <root> --force`."
+        ? " Re-run once that finishes; if the cross-repo edges still look stale, `ix map <root> --force`."
         : rule === "lost-parses"
           // Nothing "clears" here, and this rule fires ON a --force run, so the
           // cooling remedy told the user to wait for a condition that does not
           // exist and then re-run the command they had just run.
-          ? " Re-run `ix ingest <root> --force`; if it keeps happening, the crash is reproducible and IX_PARSE_DEBUG=1 will show it."
+          ? " Re-run `ix map <root> --force`; if it keeps happening, the crash is reproducible and IX_PARSE_DEBUG=1 will show it."
           : rule === "run-errors"
-            ? " Fix the errors above and re-run `ix ingest <root> --force`."
-            : " Recover with `ix ingest <root> --force` once it clears.";
+            ? " Fix the errors above and re-run `ix map <root> --force`."
+            : " Recover with `ix map <root> --force` once it clears.";
   const head = `Note: Cross-workspace stitch not started — ${reason}.${recover}`;
   if (!verbose) return head;
 
@@ -2097,22 +2109,22 @@ export function describeStitchSkipped(
     rule === "in-flight"
       ? "That run may be registering a different workspace, in which case this one was not " +
         "registered; re-run once it has finished, or force a full re-ingest " +
-        "(`ix ingest <root> --force`) if the cross-repo edges still look stale."
+        "(`ix map <root> --force`) if the cross-repo edges still look stale."
       : rule === "lost-parses"
         ? "A parse worker crashed, so this run never saw some files and its registration would be " +
           "missing them. Nothing is running on the backend and nothing needs to clear: re-run " +
-          "`ix ingest <root> --force`, and if it recurs the crash is reproducible -- IX_PARSE_DEBUG=1 " +
+          "`ix map <root> --force`, and if it recurs the crash is reproducible -- IX_PARSE_DEBUG=1 " +
           "will show what the parser choked on."
         : rule === "run-errors"
           ? "The parse or commit errors above mean this run has an incomplete picture of the repo, so " +
             "registering from it would overwrite a good registration with a worse one. Fix those and " +
-            "re-run `ix ingest <root> --force`."
+            "re-run `ix map <root> --force`."
         : rule === "deadline"
         ? "Nothing was sent, so nothing is running -- but nothing was registered either, and a longer " +
           "budget does not fix that on its own: the next map is incremental and never reaches the stitch " +
-          "block. Raise IX_MAP_DEADLINE_MS or map a smaller path, then `ix ingest <root> --force`."
+          "block. Raise IX_MAP_DEADLINE_MS or map a smaller path, then `ix map <root> --force`."
         : "Once the cooldown expires and the backend is healthy, re-register with a run that re-ingests " +
-          "every file (`ix ingest <root> --force`) — an incremental map that skips unchanged files does not " +
+          "every file (`ix map <root> --force`) — an incremental map that skips unchanged files does not " +
           "re-attempt the stitch.";
   return `${head} Source patches were committed; cross-repository edges are unchanged since the last successful stitch. ${remedy}`;
 }
@@ -2765,7 +2777,7 @@ export async function ingestFiles(
    * that does not vary between runs, so the collected set is complete and
    * correct without them -- and their presence in the count was silently
    * disqualifying repos from ever stitching. A single empty `__init__.py` was
-   * enough, `--force` or not, which made `ix ingest <root> --force` -- the
+   * enough, `--force` or not, which made `ix map <root> --force` -- the
    * remedy this command prints when it refuses a stitch -- a promise it could
    * not keep: the run would print nothing, exit 0, and leave the cross-repo
    * edges stale.
@@ -5940,7 +5952,7 @@ export async function loadExistingHashes(
 /**
  * Whether a GitHub ingest's commit landed. `retryOnBaseRevRace` returns the
  * last result, and a `BaseRevMismatch` after the retries means the backend
- * wrote nothing -- which `ix ingest --github` reported as a summary and exit 0.
+ * wrote nothing -- which `ix map --github` reported as a summary and exit 0.
  */
 export function githubCommitFailure(result: { status?: string }): string | undefined {
   if (result.status !== COMMIT_STATUS_BASE_REV_MISMATCH) return undefined;
@@ -5958,7 +5970,7 @@ export function githubPatchId(repo: { owner: string; repo: string }, ops: unknow
   return deterministicId(`github://${repo.owner}/${repo.repo}:${sha256(Buffer.from(JSON.stringify(ops)))}`);
 }
 
-async function ingestGitHub(opts: {
+export async function ingestGitHub(opts: {
   github?: string; token?: string; since?: string;
   limit: string; format: string;
 }): Promise<void> {
