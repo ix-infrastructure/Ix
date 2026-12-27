@@ -267,7 +267,10 @@ compiles it on every platform. `tree-sitter-sas` ships prebuilds for
 darwin-arm64, darwin-x64 and linux-x64 only, so on linux-arm64 and Windows it
 is compiled too. When that compile fails, npm drops the optional grammar and
 files in that language are not parsed (`ix doctor` names it). These compiled
-grammars are why each platform still builds on its own runner. Because the
+grammars are why each platform still builds on its own runner. The release also
+compiles the `tree-sitter` runtime for its Linux archives, in a Debian 11
+container, because the runtime's Linux prebuilds need a newer libstdc++ than
+Ubuntu 22.04 has. Because the
 archive copies `core-ingestion/node_modules` whole, every archive also carries
 the prebuilds for the other platforms and the grammars' C sources, which are
 unused at run time. `ix-cli/scripts/check-language-docs.test.mjs` records which
