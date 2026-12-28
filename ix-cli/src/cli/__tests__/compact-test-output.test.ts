@@ -360,3 +360,12 @@ describe("a failure's cause outside the usual failure block", () => {
     expect(rust).not.toContain("call_once");
   });
 });
+
+describe("a runner that lists tests or prints help", () => {
+  it.each([
+    "pytest --collect-only -q", "python -m pytest --co", "pytest --help", "npx vitest list", "npx jest --listTests",
+    "go test -list . ./...", "go test -list=. ./...", "cargo test -- --list", "cargo nextest list", "gradle --version test",
+  ])("is not a test run: %s", (command) => {
+    expect(testRunner(command)).toBeUndefined();
+  });
+});
