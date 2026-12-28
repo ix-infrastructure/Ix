@@ -18,19 +18,24 @@ vi.mock("../resolve.js", async (importOriginal) => ({
 }));
 
 /** A promise with its resolver exposed, for ordering steps without real clocks. */
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((r) => { resolve = r; });
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
   return { promise, resolve };
 }
 
 /**
- * Drives `map --latch`: `taken` resolves once that map holds its lock, and the
- * map keeps working until the test resolves `release`. A timed `--hold` races
- * the test's own sleeps, and on a stalled runner the map finished first and the
- * assertion saw the next state (#1165). A latch only moves when the test says.
+ * Drives `map --latch`: `started` resolves once that map has tried for its lock,
+ * and the map keeps working until the test resolves `release`. A timed `--hold`
+ * races the test's own sleeps, and on a stalled runner the map finished first
+ * and the assertion saw the next state (#1165). A latch only moves when the test
+ * says.
+ *
+ * `started` says "coalesced" when the lock was already held, so a lock leaked by
+ * an earlier test fails the assertion on it instead of hanging to the timeout.
  */
-let mapLatch = { taken: deferred(), release: deferred() };
+const newMapLatch = () => ({ started: deferred<"locked" | "coalesced">(), release: deferred() });
+let mapLatch = newMapLatch();
 
 /**
  * A stand-in command tree. The capture machinery is what is under test here,
@@ -101,12 +106,13 @@ function createTestProgram(): Command {
       const workspace = process.env.IX_TEST_WORKSPACE ?? "workspace";
       const lock = acquireMapLock(workspace, "ix map test");
       if (!lock) {
+        if (opts.latch) mapLatch.started.resolve("coalesced");
         console.log("coalesced");
         return;
       }
       if (opts.hang) await new Promise(() => {});
       if (opts.latch) {
-        mapLatch.taken.resolve();
+        mapLatch.started.resolve("locked");
         await mapLatch.release.promise;
       } else {
         await new Promise((resolve) => setTimeout(resolve, Number(opts.hold)));
@@ -360,15 +366,16 @@ describe("in-process ix runner", () => {
         abortSettleMs: 0,
       });
 
-      mapLatch = { taken: deferred(), release: deferred() };
+      mapLatch = newMapLatch();
       resetReadScope.mockClear();
       try {
         // Abandoned at 40ms, grace fires at ~100ms, and still working until the
         // latch is released — however slow the runner, it cannot finish early.
         // The grace drops the exit-code distrust; the lock is a separate
         // lifetime and stays with the command that is still using it.
-        expect((await run(["map", "--latch"], 40)).ok).toBe(false);
-        await mapLatch.taken.promise;
+        const abandoned = await run(["map", "--latch"], 40);
+        expect(await mapLatch.started.promise).toBe("locked");
+        expect(abandoned.ok).toBe(false);
         // Only the grace invalidates an unsettled map, so this is the grace
         // having fired, not a guess at how long it takes.
         await vi.waitFor(() => expect(resetReadScope).toHaveBeenCalled(), { timeout: 5_000 });
@@ -392,7 +399,7 @@ describe("in-process ix runner", () => {
         orphanGraceMs: 40,
         abortSettleMs: 0,
       });
-      mapLatch = { taken: deferred(), release: deferred() };
+      mapLatch = newMapLatch();
       resetReadScope.mockClear();
       const workspace = process.env.IX_TEST_WORKSPACE ?? "workspace";
 
@@ -401,7 +408,7 @@ describe("in-process ix runner", () => {
       // next ix_map coalesced forever. Ownership is what lets both hold.
       try {
         await run(["map", "--latch"], 30);
-        await mapLatch.taken.promise;
+        expect(await mapLatch.started.promise).toBe("locked");
         // Overran its grace: the grace has fired while the map still runs.
         await vi.waitFor(() => expect(resetReadScope).toHaveBeenCalled(), { timeout: 5_000 });
         expect(existsSync(lockPathForTest(workspace))).toBe(true);
