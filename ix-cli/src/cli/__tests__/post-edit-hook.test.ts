@@ -431,9 +431,13 @@ describe("the hook's row caps and its log", () => {
   it("asks for the hook's caps: the nearest two callers and users, one test", async () => {
     edit("  return y * 2;", "  return y * 3;");
     const calls: AroundRequest[] = [];
-    await run(bash(), deps(calls));
+    await runPostEditHook(bash(), { env: { IX_HOOK_STATE_DIR: stateDir, ...ALL, IX_HOOK_TESTS: "off" } }, deps(calls));
     expect(calls[0].caps).toEqual(HOOK_CAPS);
     expect(HOOK_CAPS).toMatchObject({ callers: 2, users: 2, tests: 1 });
+    // The test line asks for more test rows and their evidence; the report still shows one.
+    await run(bash("s2"), deps(calls));
+    expect(calls[1].caps).toEqual({ ...HOOK_CAPS, tests: 5 });
+    expect(calls[1]).toMatchObject({ heuristicTests: true, testEvidence: true });
   });
 
   const logged = (file: string) => readFileSync(file, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
@@ -526,8 +530,11 @@ describe("the default mode: interface changes, confident and untouched dependent
   });
   const call = (src: string, dst: string, attrs: Record<string, unknown> = {}) => ({ src, dst, predicate: "CALLS", attrs });
 
-  /** The graph as of the base commit: who calls `beta` and references `Color`, and how sure it is. */
-  function backend() {
+  /**
+   * The graph as of the base commit: who calls `beta` and references `Color`,
+   * and how sure it is. `extra` adds callers (test functions) per definition.
+   */
+  function backend(extra: Record<string, { nodes: any[]; edges: any[] }> = {}) {
     const files: Record<string, any> = {
       "src/lib.js": node("f-lib", "file", "lib.js", "src/lib.js"),
       "src/color.ts": node("f-color", "file", "color.ts", "src/color.ts"),
@@ -558,6 +565,10 @@ describe("the default mode: interface changes, confident and untouched dependent
         edges: [{ src: "d-c", dst: "d-color", predicate: "REFERENCES", attrs: { confidence: 0.95, tier: "type" } }],
       },
     };
+    for (const [id, more] of Object.entries(extra)) {
+      const base = callersOf[id] ?? { nodes: [], edges: [] };
+      callersOf[id] = { nodes: [...base.nodes, ...more.nodes], edges: [...base.edges, ...more.edges] };
+    }
     const importers: Record<string, any[]> = {
       "f-lib": [node("f-app", "file", "app.js", "src/app.js"), node("f-far", "file", "far.js", "src/far.js")],
       "f-color": [node("f-paint", "file", "paint.ts", "src/paint.ts")],
@@ -632,9 +643,13 @@ describe("the default mode: interface changes, confident and untouched dependent
   it("asks for the interface caps and the classification", async () => {
     write("src/lib.js", SIGNATURE);
     const calls: AroundRequest[] = [];
-    await runIn({}, "s1", real({ gather: (req) => { calls.push(req); return gatherAround(backend() as any, req); } }));
+    await runIn({ IX_HOOK_TESTS: "off" }, "s1", real({ gather: (req) => { calls.push(req); return gatherAround(backend() as any, req); } }));
     expect(calls[0].caps).toEqual(INTERFACE_CAPS);
+    expect(calls[0].heuristicTests).toBeUndefined();
     expect(calls[0].classify?.minConfidence).toBe(0.8);
+    await runIn({}, "s2", real({ gather: (req) => { calls.push(req); return gatherAround(backend() as any, req); } }));
+    expect(calls[1].caps).toEqual({ ...INTERFACE_CAPS, tests: 5 });
+    expect(calls[1]).toMatchObject({ heuristicTests: true, testEvidence: true });
   });
 
   it("reports a signature change with was/now and only same-file or confident callers", async () => {
@@ -766,6 +781,113 @@ describe("the default mode: interface changes, confident and untouched dependent
     writeFileSync(file, JSON.stringify({ reported: ["k"], editedFiles: ["/a", 3], pending: [{ key: "k" }, { key: "k", path: "p", name: "n", change: { kind: "removed" } }] }));
     expect(loadState(file)).toEqual({
       fingerprint: undefined, reported: ["k"], editedFiles: ["/a"], pending: [{ key: "k", path: "p", name: "n", change: { kind: "removed" } }],
+    });
+  });
+
+  describe("the test line", () => {
+    const TEST_FILE = "src/__tests__/lib.test.js";
+    const COMMAND = `npx vitest run ${TEST_FILE}`;
+    const LINE = `Tests that reach this: ${COMMAND}`;
+    /** A test function in `file` calling `ids`, with this edge confidence. */
+    const testCalls = (file: string, confidence: number, ids: string[]) => Object.fromEntries(ids.map((id) => [id, {
+      nodes: [node("t-lib", "function", "checksLib", file, [3, 9])],
+      edges: [call("t-lib", id, { confidence, tier: "import" })],
+    }]));
+    const testsIn = (file: string, confidence: number, ...ids: string[]) =>
+      real({ gather: (req) => gatherAround(backend(testCalls(file, confidence, ids)) as any, req) });
+    const withTests = (confidence: number, ...ids: string[]) => testsIn(TEST_FILE, confidence, ...ids);
+    const lines = (text: string) => text.split("\n").filter((l) => l.startsWith("Tests that reach this:"));
+
+    beforeEach(() => {
+      write("package.json", JSON.stringify({ scripts: { test: "vitest run" } }));
+      mkdirSync(join(repo, "src/__tests__"), { recursive: true });
+      write(TEST_FILE, "import { beta } from \"../lib.js\";\n");
+    });
+
+    it("ends the report with exactly one line naming the command", async () => {
+      const log = join(stateDir, "hook.log");
+      write("src/lib.js", SIGNATURE);
+      const out = context(await runIn({ IX_HOOK_LOG: log }, "s1", withTests(0.9, "d-beta")));
+      expect(out).toBe([
+        "Ix: you changed the signature of `beta` (src/lib.js:5).",
+        "  was: export function beta(y)",
+        "  now: export function beta(y, z)",
+        "2 callers still use the old signature:",
+        "  src/app.js:3 return beta(1);",
+        "  src/lib.js:10 return beta(0);",
+        LINE,
+      ].join("\n"));
+      expect(lines(out)).toHaveLength(1);
+      expect(estimateTokens(out)).toBeLessThanOrEqual(300);
+      const [line] = logged(log);
+      expect(line.tests_suggested).toEqual({ command: COMMAND, tests: [{ path: TEST_FILE, evidence: "direct" }] });
+      expect(line.rendered_tokens).toBe(estimateTokens(out));
+      expect(loadState(statePath("s1", repo, { IX_HOOK_STATE_DIR: stateDir })).suggestedTests).toEqual([COMMAND]);
+    });
+
+    it("prints the line on its own after a body-only edit, once per session per command", async () => {
+      const d = withTests(0.9, "d-beta", "d-alpha");
+      write("src/lib.js", LIB2.replace("  return y * 2;", "  return y * 3;"));
+      expect(context(await runIn({}, "s1", d))).toBe(LINE);
+      // Another edit the same test reaches: the same command, not repeated.
+      write("src/lib.js", LIB2.replace("  return y * 2;", "  return y * 3;").replace("  return x + 1;", "  return x + 2;"));
+      expect(await runIn({}, "s1", d)).toBeUndefined();
+      // A new session is told again.
+      expect(context(await runIn({}, "s2", d))).toBe(LINE);
+    });
+
+    it("is removed by IX_HOOK_TESTS=off", async () => {
+      write("src/lib.js", LIB2.replace("  return y * 2;", "  return y * 3;"));
+      expect(await runIn({ IX_HOOK_TESTS: "off" }, "s1", withTests(0.9, "d-beta"))).toBeUndefined();
+      write("src/lib.js", SIGNATURE);
+      const out = context(await runIn({ IX_HOOK_TESTS: "off" }, "s2", withTests(0.9, "d-beta")));
+      expect(out).toMatch(/^Ix: you changed the signature of `beta`/);
+      expect(lines(out)).toHaveLength(0);
+    });
+
+    it("says nothing for a test whose edge is a guess, or with no known runner", async () => {
+      write("src/lib.js", LIB2.replace("  return y * 2;", "  return y * 3;"));
+      // Neither imports lib.js nor is named for it, and no other test is: nothing agrees with the 0.5 edge.
+      unlinkSync(join(repo, TEST_FILE));
+      write("src/__tests__/other.test.js", "export {};\n");
+      expect(await runIn({}, "s1", testsIn("src/__tests__/other.test.js", 0.5, "d-beta"))).toBeUndefined();
+      // The same edge with file-level evidence agreeing (lib.test.js imports lib.js) is enough.
+      write(TEST_FILE, "import { beta } from \"../lib.js\";\n");
+      expect(context(await runIn({}, "s1b", withTests(0.5, "d-beta")))).toBe(LINE);
+      write("package.json", JSON.stringify({ scripts: { test: "make test" } }));
+      expect(await runIn({}, "s2", withTests(0.9, "d-beta"))).toBeUndefined();
+      // And the report without a test line is the report as before.
+      write("src/lib.js", SIGNATURE);
+      expect(context(await runIn({}, "s3", withTests(0.9, "d-beta")))).toMatch(/src\/lib\.js:10 return beta\(0\);$/);
+    });
+
+    it("ends the IX_HOOK_REPORT=all report too", async () => {
+      write("src/lib.js", LIB2.replace("  return y * 2;", "  return y * 3;"));
+      const out = context(await runIn({ IX_HOOK_REPORT: "all" }, "s1", withTests(0.9, "d-beta")));
+      expect(out.split("\n").slice(-2)).toEqual(["These may need updating to match your edit.", LINE]);
+      expect(out).not.toMatch(/\[graph/);
+    });
+
+    it("keeps the whole within 300 tokens: rows are cut, the line is kept", async () => {
+      const long = (i: number) => `const result${i} = await computeSomethingVeryLong(${"argument, ".repeat(18)}final);`.slice(0, 200);
+      const big = vi.fn(async (req: AroundRequest): Promise<AroundResult> => ({
+        path: req.relPath,
+        importers: { total: 0, tests: 0, rows: [] },
+        symbols: ["one", "two", "three"].map((n): AroundSymbol => ({
+          id: n, name: n, kind: "function", path: req.relPath, lineStart: 5, lineEnd: 7,
+          callers: { total: 5, rows: Array.from({ length: 5 }, (_, i) => ({ path: `src/some/other/place/caller${i}.ts`, line: 100 + i, snippet: long(i), tier: "type" })) },
+          users: { total: 0, rows: [] }, sameName: [],
+          tests: { total: 1, rows: [{ path: TEST_FILE, name: "checksLib", line: 4, tier: "import", confidence: 0.95, sources: ["graph"] }] },
+          change: { kind: "signature", before: [`export function ${n}(${"a: string, ".repeat(12)})`], after: [`export function ${n}(${"b: number, ".repeat(12)})`] },
+          filtered: { belowBar: 0, touched: 0 },
+        })),
+      }));
+      write("src/lib.js", SIGNATURE);
+      const out = context(await runIn({}, "s1", real({ gather: big })));
+      expect(estimateTokens(out)).toBeLessThanOrEqual(300);
+      expect(out.split("\n").at(-1)).toBe(LINE);
+      expect(lines(out)).toHaveLength(1);
+      expect(out).toMatch(/of 5 callers still use the old signature:/);
     });
   });
 });

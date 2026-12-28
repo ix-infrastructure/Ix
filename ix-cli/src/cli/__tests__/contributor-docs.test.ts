@@ -83,6 +83,9 @@ function documentedCommands(section: string): Set<string> {
 const NOT_FOR_CONTRIBUTORS: Record<string, string> = {
   "ix-cli\0npm ci --silent": "install step; the setup commands cover it",
   "ix-cli\0npm run test:coverage": "the test:unit suite with coverage, on one matrix leg",
+  ".\0ix --version": "smokes the CLI installed by the setup-ix action",
+  '.\0node -e \'const {execSync}=require("node:child_process"); const actual=execSync("ix --version",{encoding:"utf8"}).trim(); const expected=process.env.EXPECTED_VERSION; if(actual!==expected) throw new Error("expected ix "+expected+", got "+actual); console.log("Installed ix "+actual);\'':
+    "checks the version installed by the setup-ix action against its reported output",
   ".\0docker compose -f docker-compose.standalone.yml up -d --wait --wait-timeout 180":
     "the smoke backend; Local Setup starts the same stack with ./scripts/backend.sh up",
   'ix-cli\0node scripts/perf-gate.mjs "$GITHUB_WORKSPACE/perf-fixture" --out "$RUNNER_TEMP/perf-results.json"':
@@ -123,6 +126,23 @@ describe("CONTRIBUTING lists what CI gates on (#988)", () => {
   it("links the e2e harness README", () => {
     expect(beforePrSection()).toContain("(ix-cli/test/e2e/README.md)");
     expect(existsSync(join(ROOT, "ix-cli/test/e2e/README.md"))).toBe(true);
+  });
+
+  it("does not gate CI Passed on the latest-release smoke test", () => {
+    // setup-ix-smoke installs the latest published release. If it were
+    // required, a broken release would fail every PR here — including the one
+    // that fixes it (#1180).
+    const wf = parse(read(".github/workflows/ci.yml")) as {
+      jobs: Record<string, { needs?: string[]; steps?: CiStep[] }>;
+    };
+    const gate = wf.jobs["ci-success"];
+    expect(gate.needs ?? []).not.toContain("setup-ix-smoke");
+    const gateScript = (gate.steps ?? []).map((s) => s.run ?? "").join("\n");
+    expect(gateScript).not.toContain("needs.setup-ix-smoke.result");
+    expect(read("CONTRIBUTING.md")).toMatch(
+      /`setup-ix-smoke`[\s\S]{0,400}does not gate `CI Passed`/,
+    );
+    expect(read("docs/architecture.md")).toContain("advisory, not required by `CI Passed`");
   });
 
   it("does not claim Trivy scans a Docker image no workflow scans", () => {
