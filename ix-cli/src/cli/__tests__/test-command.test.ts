@@ -99,6 +99,23 @@ describe("inferTestCommand", () => {
       .toBe("python -m pytest tests/test_cart.py -q");
   });
 
+  it("leaves the class out for a module-level pytest test in a block after it", () => {
+    const run = (text: string) => inferTestCommand(
+      workspace({ "pytest.ini": "[pytest]\n", "tests/test_cart.py": text }), { path: "tests/test_cart.py", name: "test_discount" });
+    const other = "class TestOther:\n    def test_other(self):\n        pass\n\n\n";
+    const test = "    def test_discount():\n        assert discount(100, 0.1) == 90\n";
+    const alone = "python -m pytest tests/test_cart.py::test_discount -q";
+    expect(run(`import sys\nfrom shop.cart import discount\n\n\n${other}if sys.version_info >= (3, 8):\n${test}`)).toBe(alone);
+    expect(run(`${other}if (\n    sys.version_info >= (3, 8)\n):\n${test}`)).toBe(alone);
+    expect(run(`${other}try:\n    import numpy\nexcept ImportError:\n    pass\nelse:\n${test}`)).toBe(alone);
+    expect(run(`${other}with warnings.catch_warnings():\n${test}`)).toBe(alone);
+
+    // A block inside the class, or text at column 0 in a string, does not end it.
+    const inClass = "python -m pytest tests/test_cart.py::TestOther::test_discount -q";
+    expect(run("class TestOther:\n    if sys.version_info >= (3, 8):\n        def test_discount(self):\n            pass\n")).toBe(inClass);
+    expect(run('class TestOther:\n    """Prices,\nfor example\n"""\n    def test_discount(self):\n        pass\n')).toBe(inClass);
+  });
+
   it("runs go test on the package, a Test function by name", () => {
     const ws = workspace({ "go.mod": "module x\n", "pkg/api/api_test.go": "" });
     expect(inferTestCommand(ws, { path: "pkg/api/api_test.go", name: "TestGet" })).toBe("go test ./pkg/api -run '^TestGet$'");
