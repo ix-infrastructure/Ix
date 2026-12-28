@@ -43,6 +43,8 @@ function inRustBacktrace(lines: readonly string[], i: number): boolean {
 
 const MAX_FRAME_LINE = 1000;
 
+const indentOf = (line: string): number => line.length - line.trimStart().length;
+
 /** The frame starting at `lines[i]`, if one does. */
 export function frameAt(lines: readonly string[], i: number): Frame | undefined {
   const line = lines[i];
@@ -58,10 +60,15 @@ export function frameAt(lines: readonly string[], i: number): Frame | undefined 
   if (m) return { lines: 1, where: m[1] ?? m[2] };
   m = PY_FILE.exec(line);
   if (m) {
-    // Python prints the source line under the location.
+    // Python prints the source under the location, deeper than it: one line, and
+    // since 3.11 a `~~~^^^` line marking the part that raised. Since 3.13 a
+    // statement over several lines is printed whole, each line with its marks.
     const next = lines[i + 1];
-    const withSource = next !== undefined && /^\s{4,}\S/.test(next) && !PY_FILE.test(next);
-    return { lines: withSource ? 2 : 1, where: m[1] };
+    if (next === undefined || !/^\s{4,}\S/.test(next) || PY_FILE.test(next)) return { lines: 1, where: m[1] };
+    const depth = indentOf(line);
+    let end = i + 2;
+    while (end < lines.length && lines[end].trim() !== "" && indentOf(lines[end]) > depth && !PY_FILE.test(lines[end])) end++;
+    return { lines: end - i, where: m[1] };
   }
   if (RUST_FN.test(line)) {
     const at = lines[i + 1] === undefined ? null : RUST_AT.exec(lines[i + 1]);

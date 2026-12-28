@@ -316,6 +316,32 @@ describe("a failure's cause outside the usual failure block", () => {
     expect(out).not.toContain("decoder.py");
   });
 
+  it("keeps the exception below the marked and multi-line source of Python 3.11+", () => {
+    // Real `pytest --tb=native` output on Python 3.13.
+    const out = compact("pytest-native.txt", "pytest").out;
+    expect(out).toContain("\njson.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n");
+    expect(out).toContain('  File "/work/tests/test_parse.py", line 19, in test_parse');
+    expect(out).toContain('    assert settings("x") == 1');
+    // Neither the library's frames nor what they print under their source line.
+    expect(out).not.toContain("site-packages");
+    expect(out).not.toContain("self._hookimpls.copy()");
+  });
+
+  it("keeps the import cycle of a Go package whose setup failed", () => {
+    const out = run([
+      "# example.com/demo/d", "package example.com/demo/d",
+      "\timports example.com/demo/c from d_test.go",
+      "\timports example.com/demo/d from c.go: import cycle not allowed in test",
+      "FAIL\texample.com/demo/d [setup failed]", "ok  \texample.com/demo/a\t0.007s", "FAIL",
+    ], "go");
+    expect(out).toContain([
+      "# example.com/demo/d", "package example.com/demo/d",
+      "\timports example.com/demo/c from d_test.go",
+      "\timports example.com/demo/d from c.go: import cycle not allowed in test",
+    ].join("\n"));
+    expect(out).toContain("FAIL\texample.com/demo/d [setup failed]");
+  });
+
   it("keeps numbered message lines, and still drops the frames of a Rust backtrace", () => {
     const js = run([
       "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯", "", " FAIL  test/y.test.js > validates",

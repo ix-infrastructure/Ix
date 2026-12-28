@@ -147,9 +147,10 @@ const pytest: Reader = {
 
 // ── Go ─────────────────────────────────────────────────────────────────────
 
-// A package that did not build: `# pkg [pkg.test]`, then the compiler's lines.
+// A package that did not build: `# pkg [pkg.test]`, then the compiler's lines,
+// or for an import cycle the `package pkg` / `imports ...` chain, with no position.
 const GO_BUILD_HEAD = /^# \S+( \[\S+\])?$/;
-const GO_BUILD_ERROR = /^(vet: )?\S+\.go:\d+(:\d+)?: /;
+const GO_BUILD_ERROR = /^(vet: )?\S+\.go:\d+(:\d+)?: |^package \S+$/;
 const GO_BOUNDARY = /^\s*(--- (FAIL|PASS|SKIP)|=== (RUN|CONT|PAUSE|NAME))|^(FAIL|ok|PASS)\b|^panic: /;
 
 const goTest: Reader = {
