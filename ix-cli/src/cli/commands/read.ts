@@ -742,8 +742,10 @@ async function trySymbolMatch(
 ): Promise<SymbolResult> {
   const preferredKinds: GraphKind[] = ["file", "class", "object", "trait", "interface", "module", "function", "method", "constant"];
   let full = await resolveEntityFull(client, symbol, preferredKinds, opts);
-  if (!full.resolved && !full.ambiguous && /[^.#:/\\](?:\.|#|::)[^.#:/\\]/.test(symbol)) {
-    // `Class.method`: read the member, as the other commands resolve it.
+  if (!full.resolved && !full.ambiguous && !/::|[\\/]/.test(symbol) && /[^.#:][.#][^.#:]/.test(symbol)) {
+    // `Class.method`: read the member, as the other commands resolve it. Not a
+    // path, which would find the node of a deleted file, nor `Class::method`,
+    // whose lookup does not check that the class holds the method.
     full = await resolveFileOrEntityFull(client, symbol, { ...opts, silentMiss: true });
   }
 

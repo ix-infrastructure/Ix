@@ -116,6 +116,19 @@ describe("ix read with a qualified name", () => {
     const run = await ix("read", "Circle.missing", "--root", repo, "--format", "json");
     expect(run.exitCode).toBe(3);
   });
+
+  it("misses a deleted file's path, though the graph still has its node", async () => {
+    backend.readGraph!.nodes.push({ ...node("f", "file", "gone.ts", 1, 1), uri: "src/gone.ts" });
+    const run = await ix("read", "src/gone.ts", "--root", repo, "--format", "json");
+    expect(run.exitCode, run.stderr).toBe(3);
+    expect(JSON.parse(run.stdout).error).toBe("unresolved_target");
+  });
+
+  it("does not read another class's method for Class::method", async () => {
+    const run = await ix("read", "Square::describe", "--root", repo, "--format", "json");
+    expect(run.exitCode, run.stdout).toBe(3);
+    expect(JSON.parse(run.stdout).error).toBe("unresolved_target");
+  });
 });
 
 describe("FakeBackend failList", () => {
