@@ -412,6 +412,28 @@ class Service extends Member {
       expect(targets(resolveEdges([service, member('Shop'), member('Blog')]).filter(edge => edge.srcFilePath === service.filePath))).toEqual([]);
     });
 
+    it('does not take the member of another class in the same file', () => {
+      const model = parseFile(
+        '/repo/app/Admin/Member.php',
+        `<?php
+namespace App\\Admin;
+class Member extends \\Vendor\\Model {}
+class Helper { public function save(): void {} }
+`,
+      )!;
+      const caller = (use: string, namespace: string) => parseFile(
+        `/repo/app/${namespace}/Store.php`,
+        `<?php
+namespace App\\${namespace};
+${use}
+class Store { public function store(Member $m): void { $m->save(); } }
+`,
+      )!;
+      for (const store of [caller('', 'Admin'), caller('use App\\Admin\\Member;', 'Shop')]) {
+        expect(targets(resolveEdges([store, model]).filter(edge => edge.srcFilePath === store.filePath && edge.predicate === 'CALLS'))).toEqual([]);
+      }
+    });
+
     it('does not take a function call for a constructor call', () => {
       const caller = parseFile('/repo/app/Admin/call.php', '<?php\nnamespace App\\Admin;\nfunction run(): void { Member(); }\n')!;
       expect(targets(resolveEdges([caller, member('Admin'), member('Shop')]).filter(edge => edge.srcFilePath === caller.filePath))).toEqual([]);

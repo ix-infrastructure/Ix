@@ -7290,15 +7290,14 @@ export function resolveEdges(
       if (phpType) {
         if (phpType.entries.length === 1) {
           const entry = phpType.entries[0];
-          const plainName = phpType.memberName ?? entry.typeName;
-          const preferredQKey = phpType.memberName
-            ? `${entry.typeName}.${phpType.memberName}`
-            : entry.typeName;
           // A member the type does not declare is inherited, if anything.
           const inherited = rel.predicate === 'CALLS' && phpType.memberName
             ? phpInheritedMember(entry.filePath, entry.typeName, phpType.memberName)
             : undefined;
-          const dstQualifiedKey = inherited?.key ?? bestPhpQKey(fileQKeys, entry.filePath, plainName, preferredQKey);
+          // Not the file's only member of that name: it may be another class's.
+          const dstQualifiedKey = inherited?.key ?? (phpType.memberName
+            ? phpQualifiedKeys(entry.filePath, entry.typeName, phpType.memberName)[0] ?? null
+            : bestPhpQKey(fileQKeys, entry.filePath, entry.typeName, entry.typeName));
           if (dstQualifiedKey !== null) {
             resolved.push({
               srcFilePath,
