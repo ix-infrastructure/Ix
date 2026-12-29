@@ -230,6 +230,7 @@ const memo = new Map<string, CacheEntry>();
 /** Test hook: forget the in-process answers. */
 export function resetGraphHealthMemo(): void {
   memo.clear();
+  backoff.clear();
 }
 
 /**
@@ -239,9 +240,10 @@ export function resetGraphHealthMemo(): void {
  */
 export function clearGraphHealthCache(): void {
   memo.clear();
+  backoff.clear();
   try {
     for (const name of readdirSync(ixHome())) {
-      if (name.startsWith("graph_health_") && name.endsWith(".json")) rmSync(join(ixHome(), name), { force: true });
+      if (name.startsWith("graph_health_") && (name.endsWith(".json") || name.endsWith(".backoff"))) rmSync(join(ixHome(), name), { force: true });
     }
   } catch { /* nothing cached, or nowhere to cache it */ }
 }
@@ -280,6 +282,71 @@ function writeCached(key: string, revision: string, health: GraphHealth): void {
   } catch { /* a cache that cannot be written is not an error */ }
 }
 
+/**
+ * After a probe that could not decide -- `/v1/stats` timed out or failed, as
+ * it does on a very large graph -- the verdict stays `unknown` for this long
+ * without asking again. Without it every query on such a graph paid the full
+ * stats timeout: an unknown verdict was never cached, and the head revision
+ * any write moves made each next call probe again.
+ */
+export function graphHealthBackoffMs(env: NodeJS.ProcessEnv = process.env): number {
+  const value = env.IX_GRAPH_HEALTH_BACKOFF_MS;
+  const raw = Number(value);
+  return value !== undefined && value.trim() !== "" && Number.isFinite(raw) && raw >= 0 ? raw : 10 * 60 * 1000;
+}
+
+/**
+ * A back-off: when it started and at which head revision. It is measured from
+ * its start against the back-off in force now, so IX_GRAPH_HEALTH_BACKOFF_MS=0
+ * ends one already on disk, and a clock jump cannot stretch it.
+ */
+interface Backoff { startedAt: number; revision: string }
+
+const backoff = new Map<string, Backoff | null>();
+
+function backoffPath(key: string): string {
+  return graphHealthCachePath(key).replace(/\.json$/, ".backoff");
+}
+
+function readBackoff(key: string): Backoff | null {
+  let b = backoff.get(key);
+  if (b === undefined) {
+    try {
+      const parsed = JSON.parse(readFileSync(backoffPath(key), "utf-8")) as Partial<Backoff>;
+      b = typeof parsed.startedAt === "number" && typeof parsed.revision === "string"
+        ? { startedAt: parsed.startedAt, revision: parsed.revision } : null;
+    } catch { b = null; }
+    backoff.set(key, b);
+  }
+  return b;
+}
+
+function activeBackoff(key: string, now: number, env: NodeJS.ProcessEnv): Backoff | undefined {
+  const b = readBackoff(key);
+  if (!b) return undefined;
+  const age = now - b.startedAt;
+  return age >= 0 && age < graphHealthBackoffMs(env) ? b : undefined;
+}
+
+function startBackoff(key: string, revision: string, startedAt: number): void {
+  const b = { startedAt, revision };
+  backoff.set(key, b);
+  try {
+    mkdirSync(ixHome(), { recursive: true });
+    writeFileSync(backoffPath(key), JSON.stringify(b), "utf8");
+  } catch { /* a cache that cannot be written is not an error */ }
+}
+
+/**
+ * During a back-off, a write moved the head: probe again, but only this long.
+ * What hollows a graph is such a write, and a hollow graph's stats answer
+ * fast; a very large healthy one times out here and the back-off holds.
+ */
+export function graphHealthRecheckMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.IX_GRAPH_HEALTH_RECHECK_MS);
+  return env.IX_GRAPH_HEALTH_RECHECK_MS !== undefined && env.IX_GRAPH_HEALTH_RECHECK_MS !== "" && Number.isFinite(raw) && raw > 0 ? raw : 300;
+}
+
 /** How long the stats probe may take before the answer goes out without it. */
 export function graphHealthTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = Number(env.IX_GRAPH_HEALTH_TIMEOUT_MS);
@@ -299,26 +366,49 @@ export function graphHealthTimeoutMs(env: NodeJS.ProcessEnv = process.env): numb
  * {@link graphHealthTimeoutMs}. Callers start this alongside their own
  * requests and await it last, so on a warm cache it costs nothing visible.
  *
+ * A probe that cannot decide starts a back-off ({@link graphHealthBackoffMs},
+ * IX_GRAPH_HEALTH_BACKOFF_MS). It never hides a verdict: a decisive answer
+ * cached for the current head is returned first, and while the head stays
+ * where the back-off began the answer is `unknown` without asking again. A
+ * moved head is probed again within {@link graphHealthRecheckMs}: the write
+ * that moved it may have hollowed the graph. `opts.recheck` (`ix status`, the
+ * explicit diagnostic) ignores the back-off.
+ *
  * `IX_GRAPH_HEALTH=0` turns the check off.
  */
 export async function checkGraphHealth(
   client: HealthClient,
   scope: GraphHealthScope,
   env: NodeJS.ProcessEnv = process.env,
+  opts: { recheck?: boolean } = {},
 ): Promise<GraphHealth> {
   if (env.IX_GRAPH_HEALTH === "0") return UNKNOWN;
   const key = cacheKey(client.endpoint, scope);
   if (!key) return UNKNOWN;
+  let revision: string | undefined;
   try {
-    const revision = revisionToken(await client.currentRevision());
+    revision = revisionToken(await client.currentRevision());
     if (revision === undefined) return UNKNOWN;
     const cached = readCached(key, revision);
     if (cached) return cached;
-    const stats = await client.stats({ ...scope, timeoutMs: graphHealthTimeoutMs(env) });
+  } catch {
+    return UNKNOWN;
+  }
+  const now = Date.now();
+  const held = opts.recheck ? undefined : activeBackoff(key, now, env);
+  if (held && held.revision === revision) return UNKNOWN;
+  const timeoutMs = held ? Math.min(graphHealthRecheckMs(env), graphHealthTimeoutMs(env)) : graphHealthTimeoutMs(env);
+  try {
+    const stats = await client.stats({ ...scope, timeoutMs });
     const health = assessGraphStats(stats);
     if (health.status !== "unknown") writeCached(key, revision, health);
+    // A short recheck that could not decide keeps the back-off running from
+    // when it started, now at this head: it is not rechecked again until the
+    // head moves once more.
+    else startBackoff(key, revision, held?.startedAt ?? now);
     return health;
   } catch {
+    startBackoff(key, revision, held?.startedAt ?? now);
     return UNKNOWN;
   }
 }

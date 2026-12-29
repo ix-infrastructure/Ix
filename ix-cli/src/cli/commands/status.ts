@@ -148,7 +148,7 @@ export function registerStatusCommand(program: Command): void {
         // backend revision, bounded, and never throws.
         const scope = statusGraphScope(root);
         const graphCheck: Promise<GraphHealth> = scope
-          ? checkGraphHealth(client, scope)
+          ? checkGraphHealth(client, scope, process.env, { recheck: true })
           : Promise.resolve({ status: "unknown" });
 
         // Detect stale files
