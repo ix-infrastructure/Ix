@@ -44,6 +44,10 @@ function expandHome(value) {
   return value.startsWith("~/") ? join(home, value.slice(2)) : value;
 }
 
+function posixPath(value) {
+  return value.split(sep).join("/");
+}
+
 function pathEntry(path) {
   try {
     return lstatSync(path);
@@ -68,6 +72,13 @@ function assertNoSymlinkComponents(path) {
   }
 }
 
+function assertNotSymlink(path) {
+  const entry = pathEntry(path);
+  if (entry?.isSymbolicLink()) {
+    throw new Error(`refusing to write through a symlinked destination component: ${path}`);
+  }
+}
+
 function assertNoSymlinkTree(path) {
   const entry = pathEntry(path);
   if (!entry || entry.isSymbolicLink()) {
@@ -86,8 +97,8 @@ function assertOwnedDirectory(path) {
   if (entry.uid !== process.getuid()) {
     throw new Error(`refusing to write to a skill destination directory not owned by the current user: ${path}`);
   }
-  if ((entry.mode & 0o022) !== 0) {
-    throw new Error(`refusing to write to a group/world-writable skill destination directory: ${path}`);
+  if ((entry.mode & 0o002) !== 0) {
+    throw new Error(`refusing to write to a world-writable skill destination directory: ${path}`);
   }
 }
 
@@ -171,9 +182,9 @@ function installSkill(source, destination) {
   const parent = dirname(destination);
   assertNoSymlinkComponents(source);
   assertNoSymlinkTree(source);
-  assertNoSymlinkComponents(parent);
+  assertNotSymlink(parent);
   mkdirSync(parent, { recursive: true });
-  assertNoSymlinkComponents(parent);
+  assertNotSymlink(parent);
   assertOwnedDirectoryChain(parent, home);
 
   // Stage beside the destination so the final rename stays on one filesystem.
@@ -185,11 +196,11 @@ function installSkill(source, destination) {
   let preserveStageRoot = false;
   let primaryError = null;
   try {
-    assertNoSymlinkComponents(stageRoot);
-    assertNoSymlinkComponents(destination);
+    assertNotSymlink(stageRoot);
+    assertNotSymlink(destination);
     cpSync(source, staged, { recursive: true, dereference: false, force: true });
     assertNoSymlinkTree(staged);
-    assertNoSymlinkComponents(destination);
+    assertNotSymlink(destination);
     if (pathEntry(destination)) {
       assertNoSymlinkTree(destination);
       renameSync(destination, backup);
@@ -200,9 +211,9 @@ function installSkill(source, destination) {
     } catch (error) {
       if (backedUp) {
         try {
-          assertNoSymlinkComponents(stageRoot);
+          assertNotSymlink(stageRoot);
           assertNoSymlinkTree(backup);
-          assertNoSymlinkComponents(destination);
+          assertNotSymlink(destination);
           renameSync(backup, destination);
           backedUp = false;
         } catch (restoreError) {
@@ -218,7 +229,7 @@ function installSkill(source, destination) {
   } finally {
     if (!preserveStageRoot) {
       try {
-        assertNoSymlinkComponents(stageRoot);
+        assertNotSymlink(stageRoot);
         assertNoSymlinkTree(stageRoot);
         rmSync(stageRoot, { recursive: true, force: true });
       } catch (cleanupError) {
@@ -285,8 +296,8 @@ function main(argv = process.argv.slice(2)) {
     if (!probe.present) {
       writeHuman(
         row.bin
-          ? `skip: ${row.id} — no ${row.bin} CLI or config at ${expandHome(row.cfg)}`
-          : `skip: ${row.id} — no config at ${expandHome(row.cfg)}`,
+          ? `skip: ${row.id} — no ${row.bin} CLI or config at ${posixPath(expandHome(row.cfg))}`
+          : `skip: ${row.id} — no config at ${posixPath(expandHome(row.cfg))}`,
         options.json,
       );
       decisions.push({ id: row.id, action: "skip", dest: null, detectedVia: probe.via });
@@ -294,10 +305,10 @@ function main(argv = process.argv.slice(2)) {
     }
 
     try {
-      if (!options.dryRun) assertNoSymlinkComponents(destination);
+      assertNotSymlink(destination);
     } catch (error) {
       process.stderr.write(`error: ${error.message}\n`);
-      decisions.push({ id: row.id, action: "failed", dest: destination.split(sep).join("/"), detectedVia: probe.via });
+      decisions.push({ id: row.id, action: "failed", dest: posixPath(destination), detectedVia: probe.via });
       conflicts += 1;
       continue;
     }
@@ -305,32 +316,32 @@ function main(argv = process.argv.slice(2)) {
     const existing = pathEntry(destination);
     if (existing && !options.force && !isIxSkill(destination)) {
       if (options.dryRun) {
-        writeHuman(`would refuse: ${destination} — exists and is not an Ix skill install (use --force)`, options.json);
-        decisions.push({ id: row.id, action: "would-refuse", dest: destination.split(sep).join("/"), detectedVia: probe.via });
+        writeHuman(`would refuse: ${posixPath(destination)} — exists and is not an Ix skill install (use --force)`, options.json);
+        decisions.push({ id: row.id, action: "would-refuse", dest: posixPath(destination), detectedVia: probe.via });
       } else {
-        process.stderr.write(`error: ${destination} exists and is not an Ix skill install.\n`);
+        process.stderr.write(`error: ${posixPath(destination)} exists and is not an Ix skill install.\n`);
         process.stderr.write("       Move it aside, or re-run with --force to overwrite it.\n");
-        decisions.push({ id: row.id, action: "refused", dest: destination.split(sep).join("/"), detectedVia: probe.via });
+        decisions.push({ id: row.id, action: "refused", dest: posixPath(destination), detectedVia: probe.via });
       }
       conflicts += 1;
       continue;
     }
 
     if (options.dryRun) {
-      writeHuman(`would install [${row.id}]: ${destination}`, options.json);
-      decisions.push({ id: row.id, action: "would-install", dest: destination.split(sep).join("/"), detectedVia: probe.via });
+      writeHuman(`would install [${row.id}]: ${posixPath(destination)}`, options.json);
+      decisions.push({ id: row.id, action: "would-install", dest: posixPath(destination), detectedVia: probe.via });
       installed += 1;
       continue;
     }
 
     try {
       installSkill(source, destination);
-      writeHuman(`Installed [${row.id}]: ${destination}`, options.json);
-      decisions.push({ id: row.id, action: "installed", dest: destination.split(sep).join("/"), detectedVia: probe.via });
+      writeHuman(`Installed [${row.id}]: ${posixPath(destination)}`, options.json);
+      decisions.push({ id: row.id, action: "installed", dest: posixPath(destination), detectedVia: probe.via });
       installed += 1;
     } catch (error) {
-      process.stderr.write(`error: could not install the Ix skill for ${row.id} at ${destination}: ${error.message}\n`);
-      decisions.push({ id: row.id, action: "failed", dest: destination.split(sep).join("/"), detectedVia: probe.via });
+      process.stderr.write(`error: could not install the Ix skill for ${row.id} at ${posixPath(destination)}: ${error.message}\n`);
+      decisions.push({ id: row.id, action: "failed", dest: posixPath(destination), detectedVia: probe.via });
       conflicts += 1;
     }
   }
@@ -353,9 +364,7 @@ function main(argv = process.argv.slice(2)) {
     process.stdout.write("Start a new session so the agent picks it up, then ask it to use Ix:\n");
     process.stdout.write('  "Set up Ix and map this repo"\n');
   }
-  // In dry-run mode, "would-refuse" is informational, not a failure.
-  const hardConflicts = options.dryRun ? 0 : conflicts;
-  return hardConflicts === 0 ? 0 : 1;
+  return conflicts === 0 ? 0 : 1;
 }
 
 process.exit(main());
