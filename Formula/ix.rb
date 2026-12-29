@@ -4,7 +4,6 @@ class Ix < Formula
   desc "Persistent memory for LLM systems — CLI for the Ix knowledge graph"
   homepage "https://github.com/ix-infrastructure/Ix"
   url "https://github.com/ix-infrastructure/Ix/archive/refs/tags/v0.15.0.tar.gz"
-  version "0.15.0"
   sha256 "d8504bae4bd522f44f1f10cf72b191168a1bd45ccb13ecbcc1373810687fe433"
   license "Apache-2.0"
   head "https://github.com/ix-infrastructure/Ix.git", branch: "main"
@@ -31,8 +30,8 @@ class Ix < Formula
       libexec.install "dist", "node_modules", "package.json"
 
       # Runtime modules imported by the compiled CLI are a single relocatable
-      # directory in releases that ship it. Until the next release, the stable
-      # source archives before the runtime move (pre-v0.15.0) still have the banner renderer under scripts/.
+      # directory in releases that ship it. Archives from v0.15.0 and earlier
+      # lack runtime/, so they still have the banner renderer under scripts/.
       (libexec/"assets").install "assets/logo.png"
       runtime_files = Dir["runtime/*"]
       if runtime_files.empty?
@@ -101,7 +100,7 @@ class Ix < Formula
       assert_path_exists libexec/"runtime/skill-harnesses.mjs"
       assert_path_exists libexec/"runtime/archive-safety.mjs"
     else
-      # Source archives before the runtime move (pre-v0.15.0) predate it.
+      # Archives from v0.15.0 and earlier lack runtime/.
       assert_path_exists libexec/"scripts/render-logo.mjs"
     end
     assert_empty Dir["#{libexec}/dist/**/__tests__"]
