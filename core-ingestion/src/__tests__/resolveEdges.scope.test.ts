@@ -1100,4 +1100,22 @@ describe('a call whose name is also a builtin (#1282)', () => {
     expect(edges).toEqual([expect.objectContaining({ srcName: 'go', dstFilePath: net.filePath, dstQualifiedKey: 'filter' })]);
     expect(sameFileCalls(parse('pkg/same.py', 'def open():\n    pass\n\ndef local():\n    open()\n'))).toEqual(['local -> open']);
   });
+
+  it('JS/TS: a member call with a bound builtin name is not that binding', () => {
+    const logger = parse('src/logger.ts', 'export function log(m: string): void {}\n');
+    const use = parse('src/use.ts', "import { log } from './logger';\nexport function one(): void { log('x'); }\nexport function two(): void { console.log('y'); }\n");
+    const edges = resolveEdges([use, logger]).filter(e => e.predicate === 'CALLS');
+
+    expect(edges.filter(e => e.srcName === 'one')).toEqual([expect.objectContaining({ dstFilePath: logger.filePath, dstQualifiedKey: 'log' })]);
+    expect(edges.filter(e => e.srcName === 'two')).toEqual([]);
+    expect(sameFileCalls(parse('src/self.ts', 'export function log(m: string): void { console.log(m); }\n'))).toEqual([]);
+  });
+
+  it('Python: an attribute call with a bound builtin name is not that binding', () => {
+    expect(sameFileCalls(parse('pkg/gz.py', 'import gzip\n\ndef open(p):\n    return gzip.open(p)\n'))).toEqual([]);
+  });
+
+  it('JS/TS: a method calling the builtin it is named after does not call itself', () => {
+    expect(sameFileCalls(parse('src/client.ts', 'export class Client {\n  async fetch(url: string) { return fetch(url); }\n}\n'))).toEqual([]);
+  });
 });

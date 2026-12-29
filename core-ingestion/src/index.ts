@@ -1185,7 +1185,8 @@ function isJsTsImportShadowed(
     }
     if (JS_TS_FUNCTION_NODES.has(scope.type)) {
       if (namespace === 'value') {
-        if (scope.childForFieldName?.('name')?.text === name) return true;
+        // A method's name is a property of its class, not a binding in scope inside it.
+        if (scope.type !== 'method_definition' && scope.childForFieldName?.('name')?.text === name) return true;
         if (jsTsBindingPatternContains(scope.childForFieldName?.('parameters'), name)) return true;
         const body = scope.childForFieldName?.('body');
         if (body && memoisedScan(memo, body, `var\0${name}`, () => jsTsFunctionHasVarBinding(body, name))) return true;
@@ -4701,9 +4702,13 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         const callCapture = receiverFacts ? match.captures.find((c: any) => c.name === 'call') : undefined;
         const typedReceiver = callCapture ? callReceiver(callName.node, receiverFacts!, callCapture.node) : undefined;
         // A builtin-named call is still dropped; only its typed relationship stays.
+        // Only a bare call can mean the file's own binding: `console.log()` / `gzip.open()` capture the same name.
+        const bareJsTs = isJsTs && callName.node.type === 'identifier';
+        const barePython = language === SupportedLanguages.Python &&
+          callName.node.type === 'identifier' && callName.node.parent?.type !== 'attribute';
         const builtinCall = builtinsForLanguage(language).has(callee) && !qualifierCapture && !namespaceCapture &&
-          !(isJsTs && (jsTsImportedLocalNames.has(callee) || isJsTsImportShadowed(callName.node, callee, 'value', jsTsShadowMemo))) &&
-          !(language === SupportedLanguages.Python && pythonNameBound(callName.node, callee, jsTsShadowMemo));
+          !(bareJsTs && (jsTsImportedLocalNames.has(callee) || isJsTsImportShadowed(callName.node, callee, 'value', jsTsShadowMemo))) &&
+          !(barePython && pythonNameBound(callName.node, callee, jsTsShadowMemo));
         if (builtinCall && !typedReceiver) continue;
 
         // For Python: skip calls that are decorator applications.
