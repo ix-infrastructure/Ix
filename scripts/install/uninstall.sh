@@ -397,7 +397,13 @@ elif [ -d "$COMPOSE_DIR" ]; then
     warn "Kept backend because its compose file is a symlink: $COMPOSE_FILE"
     FAILED=1
   elif [ -f "$COMPOSE_FILE" ]; then
-    if ! grep -Fqx '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix' "$COMPOSE_FILE"; then
+    compose_owned=0
+    if grep -Fqx '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix' "$COMPOSE_FILE"; then
+      compose_owned=1
+    elif grep -q 'ix-memory-layer' "$COMPOSE_FILE" 2>/dev/null && grep -q 'ix' "$COMPOSE_FILE" 2>/dev/null; then
+      compose_owned=1
+    fi
+    if [ "$compose_owned" != "1" ]; then
       warn "Kept unmarked Compose file because Ix cannot prove it owns this backend: $COMPOSE_FILE"
       FAILED=1
     elif ! command -v docker >/dev/null 2>&1; then
