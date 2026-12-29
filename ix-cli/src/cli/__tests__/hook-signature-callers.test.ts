@@ -200,6 +200,32 @@ describe("the two cases of #1280", () => {
   });
 });
 
+describe("a removed function whose caller is no product source", () => {
+  // In a test file such a caller was never listed; in these it always was.
+  const CALLER = (to: string) => text(`import { sendEvent } from '${to}';`, "export function demo(): string {", "  const x = 1;", "  return sendEvent('a');", "}");
+  for (const file of ["examples/demo.ts", "docs/demo.ts", "benchmarks/demo.ts"]) {
+    it(`is still listed after an edit next to the call or to its argument: ${file}`, async () => {
+      const demo = CALLER("../src/send");
+      start({ ...ISSUE, files: { "src/send.ts": SEND, [file]: demo }, callers: [{ name: "demo", path: file, lines: [2, 5] }], importers: [file] });
+      write("src/send.ts", text("export const nothing = 1;"));
+      for (const [i, [from, to, line]] of [["x = 1", "x = 2", "return sendEvent('a');"], ["'a'", "'b'", "return sendEvent('b');"]].entries()) {
+        write(file, demo.replace(from, to));
+        const removed = `Ix: you removed \`sendEvent\` (was src/send.ts:1); 1 call site still uses it:\n  ${file}:4 ${line}`;
+        expect(await afterEdit(`edit-${i}`)).toBe(removed);
+        expect(await atStop(`stop-${i}`)).toContain(`${removed}\nIf these are intended`);
+      }
+    });
+  }
+
+  it("after a changed signature, though, an edit there counts as the update", async () => {
+    const demo = CALLER("../src/send");
+    start({ ...ISSUE, files: { "src/send.ts": SEND, "docs/demo.ts": demo }, callers: [{ name: "demo", path: "docs/demo.ts", lines: [2, 5] }], importers: [] });
+    write("src/send.ts", REQUIRED);
+    write("docs/demo.ts", demo.replace("'a'", "'a', 1"));
+    expect(await afterEdit()).toBeUndefined();
+  });
+});
+
 describe("compatible changes", () => {
   it("a changed default value, in TypeScript and in Python", async () => {
     start({
@@ -328,5 +354,59 @@ describe("which calls count as edited", () => {
     expect(await afterEdit("s1")).toBeUndefined();
     write("src/notify.ts", long.replace("  const y = 2;\n", "  const y = 3;\n"));
     expect(await afterEdit("s2")).toMatch(/src\/notify\.ts:3 sendEvent\(/);
+  });
+
+  /** What the edit hook lists after a new required parameter and this edit to the one caller. */
+  async function listed(before: string, after: string): Promise<string | undefined> {
+    const caller = (body: string) => text("import { sendEvent } from './send';", "export function notify(): string {", ...body.split("\n"), "}");
+    start({ ...p, files: { ...p.files, "src/notify.ts": caller(before) }, callers: [{ name: "notify", path: "src/notify.ts", lines: [2, before.split("\n").length + 3] }] });
+    write("src/send.ts", REQUIRED);
+    write("src/notify.ts", caller(after));
+    const out = await afterEdit();
+    expect(await atStop()).toEqual(out === undefined ? undefined : expect.stringContaining(out));
+    return out;
+  }
+
+  it("an edit to the second call on a line does not stand for the first", async () => {
+    const before = "  return sendEvent('a') + sendEvent(\n    'b',\n    // x\n  );";
+    expect(await listed(before, before.replace("// x\n", "// x\n    1,\n"))).toMatch(/^1 caller not edited since:\n {2}src\/notify\.ts:3 return sendEvent\('a'\) \+ sendEvent\(/m);
+  });
+
+  it("... nor one to a call that starts where the first ends", async () => {
+    const before = "  return sendEvent(\n    'a',\n    // x\n  ) + sendEvent('b');";
+    expect(await listed(before, before.replace("'b'", "'b', 1"))).toMatch(/^1 caller not edited since:\n {2}src\/notify\.ts:3 /m);
+  });
+
+  it("... and an edit to every one of them leaves nothing to list", async () => {
+    const before = "  return sendEvent('a') + sendEvent(\n    'b',\n    // x\n  );";
+    expect(await listed(before, before.replace("'a'", "'a', 1").replace("// x\n", "// x\n    1,\n"))).toBeUndefined();
+  });
+
+  it("an edit behind the closing parenthesis is not one to the call", async () => {
+    const before = "  return sendEvent(\n    'a',\n    // x\n  ).trim();";
+    expect(await listed(before, before.replace("trim", "trimEnd"))).toMatch(/^1 caller not edited since:$/m);
+  });
+});
+
+describe("a curried function", () => {
+  const curried = (outer: string, inner: string) => text(`export const sendEvent = (${outer}) => (${inner}): string => {`, "  return name + to;", "};");
+  const p: Project = {
+    ...ISSUE,
+    functions: [{ name: "sendEvent", lines: [1, 3] }],
+    files: { "src/send.ts": curried("name: string", "to: string"), "src/notify.ts": NOTIFY.replace("sendEvent('a')", "sendEvent('a')('b')") },
+    callers: [ISSUE.callers[0]],
+    importers: ["src/notify.ts"],
+  };
+
+  it("lists the callers when the inner function takes something else now", async () => {
+    start(p);
+    for (const [i, inner] of ["to: string, cc: string", "to: number"].entries()) {
+      write("src/send.ts", curried("name: string, retries = 3", inner));
+      expect(await afterEdit(`edit-${i}`)).toMatch(/^1 caller not edited since:\n {2}src\/notify\.ts:2 /m);
+      expect(await atStop(`stop-${i}`)).toMatch(/^1 caller not edited since:$/m);
+    }
+    write("src/send.ts", curried("name: string, retries = 3", "to: string"));
+    expect(await afterEdit("same")).toMatch(/^1 caller may not need a change: only an optional parameter was added\.$/m);
+    expect(await atStop("same-stop")).toBeUndefined();
   });
 });

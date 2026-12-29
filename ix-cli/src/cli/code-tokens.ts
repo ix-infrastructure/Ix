@@ -187,40 +187,64 @@ export function trackBracket(open: string[], text: string): boolean {
   return true;
 }
 
+/** The lines of one call, 1-based: from its first to the one its parenthesis closes on. */
+export interface CallSpan {
+  line: number;
+  end: number;
+  /**
+   * The last line an edit to which is an edit to the call. Not `end` when only
+   * the parenthesis of the call is there, or when another call to the same
+   * name starts there: which of the two such an edit was for cannot be told.
+   */
+  last: number;
+}
+
 /**
- * The last line of the calls to `name` that start on `line`: where the
- * parenthesis of `name(` closes, across as many lines as the arguments take.
- * `line` itself when no call to it starts there, or the end cannot be told.
+ * The calls to `name` that start on `line`, each with its own lines. One whose
+ * end cannot be told has `line` only. Empty when no call to it starts there.
  */
-export function callEndLine(lines: string[], line: number, name: string, file: string): number {
+export function callSpans(lines: string[], line: number, name: string, file: string): CallSpan[] {
   const lang = tokenLanguage(file);
-  const text = lines[line - 1] ?? "";
   const generic = /^\s*<[^()]*>\s*(?=\()/;
-  let end = line;
-  /** One per open bracket: whether it opened a call to `name`. */
-  const open: Array<{ bracket: string; ours: boolean }> = [];
+  const spans: CallSpan[] = [];
+  /** One per open bracket, with the call to `name` it opened, if it did. */
+  const open: Array<{ bracket: string; call?: CallSpan }> = [];
   let parenAt = -1;
+  let prev: Token | undefined;
+  const unknown = (): CallSpan[] => spans.map(() => ({ line, end: line, last: line }));
   try {
     for (const t of tokensFrom(lines, line, lang)) {
-      if (t.line > line && !open.some((o) => o.ours)) return end;
-      if (t.line === line && t.kind === "word" && t.text === name) {
-        const after = text.slice(t.column + name.length);
+      const pending = open.some((o) => o.call);
+      if (t.line > line && !pending && !spans.some((s) => s.end === t.line)) break;
+      if (t.kind === "word" && t.text === name) {
+        const after = (lines[t.line - 1] ?? "").slice(t.column + name.length);
         const skip = (generic.exec(after) ?? /^\s*(?=\()/.exec(after))?.[0].length;
-        if (skip !== undefined) parenAt = t.column + name.length + skip;
+        if (skip !== undefined) {
+          if (t.line === line) parenAt = t.column + name.length + skip;
+          for (const s of spans) if (s.end === t.line && s.end > line) s.last = Math.min(s.last, s.end - 1);
+        }
       }
-      if (t.kind !== "punct") continue;
-      if (t.text === "(" || t.text === "[" || t.text === "{") {
-        open.push({ bracket: t.text, ours: t.line === line && t.column === parenAt && t.text === "(" });
-      } else if (CLOSES[t.text] !== undefined && open.length > 0) {
-        // With nothing open, the line starts inside a bracket opened above it.
-        const o = open.pop()!;
-        if (o.bracket !== CLOSES[t.text]) return line;
-        if (o.ours) end = Math.max(end, t.endLine);
+      if (t.kind === "punct") {
+        if (t.text === "(" || t.text === "[" || t.text === "{") {
+          const ours = t.line === line && t.column === parenAt && t.text === "(";
+          const call = ours ? { line, end: 0, last: line } : undefined;
+          if (call) spans.push(call);
+          open.push({ bracket: t.text, call });
+        } else if (CLOSES[t.text] !== undefined && open.length > 0) {
+          // With nothing open, the line starts inside a bracket opened above it.
+          const o = open.pop()!;
+          if (o.bracket !== CLOSES[t.text]) return unknown();
+          if (o.call) {
+            o.call.end = t.endLine;
+            o.call.last = prev && prev.endLine < t.line ? Math.max(line, t.line - 1) : t.line;
+          }
+        }
       }
+      prev = t;
     }
   } catch (err) {
     // What follows a call that did close does not matter.
     if (!(err instanceof UnreadableText)) throw err;
   }
-  return open.some((o) => o.ours) ? line : end;
+  return spans.map((s) => (s.end === 0 ? { line, end: line, last: line } : s));
 }

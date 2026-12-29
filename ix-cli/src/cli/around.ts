@@ -7,7 +7,7 @@ import {
   SourceFiles, anchorSpan, bareName, callerUses, callerValueUses, countDeclarations, findEdgeSite, findImports, findUses, importKeys,
   useSite, valueUses, type EdgeSite, type UseSite,
 } from "./edge-sites.js";
-import { callEndLine, tokenLanguage } from "./code-tokens.js";
+import { callSpans, tokenLanguage, type CallSpan } from "./code-tokens.js";
 import { compatibleChange, type CompatibleChange } from "./signature-compat.js";
 import { rowLocation } from "./format.js";
 import { checkGraphHealth, isUnhealthy, type GraphHealth } from "./graph-health.js";
@@ -680,9 +680,10 @@ export interface ClassifyOptions {
   minConfidence: number;
   /**
    * Whether a site was already edited this session: its workspace-relative
-   * path, its current line, and the last line of the call that starts there.
+   * path, the current lines of the call that starts there (or of the site
+   * alone), and what happened to the symbol it uses.
    */
-  touched?: (path: string, line: number, endLine: number) => boolean;
+  touched?: (path: string, span: CallSpan, change: SymbolChange["kind"]) => boolean;
 }
 
 type AroundClient = Pick<IxClient, "search" | "expand" | "workspaceSystem" | "currentRevision" | "stats"> & { endpoint?: string };
@@ -862,9 +863,15 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
     // pass one more than it used to take: `rows.map(parse)`. Python's
     // callables take exactly what they are given.
     const mayFillNew = !!compatible && compatible.added > 0 && tokenLanguage(relPath) !== "python";
+    /** Whether the agent edited the use on this line; of several calls there, every one. */
+    const isTouched = (p: string, lines: string[] | null | undefined, line: number): boolean => {
+      if (!change || !cls?.touched) return false;
+      const spans = change.kind !== "removed" && lines ? callSpans(lines, line, bareName(d.name), p) : [];
+      return (spans.length > 0 ? spans : [{ line, end: line, last: line }]).every((s) => cls.touched!(p, s, change.kind));
+    };
     /** The first of these uses the agent has not edited, or undefined when it edited them all. */
     const firstUntouched = (p: string, lines: string[], uses: number[]): UseSite | undefined => {
-      const l = uses.find((u) => !cls?.touched?.(p, u, callEndLine(lines, u, bareName(d.name), p)));
+      const l = uses.find((u) => !isTouched(p, lines, u));
       return l === undefined ? undefined : useSite(lines, l);
     };
     /**
@@ -891,10 +898,7 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
         }
         return open ? { ...ref, ...open } : "touched";
       }
-      if (ref.line !== undefined) {
-        const end = change?.kind !== "removed" && lines ? callEndLine(lines, ref.line, bareName(d.name), ref.path) : ref.line;
-        if (cls?.touched?.(ref.path, ref.line, end)) return "touched";
-      }
+      if (ref.line !== undefined && isTouched(ref.path, lines, ref.line)) return "touched";
       return compatible ? "compatible" : ref;
     };
     const callerDependent = (row: any, i: number, extra: Partial<AroundRef> = {}): ReturnType<typeof dependent> => {

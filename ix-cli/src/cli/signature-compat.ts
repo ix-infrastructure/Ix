@@ -9,7 +9,8 @@ import { readTokens, tokenLanguage, trackBracket, type Token } from "./code-toke
  * out (it has a default, or TypeScript's `?`), and a different default value.
  * Everything else about the declaration -- its name, modifiers, type
  * parameters, the other parameters in their order, the return type -- has to
- * be the same, token for token.
+ * be the same, token for token. Where the return type is not declared, what
+ * the body returns stands for it.
  *
  * TypeScript, JavaScript and Python only. A declaration this cannot take apart
  * for certain is not compatible: the hook then lists the callers, and an extra
@@ -43,6 +44,8 @@ interface Signature {
   parameters: Parameter[];
   /** Everything between the parameter list and the body. */
   tail: string;
+  /** Where the return type is not declared, or says little: what the body tells of it. */
+  returns: string;
 }
 
 type SignatureLanguage = "ts" | "js" | "python";
@@ -54,11 +57,12 @@ export function compatibleChange(file: string, name: string, before: Declaration
   // sides may not be the same declaration, and an overload changes the rest.
   if (declarationCount(before.lines, name, lang) !== 1 || declarationCount(after.lines, name, lang) !== 1) return undefined;
   // `@staticmethod` or a change of container says as much as a parameter.
-  if (decorators(before) !== decorators(after)) return undefined;
+  const decorated = decorators(before, lang);
+  if (decorated === undefined || decorated !== decorators(after, lang)) return undefined;
   if (lang === "python" && indentation(before) !== indentation(after)) return undefined;
   const was = readSignature(before, name, lang);
   const now = readSignature(after, name, lang);
-  if (!was || !now || was.prefix !== now.prefix || was.tail !== now.tail) return undefined;
+  if (!was || !now || was.prefix !== now.prefix || was.tail !== now.tail || was.returns !== now.returns) return undefined;
   if (now.parameters.length < was.parameters.length) return undefined;
   let defaults = 0;
   for (let i = 0; i < was.parameters.length; i++) {
@@ -77,19 +81,50 @@ export function compatibleChange(file: string, name: string, before: Declaration
 
 const indentation = (at: DeclarationText): string => /^\s*/.exec(at.lines[at.start - 1] ?? "")![0];
 
-/** How far above a declaration its decorators are looked for. */
-const DECORATOR_LINES = 20;
+/** How many lines one decorator may take; a longer one is not read. */
+const DECORATOR_LINES = 200;
 
-/** The decorators right above the declaration, without the comments among them. */
-function decorators(at: DeclarationText): string {
+/**
+ * The decorators above the declaration, without the comments among them.
+ * Undefined when a bracket that closes there cannot be followed to where it
+ * opens. Lines that are no decorator end the search at the first blank line or
+ * at the end of a statement or a block; they only matter below a decorator.
+ */
+function decorators(at: DeclarationText, lang: SignatureLanguage): string | undefined {
+  const comment = lang === "python" ? /^#/ : /^(?:\/\/|\/\*|\*)/;
   const above: string[] = [];
-  for (let i = at.start - 2; i >= 0 && above.length < DECORATOR_LINES; i--) {
+  let blank = false;
+  for (let i = at.start - 2; i >= 0; i--) {
     const line = at.lines[i].trim();
-    if (line === "" || /[{};]$/.test(line)) break;
-    if (!/^(?:\/\/|\/\*|\*|#)/.test(line)) above.unshift(line);
+    if (line === "") { blank = true; continue; }
+    if (comment.test(line)) continue;
+    if (/[{};]$/.test(line)) break;
+    // The line, and the ones above it up to where its brackets open.
+    const lines = [line];
+    let depth = closing(line);
+    while (depth > 0 && i > 0 && lines.length < DECORATOR_LINES) {
+      const next = at.lines[--i].trim();
+      lines.unshift(next);
+      depth += closing(next);
+    }
+    if (depth > 0) return undefined;
+    // Past a blank line only another decorator belongs to the declaration.
+    if (blank && !lines[0].startsWith("@")) break;
+    blank = false;
+    above.unshift(lines.join("\n"));
   }
   const first = above.findIndex((line) => line.startsWith("@"));
   return first < 0 ? "" : above.slice(first).join("\n");
+}
+
+/** How many more brackets a line closes than it opens, strings left out. */
+function closing(line: string): number {
+  let depth = 0;
+  for (const c of line.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g, "")) {
+    if (c === ")" || c === "]" || c === "}") depth++;
+    else if (c === "(" || c === "[" || c === "{") depth--;
+  }
+  return depth;
 }
 
 const textOf = (tokens: Token[]): string => tokens.map((t) => t.text).join(" ");
@@ -156,7 +191,105 @@ function readSignature(at: DeclarationText, name: string, lang: SignatureLanguag
   const tail = tokens.slice(closed + 1, -1);
   const end = tokens[tokens.length - 1].text;
   if (!parameters || !(isScript ? scriptTail(tail, end, prefix) : tail.length === 0 || tail[0].text === "->")) return undefined;
-  return { prefix: textOf(prefix), parameters, tail: `${textOf(tail)} ${end}` };
+  const returns = tail.length > 0 && !tail.some((t) => LOOSE_TYPE.test(t.text)) ? "" : returned(at, tokens, lang);
+  if (returns === undefined) return undefined;
+  return { prefix: textOf(prefix), parameters, tail: `${textOf(tail)} ${end}`, returns };
+}
+
+/** Return types that say nothing about what a caller may do with the value. */
+const LOOSE_TYPE = /^(?:any|unknown|object|Object|Function|Any|Callable)$/;
+
+/**
+ * What a declaration without a return type returns, as far as its text tells:
+ * the expression of an arrow function, or else every `return` in the body and
+ * the header of every function in there, which may be what is returned. So a
+ * curried function whose inner parameters changed is not taken for the same.
+ * Undefined when the body cannot be read to its end.
+ */
+function returned(at: DeclarationText, header: Token[], lang: SignatureLanguage): string | undefined {
+  const last = header[header.length - 1];
+  const column = indentation(at).length;
+  let block = lang === "python" || last.text === "{";
+  // The added line ends a body that ends with the file.
+  const tokens = readTokens([...at.lines, ";"], at.start, lang, (t, depth, soFar) => {
+    if (soFar.length < header.length) return false;
+    const prev = soFar[soFar.length - 1];
+    if (lang === "python") return depth === 0 && t.line > prev.endLine && t.column <= column && t.line > last.line;
+    if (soFar.length === header.length && last.text === "=>" && t.text === "{") block = true;
+    if (block) return depth === 1 && t.kind === "punct" && t.text === "}";
+    return depth === 0 && soFar.length > header.length && endsExpression(t, prev);
+  });
+  if (!tokens) return undefined;
+  const body = tokens.slice(header.length, -1);
+  return block ? [...returnValues(body, lang), ...innerHeaders(body, lang)].join("\n") : textOf(body);
+}
+
+/** Whether a script expression that ran up to `prev`, outside any bracket, is over at `t`. */
+function endsExpression(t: Token, prev: Token): boolean {
+  if (t.kind === "punct") return /^[;,)\]}]$/.test(t.text);
+  // A word on a new line, after something an expression can end with.
+  return t.line > prev.endLine && (prev.kind !== "punct" || /^[)\]}]$/.test(prev.text));
+}
+
+/** The text of every `return` statement. */
+function returnValues(body: Token[], lang: SignatureLanguage): string[] {
+  const out: string[] = [];
+  for (const [i, t] of body.entries()) {
+    if (t.kind !== "word" || (t.text !== "return" && t.text !== "yield")) continue;
+    const open: string[] = [];
+    let j = i + 1;
+    for (; j < body.length; j++) {
+      const next = body[j];
+      const prev = body[j - 1];
+      if (open.length === 0) {
+        const newLine = next.line > prev.endLine;
+        if (lang === "python" ? next.text === ";" || (newLine && prev.text !== "\\") : endsExpression(next, prev) && next.text !== ",") break;
+      }
+      if (next.kind === "punct") trackBracket(open, next.text);
+    }
+    out.push(textOf(body.slice(i, j)));
+  }
+  return out;
+}
+
+/** Words that have a parenthesis and a block after them without being a function. */
+const STATEMENT = /^(?:if|for|while|switch|catch|with)$/;
+
+/** The header of every function inside a body: its name, parameters and return type. */
+function innerHeaders(body: Token[], lang: SignatureLanguage): string[] {
+  const out: string[] = [];
+  /** The index of the bracket that closes the one at `from`. */
+  const close = (from: number): number => {
+    const open: string[] = [];
+    for (let i = from; i < body.length; i++) {
+      if (body[i].kind === "punct") trackBracket(open, body[i].text);
+      if (open.length === 0) return i;
+    }
+    return body.length;
+  };
+  for (const [i, t] of body.entries()) {
+    if (lang === "python") {
+      if (t.kind !== "word" || (t.text !== "def" && t.text !== "lambda")) continue;
+      let j = i + 1;
+      while (j < body.length && body[j].text !== ":") j = /^[([{]$/.test(body[j].text) ? close(j) + 1 : j + 1;
+      out.push(textOf(body.slice(i, j)));
+    } else if (t.text === "=>" && body[i - 1]?.kind === "word") {
+      out.push(textOf(body.slice(Math.max(0, i - 2), i)));
+    } else if (t.text === "(" && t.kind === "punct" && !STATEMENT.test(body[i - 1]?.text ?? "")) {
+      let end = close(i) + 1;
+      if (!/^(?:=>|\{|:)$/.test(body[end]?.text ?? "")) continue;
+      // A return type, up to the arrow or the body; an object type is part of it.
+      if (body[end].text === ":") {
+        while (end < body.length && !/^(?:=>|[{;])$/.test(body[end].text)) end++;
+        if (body[end]?.text === "{" && /^(?:\{|=>)$/.test(body[close(end) + 1]?.text ?? "")) end = close(end) + 1;
+      }
+      let from = i;
+      if (body[from - 1]?.text === ">") while (from > 0 && body[from].text !== "<") from--;
+      while (from > 0 && i - from < 40 && (body[from - 1].kind === "word" || body[from - 1].text === "*")) from--;
+      out.push(textOf(body.slice(from, end)));
+    }
+  }
+  return out;
 }
 
 /** Whether these tokens leave a `<` open: type parameters that hold a parenthesis. */

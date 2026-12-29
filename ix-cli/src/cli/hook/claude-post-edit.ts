@@ -841,8 +841,11 @@ async function gatherChangedFiles(
   const classify: ClassifyOptions | undefined = mode === "interface"
     ? {
       minConfidence: minConfidence(opts.env ?? process.env),
-      touched: (p, line, endLine) => (written.get(p) ?? []).some((r) => (line >= r.start - 1 && line <= r.end + 1)
-        || (r.insertion ? r.start >= line && r.end <= endLine : r.start <= endLine && r.end >= line)),
+      // A removed name is reported as ever: an edit in a test, docs or example
+      // file does not count as an update of a caller there.
+      touched: (p, { line, end, last }, change) => (change !== "removed" || isSourcePath(p))
+        && (written.get(p) ?? []).some((r) => (line >= r.start - 1 && line <= r.end + 1)
+          || (r.insertion ? r.start >= line && r.end <= end : r.start <= last && r.end >= line)),
     }
     : undefined;
 
@@ -987,7 +990,7 @@ export async function reportToolEdit(
     if (!where) { debug("edit not located"); return NOTHING; }
 
     const mode = reportMode(opts.env ?? process.env);
-    const edited = new Set(editedFiles.flatMap((f) => workspacePath(roots, f) ?? []));
+    const edited = new Set(editedFiles.flatMap((f) => graphPath(roots, f) ?? []));
     const classify: ClassifyOptions | undefined = mode === "interface"
       ? { minConfidence: minConfidence(opts.env ?? process.env), touched: (p) => edited.has(p) }
       : undefined;

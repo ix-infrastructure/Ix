@@ -231,7 +231,7 @@ describe("gatherAround with classify", () => {
   });
 
   it("leaves out sites the agent already edited, by the line", async () => {
-    const touched = (p: string, line: number) => p === "src/strong.ts" && Math.abs(line - 3) <= 1;
+    const touched = (p: string, { line }: { line: number }) => p === "src/strong.ts" && Math.abs(line - 3) <= 1;
     const result = await gatherAround(mockClient() as any, request(SIGNATURE, { classify: { minConfidence: 0.8, touched } }));
     expect(result.symbols[0].callers.rows.map((r) => r.path)).toEqual(["src/lib.ts"]);
     expect(result.symbols[0].filtered?.touched).toBe(1);
