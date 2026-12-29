@@ -249,32 +249,50 @@ Write-Host ""
 # -- 1. Stop backend ---------------------------------------------------------
 
 Write-Host "-- Removing backend --"
+$composeKept = $false
 if (Test-Path -LiteralPath $ComposeFile -PathType Leaf) {
-    # The Compose marker or an Ix-managed launcher is the proof that this
-    # backend belongs to Ix (measured in uninstall-windows.test.ts: a marked
+    # The Compose marker, the Ix image content signature used by uninstall.sh,
+    # or the Ix-managed launcher in this home is the proof that this backend
+    # belongs to Ix (measured in uninstall-windows.test.ts: a marked
     # installation removes its Compose file; measured in
     # windows-path-safety.test.ps1: a bare file is kept and Docker is never
     # invoked for it).
     $composeMarked = Select-String -LiteralPath $ComposeFile -Quiet -Pattern '^# Ix-Managed-Compose: https://github\.com/ix-infrastructure/Ix$'
-    $composeOwned = $composeMarked -or ((Test-Path -LiteralPath $Launcher) -and (Test-IxLauncher $Launcher))
+    $composeHasIxImages = (Select-String -LiteralPath $ComposeFile -Quiet -Pattern 'ix-memory-layer') -and
+        (Select-String -LiteralPath $ComposeFile -Quiet -Pattern 'ix')
+    $composeOwned = $composeMarked -or $composeHasIxImages -or ((Test-Path -LiteralPath $Launcher) -and (Test-IxLauncher $Launcher))
     if (-not $composeOwned) {
         Write-Warn "Kept unmarked Compose file because Ix cannot prove it owns this backend: $ComposeFile"
         $Failed = $true
+        $composeKept = $true
     } else {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         try {
+            # PowerShell 5.1 turns docker's stderr progress into ErrorRecords;
+            # flatten them like install.ps1 does and read the real exit code.
             if ($env:IX_KEEP_DATA -eq "1") {
-                & docker compose -f $ComposeFile down 2>&1 | Out-Null
+                & docker compose -f $ComposeFile down 2>&1 | ForEach-Object { "$_" } | Out-Null
             } else {
-                & docker compose -f $ComposeFile down -v 2>&1 | Out-Null
+                & docker compose -f $ComposeFile down -v 2>&1 | ForEach-Object { "$_" } | Out-Null
             }
-            if ($LASTEXITCODE -ne 0) {
-                throw "docker compose down exited with code $LASTEXITCODE"
-            }
-            Remove-Item -LiteralPath $ComposeFile -Force
-            Write-Ok "Stopped backend and removed its Compose file"
-        } catch {
-            Write-Warn "Could not stop the backend; kept $ComposeFile ($($_.Exception.Message))"
+            $dockerExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($dockerExit -ne 0) {
+            Write-Warn "Could not stop the backend; kept $ComposeFile (docker compose down exited with code $dockerExit)"
             $Failed = $true
+            $composeKept = $true
+        } else {
+            try {
+                Remove-Item -LiteralPath $ComposeFile -Force
+                Write-Ok "Stopped backend and removed its Compose file"
+            } catch {
+                Write-Warn "Could not remove $ComposeFile ($($_.Exception.Message))"
+                $Failed = $true
+                $composeKept = $true
+            }
         }
     }
 } else {
@@ -286,7 +304,11 @@ if (Test-Path -LiteralPath $ComposeFile -PathType Leaf) {
 Write-Host ""
 Write-Host "-- Removing ix CLI --"
 
-if (Test-Path -LiteralPath $Launcher) {
+if ($composeKept -and (Test-Path -LiteralPath $Launcher)) {
+    # Keep the Ix launcher so a later run can still prove and remove the
+    # remaining backend; removing the CLI payload below does not touch it.
+    Write-Warn "Kept $Launcher so the remaining backend can be removed on a later run"
+} elseif (Test-Path -LiteralPath $Launcher) {
     if (Test-IxReparsePoint $Launcher) {
         Write-Warn "Kept launcher reparse point: $Launcher"
         $Failed = $true

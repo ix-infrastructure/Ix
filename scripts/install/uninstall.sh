@@ -34,9 +34,30 @@ warn() { printf "  \033[33m[!!]\033[0m %s\n" "$*"; }
 is_ix_launcher() {
   has_symlink_parent "$1" && return 1
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
-  expected=$(printf '#!/bin/sh\nexec "%s/ix" "$@"' "$INSTALL_DIR")
   actual=$(cat "$1") || return 1
-  [ "$actual" = "$expected" ]
+  first=$(printf '%s\n' "$actual" | sed -n '1p')
+  case "$first" in
+    '#!/bin/sh'|'#!/usr/bin/env bash') ;;
+    *) return 1 ;;
+  esac
+  [ "$(printf '%s\n' "$actual" | wc -l | tr -d ' ')" -eq 2 ] || return 1
+  body=$(printf '%s\n' "$actual" | sed -n '2p')
+  case "$body" in
+    "exec \"$INSTALL_DIR/ix\" \"\$@\"") return 0 ;;
+  esac
+  js_target="$INSTALL_DIR/cli/dist/cli/main.js"
+  case "$body" in
+    "exec node \"$js_target\" \"\$@\"") return 0 ;;
+  esac
+  if command -v cygpath >/dev/null 2>&1; then
+    js_msys=$(cygpath -u "$js_target" 2>/dev/null) || js_msys=
+    if [ -n "$js_msys" ]; then
+      case "$body" in
+        "exec node \"$js_msys\" \"\$@\"") return 0 ;;
+      esac
+    fi
+  fi
+  return 1
 }
 
 # Check every parent directory without resolving the path. Reading or removing
@@ -196,6 +217,7 @@ assert_no_nested_mounts() {
   case "$os" in
     Linux) format=linux ;;
     Darwin) format=darwin ;;
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
     *) return 1 ;;
   esac
 
