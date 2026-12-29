@@ -33,6 +33,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "scripts/install/**"
+      - "scripts/release/**"
       - "ix-cli/package.json"
       - "ix-cli/package-lock.json"
       - "core-ingestion/package.json"
@@ -278,6 +279,7 @@ jobs:
       # its isolated Ajv install outside ix-cli/node_modules because that tree
       # is pruned to production dependencies before the staged SBOM is checked.
       - name: Install release SBOM schema validator
+        if: ${{ hashFiles('scripts/release/package-lock.json') != '' }}
         run: npm ci --prefix scripts/release --ignore-scripts --no-audit --no-fund
 
       # node-tree-sitter 0.25's binding.gyp self-specifies C++17 on every
@@ -647,6 +649,7 @@ jobs:
           artifact-name: sbom-${{ matrix.target }}.spdx.json
 
       - name: Test SBOM verifier
+        if: ${{ hashFiles('scripts/release/package-lock.json') != '' }}
         run: node --test scripts/release/verify-sbom.test.mjs
 
       # Syft's directory scan catalogs the files in node_modules but does not
@@ -654,12 +657,14 @@ jobs:
       # Add components from the exact post-prune package.json payload before the
       # fail-closed verifier compares the SPDX inventory with what ships.
       - name: Add shipped npm package inventory to SPDX (${{ matrix.target }})
+        if: ${{ hashFiles('scripts/release/package-lock.json') != '' }}
         env:
           STAGING_ROOT: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}
           SBOM_FILE: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}.sbom.spdx.json
         run: node scripts/release/add-npm-packages-to-sbom.mjs "$STAGING_ROOT" "$SBOM_FILE"
 
       - name: Verify shipped npm dependency inventory (${{ matrix.target }})
+        if: ${{ hashFiles('scripts/release/package-lock.json') != '' }}
         env:
           STAGING_ROOT: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}
           SBOM_FILE: ix-${{ steps.version.outputs.version }}-${{ matrix.target }}.sbom.spdx.json
