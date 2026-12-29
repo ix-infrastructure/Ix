@@ -8,7 +8,7 @@
     },
     "map (no-op)": {
       "requests": 6,
-      "bytes": 1017,
+      "bytes": 1458,
       "wallMs": 448
     },
     "map (one-line TS edit)": {

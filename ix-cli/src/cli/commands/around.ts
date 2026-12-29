@@ -17,6 +17,7 @@ import {
   type AroundCaps, type AroundResult,
 } from "../around.js";
 import { aroundJson, renderAroundLlm, renderAroundText } from "../around-render.js";
+import { selectTests, suggestTestCommand } from "../test-select.js";
 
 /** The file's lines, or none when it is not on disk (the graph's spans then stand as recorded). */
 export function readLines(abs: string): string[] {
@@ -86,6 +87,7 @@ export function registerAroundCommand(program: Command): void {
     .description("Show who depends on the code at a file location: callers, importers, tests")
     .option("--limit <n>", "Max rows per list; 0 for all (text/llm default: 8 callers, 5 others; json: all)")
     .option("--budget <tokens>", `Token budget for text/llm output (~4 chars a token)`, (v: string) => parseBudgetOption(v, String(DEFAULT_TOKEN_BUDGET)), DEFAULT_TOKEN_BUDGET)
+    .option("--tests", "Add the command that runs the tests reaching these symbols (read from the runner config, never run)")
     .addOption(formatOption())
     .addHelpText("after", `
 <target> is path[:line[-end]], relative to the workspace root or absolute.
@@ -95,8 +97,9 @@ without one, the file's most-called top-level definitions. At most 3 symbols.
 Examples:
   ix around src/cli/options.ts:109
   ix around src/cli/options.ts:100-140 --format llm
-  ix around src/cli/config.ts --limit 3`)
-    .action(async (target: string, opts: { limit?: string; budget: number; format: string }) => {
+  ix around src/cli/config.ts --limit 3
+  ix around src/cli/options.ts:109 --tests`)
+    .action(async (target: string, opts: { limit?: string; budget: number; format: string; tests?: boolean }) => {
       const parsed = parseAroundTarget(target);
       if (!parsed) {
         reportFailure("invalid_line_range", `Invalid target "${target}". Use path, path:line or path:start-end (1-based).`, opts.format);
@@ -122,6 +125,7 @@ Examples:
           files: new SourceFiles(root),
           caps,
           heuristicTests: true,
+          ...(opts.tests ? { testEvidence: true } : {}),
         });
       } catch (err) {
         if (err instanceof AroundError) {
@@ -136,6 +140,12 @@ Examples:
         throw err;
       }
       if (parsed.range) result.lines = { start: parsed.range.start, end: parsed.range.end };
+      if (opts.tests) {
+        const suggestion = suggestTestCommand(root, selectTests([result]), process.cwd());
+        result.testCommand = suggestion
+          ? { command: suggestion.command, tests: suggestion.tests.map((t) => ({ path: t.path, ...(t.name ? { name: t.name } : {}), evidence: t.evidence })) }
+          : null;
+      }
 
       if (opts.format === "json") {
         printJson(aroundJson(result));
