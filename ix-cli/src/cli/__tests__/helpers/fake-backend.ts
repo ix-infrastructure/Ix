@@ -517,6 +517,9 @@ export class FakeBackend {
     this.requests.splice(0, this.requests.length);
   }
 
+  /** Every POST /v1/stitch body, parsed, in order. */
+  readonly stitchBodies: Array<Record<string, unknown>> = [];
+
   get stitchCount(): number {
     return this.requests.filter((r) => r.path === "/v1/stitch").length;
   }
@@ -1012,6 +1015,7 @@ export class FakeBackend {
     }
     if (path === "/v1/stitch") {
       this.requests.push({ path, patches: 0 });
+      try { this.stitchBodies.push(JSON.parse(body) as Record<string, unknown>); } catch { /* recorded as sent */ }
       if (this.stitchStatus !== 200)
         return send(this.stitchStatus, { error: "AQL: query timed out" });
       return send(200, { stitched: 0, systemId: null, edges: [] });
