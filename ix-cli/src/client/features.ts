@@ -47,6 +47,7 @@ export type BackendFeature =
   | "bulkDeletes"
   | "batchNodes"
   | "degree"
+  | "expandBatch"
   | "databaseHealth"
   | "stitch"
   | "workspaceSystem"
@@ -109,6 +110,17 @@ export const BACKEND_FEATURES: Readonly<Record<BackendFeature, BackendFeatureSpe
     missingStatuses: [404, 405],
     fallback: "rank scores every candidate by expanding it",
     fallbackAt: "src/cli/commands/rank.ts",
+  },
+  expandBatch: {
+    label: "batched expands",
+    surface: "POST /v1/expand/batch",
+    since: BATCH_NODE_READS_SINCE,
+    // Mounted with the other batch reads, which an embedding backend can turn
+    // off (`batchReadRoutes`); 405 and 501 for a backend that routes the path
+    // but not the method.
+    missingStatuses: [404, 405, 501],
+    fallback: "`ix context` and `ix trace` send one POST /v1/expand per neighbourhood, as before",
+    fallbackAt: "src/client/api.ts",
   },
   databaseHealth: {
     label: "database state in health",

@@ -178,7 +178,7 @@ export class FakeBackend {
   /** Paths this fake does not implement. Asserted empty after every test. */
   readonly unknownPaths: string[] = [];
   /**
-   * Answer the read routes (`/v1/search`, `/v1/expand`, `/v1/expand-by-name`, `/v1/entity/`,
+   * Answer the read routes (`/v1/search`, `/v1/context` by id, `/v1/expand`, `/v1/expand/batch`, `/v1/expand-by-name`, `/v1/entity/`,
    * `/v1/degree`, `/v1/list`, `/v1/nodes`, `/v1/stats`, `/v1/provenance/`,
    * `/v1/resolve-prefix/`) from this graph. Unset, those routes behave as
    * before: unknown, or answered from the committed graph under `semantics`.
@@ -186,6 +186,17 @@ export class FakeBackend {
   readGraph: ReadGraph | undefined;
   /** Read requests `readGraph` answered, in order, with their parsed bodies. */
   readonly reads: Array<{ path: string; body: unknown }> = [];
+  /**
+   * Answer `/v1/expand` (from `readGraph`) with the edges between the
+   * returned neighbours as well, as Ix-memory's single expand does by default.
+   * Off by default, so the tests written before it see what they always did.
+   */
+  inducedExpand = false;
+  /**
+   * Answer `POST /v1/expand/batch` with this status instead (404: a backend
+   * older than 1.0.33). Unset, the route is served from `readGraph`.
+   */
+  expandBatchStatus: number | undefined = undefined;
 
   private server: Server | undefined;
   private baseUrl: string | undefined;
@@ -660,9 +671,11 @@ export class FakeBackend {
         .filter((n) => n.kind === body.kind && (scope === undefined || n.uri.toLowerCase().includes(scope)))
         .slice(0, limit).map(graphNode));
     }
-    const expandFrom = (starts: string[], hops: number): Record<string, unknown> => {
-      const direction = String(body.direction ?? "both");
-      const predicates = Array.isArray(body.predicates) ? body.predicates as string[] : undefined;
+    const expandFrom = (
+      starts: string[], hops: number, req: Record<string, unknown> = body, induced = this.inducedExpand,
+    ): { nodes: Record<string, unknown>[]; edges: Record<string, unknown>[] } => {
+      const direction = String(req.direction ?? "both");
+      const predicates = Array.isArray(req.predicates) ? req.predicates as string[] : undefined;
       const seen = new Set<string>(starts);
       let frontier = [...starts];
       const nodes: ReadNode[] = [];
@@ -684,11 +697,59 @@ export class FakeBackend {
         }
         frontier = next;
       }
+      if (induced) {
+        // As single /v1/expand does by default (`induced: true`, Ix-memory
+        // ArangoGraphQueryApi.expandWith): every edge of a requested predicate
+        // (any, when none are given) between two of the walked nodes, the
+        // seeds included, whatever its direction.
+        const among = new Set([...starts, ...nodes.map((n) => n.id)]);
+        for (const e of graph.edges) {
+          if (predicates && !predicates.includes(e.predicate)) continue;
+          if (among.has(e.src) && among.has(e.dst) && !edges.includes(e)) edges.push(e);
+        }
+      }
       return { nodes: nodes.map(graphNode), edges: edges.map(graphEdge) };
     };
     if (path === "/v1/expand") {
       record();
       return ok(expandFrom([String(body.nodeId)], typeof body.hops === "number" ? body.hops : 1));
+    }
+    if (path === "/v1/expand/batch") {
+      // Ix-memory BatchReadRoutes: one answer per request, in request order,
+      // and only the edges walked from each seed (`induced` is forced off).
+      record();
+      if (this.expandBatchStatus !== undefined) {
+        return { code: this.expandBatchStatus, payload: { error: `${this.expandBatchStatus}: Not Found` } };
+      }
+      const requests = Array.isArray(body.requests) ? body.requests as Array<Record<string, unknown>> : [];
+      return ok({
+        rev: 1,
+        results: requests.map((req) => {
+          const hops = typeof req.hops === "number" ? req.hops : 1;
+          return {
+            nodeId: req.nodeId,
+            ...expandFrom([String(req.nodeId)], hops, req, false),
+            truncated: false,
+            effectiveHops: hops,
+            depthLimited: false,
+          };
+        }),
+      });
+    }
+    if (path === "/v1/context") {
+      // The id slice `contextForNode` sends: the seeds and their one-hop
+      // neighbourhood, no claims. A query by name is not served.
+      const slice = Array.isArray(body.slices) ? body.slices[0] as Record<string, unknown> | undefined : undefined;
+      if (!slice || !Array.isArray(slice.nodeIds)) return undefined;
+      record();
+      const seeds = (slice.nodeIds as unknown[]).map(String);
+      const around = expandFrom(seeds, typeof slice.hops === "number" ? slice.hops : 1, { direction: "both" }, false);
+      return ok({
+        claims: [], conflicts: [], decisions: [], intents: [],
+        nodes: [...seeds.flatMap((id) => { const n = byId.get(id); return n ? [graphNode(n)] : []; }), ...around.nodes],
+        edges: around.edges,
+        metadata: { query: "", seedEntities: seeds, hopsExpanded: 1, asOfRev: 1 },
+      });
     }
     if (path === "/v1/expand-by-name") {
       // One hop from every entity with exactly this name (and kind, if given).
