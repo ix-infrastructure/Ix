@@ -12,45 +12,34 @@ class Ix < Formula
   depends_on "node@22"
 
   def install
-    # Build what the release job (.github/workflows/release.yml) builds: npm ci
-    # from the lockfiles, `npm run build`, then dev dependencies pruned. Any
-    # other recipe ships a different artefact from the release archives (#977).
+    # Match the release build: install from both lockfiles, build once through
+    # ix-cli's build script, then prune the shipped runtime trees.
     cd "core-ingestion" do
-      # Installs and compiles the native tree-sitter bindings. ix-cli's
-      # `npm run build` below then builds core-ingestion's dist/; its
-      # build-core-ingestion.mjs skips its own `npm ci` because node_modules
-      # already exists, so nothing is compiled twice.
       system "npm", "ci", "--silent"
     end
 
     cd "ix-cli" do
       system "npm", "ci", "--silent"
-      # Builds core-ingestion, compiles with tsconfig.build.json (the test files
-      # stay out of dist/) and copies the backend compose file that
-      # `ix docker start` writes out into dist/.
-      system "npm", "run", "build"
       # Sync package.json version with the formula version
       system "npm", "version", version.to_s, "--no-git-tag-version", "--allow-same-version"
-      # The build has used the toolchain; ship the runtime dependencies only.
+      # Uses tsconfig.build.json and copies the standalone Compose file, matching
+      # the release archive rather than emitting tests with a bare `tsc`.
+      system "npm", "run", "build"
       system "npm", "prune", "--omit=dev"
 
       # Install the compiled CLI and its dependencies
       libexec.install "dist", "node_modules", "package.json"
 
-      # ...and the banner inputs, which are part of the CLI, not extras.
-      # `banner.js` resolves them as join(dirname(import.meta.url), "..", "..")
-      # -- i.e. libexec -- so without these the setup notice silently falls back
-      # to the plain text heading on every Homebrew install. Silently is the
-      # problem: renderBanner() is absent-safe by design and returns null rather
-      # than failing, so a missing input looks exactly like success.
-      #
-      # Ix#605 shipped this for the npm tarball and the release staging and
-      # missed Homebrew, which is a third delivery path with its own layout.
-      # Copied file-by-file rather than as whole directories: ix-cli/scripts/
-      # also holds the CI parity checkers and the core-ingestion build script,
-      # none of which belong in an installed prefix.
-      (libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"
+      # Runtime modules imported by the compiled CLI are a single relocatable
+      # directory in releases that ship it. Until the next release, the stable
+      # v0.14.0 source archive still has the banner renderer under scripts/.
       (libexec/"assets").install "assets/logo.png"
+      runtime_files = Dir["runtime/*"]
+      if runtime_files.empty?
+        (libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"
+      else
+        (libexec/"runtime").install runtime_files
+      end
 
       # Create a wrapper script that invokes node with the correct path
       (bin/"ix").write <<~EOS
@@ -59,21 +48,25 @@ class Ix < Formula
       EOS
     end
 
-    # Only now that ix-cli has built. `install` moves files, and ix-cli's
-    # `npm run build` builds core-ingestion in place from its node_modules, then
-    # its tsc reads core-ingestion's declarations from ../core-ingestion/dist
-    # (the `paths` entries in ix-cli/tsconfig.json, #953). Moving or pruning
-    # core-ingestion any earlier breaks that build (TS2307 when it was moved).
+    # Keep only production dependencies in the parser runtime too. This mirrors
+    # release.yml and removes grammar-authoring tooling that no runtime command
+    # invokes.
     cd "core-ingestion" do
       system "npm", "prune", "--omit=dev"
-      # tree-sitter-cli arrives transitively as a runtime dependency but is
-      # grammar-authoring tooling that nothing runs at run time. The release
-      # job deletes it too.
       rm_r Dir["node_modules/tree-sitter-cli", "node_modules/.bin/tree-sitter"]
     end
 
+    # The harness skill is a runtime asset consumed by `ix install`.
+    (libexec/"skills").mkpath
+    cp_r "skills/ix", libexec/"skills"
+
     # Install core-ingestion runtime (parser + tree-sitter grammars)
     # The CLI loads these at runtime via a relative path from dist/cli/commands/
+    #
+    # Only now that ix-cli has compiled: `install` moves the files, and ix-cli's
+    # tsc reads core-ingestion's declarations from ../core-ingestion/dist (the
+    # `paths` entries in ix-cli/tsconfig.json, #953). Moved any earlier, they
+    # are gone when tsc looks for them and the build fails with TS2307.
     (prefix/"core-ingestion").install Dir["core-ingestion/dist", "core-ingestion/node_modules", "core-ingestion/package.json"]
   end
 
@@ -102,21 +95,34 @@ class Ix < Formula
     # package.json to the formula version, so this proves the built CLI runs
     # *and* that it is the version brew thinks it installed.
     assert_match version.to_s, shell_output("#{bin}/ix --version")
-
-    # --version never loads core-ingestion: the CLI reaches it through a dynamic
-    # import on the first `ix map`. So parse something, as the release job does
-    # after its prune, to prove the pruned grammars still load.
-    (testpath/"parse.mjs").write <<~EOS
+    assert_path_exists libexec/"skills/ix/SKILL.md"
+    if (libexec/"runtime/install-skill.mjs").exist?
+      assert_path_exists libexec/"runtime/render-logo.mjs"
+      assert_path_exists libexec/"runtime/skill-harnesses.mjs"
+      assert_path_exists libexec/"runtime/archive-safety.mjs"
+    else
+      # The current stable source archive (v0.14.0) predates the runtime move.
+      assert_path_exists libexec/"scripts/render-logo.mjs"
+    end
+    assert_empty Dir["#{libexec}/dist/**/__tests__"]
+    assert_path_exists libexec/"dist/docker-compose.standalone.yml"
+    banner_check = <<~JS
+      const { pathToFileURL } = await import("node:url");
+      const { renderBanner } = await import(pathToFileURL(process.argv[1]).href);
+      if (!renderBanner()) throw new Error("packaged banner renderer did not load");
+    JS
+    system Formula["node@22"].opt_bin/"node", "--input-type=module", "-e", banner_check, (libexec/"dist/cli/banner.js").to_s
+    (testpath/"parse.mjs").write <<~JS
       const { parseFile } = await import("#{prefix}/core-ingestion/dist/index.js");
       await import("#{prefix}/core-ingestion/dist/patch-builder.js");
       if (!parseFile("smoke.ts", "export const smoke = 1;\\n")) throw new Error("core-ingestion parsed nothing");
       console.log("parsed");
-    EOS
+    JS
     assert_equal "parsed", shell_output("#{Formula["node@22"].opt_bin}/node #{testpath}/parse.mjs").strip
-
-    # npm run build compiles with tsconfig.build.json, so no tests ship...
-    assert_empty Dir["#{libexec}/dist/**/__tests__"]
-    # ...and copies in the compose file `ix docker start` writes out.
-    assert_path_exists libexec/"dist/docker-compose.standalone.yml"
+    if (libexec/"runtime/install-skill.mjs").exist?
+      install_report = shell_output("#{bin}/ix install --dry-run --json")
+      assert_match '"dryRun": true', install_report
+      assert_match '"hosts": [', install_report
+    end
   end
 end
