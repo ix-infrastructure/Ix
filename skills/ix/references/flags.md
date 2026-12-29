@@ -108,7 +108,21 @@ surfaces (#575).
   are the shallowest: every node at depth d before any at depth d+1, so the
   first level is complete before the second begins. (The walk
   used to be depth-first, and could spend the whole cap down its first
-  branch.) A walk the cap does not cut is the same tree it always was.
+  branch.) A walk the cap does not cut is a depth-first tree.
+  `--depth <n>` lists every entity at most n steps away, so an entity can be
+  expanded a second time where it is nearer the target. Without `--depth`, an
+  entity first met at the default limit and again nearer the target is only
+  marked `cycle` there, and what lies past it can be missing: pass
+  `--depth 3` for the complete list.
+- **`ix depends --tests-only` and `ix trace --tests-only` filter the tree, not
+  the target.** The target is found as it is without the flag. The tree keeps
+  the test and fixture entities, and the entities on the way to them;
+  `tests_found=` (json: `traversal.testsFound` for `depends`,
+  `summary.tests_found` for `trace`) counts them, while the node and depth
+  counts still describe the whole walk. When there are none the answer is a
+  `no_tests` diagnostic with exit 0. Only tests the graph links to the target
+  within `--depth` and `--cap` can be listed. On `ix search`, `--tests-only`
+  still filters the results.
 - **`ix ingest <path>` writes to the workspace the path belongs to** -- the
   registered workspace containing it, else its git repository -- and a file or
   directory inside it refreshes just that part, leaving the rest of the
@@ -391,14 +405,14 @@ as `extended_by`.
 | `--path` | `<path>` | — | Restrict to symbols from files matching this path substring |
 | `--pick` | `<n>` | — | Pick Nth candidate from ambiguous results (1-based) |
 | `--strict` | — | off | Report an ambiguous target (exit 2) or a name found only as text (exit 3) as an error instead of answering it; `IX_STRICT_TARGETS=1` does the same for every command |
-| `--depth` | `<n>` | `3` | Cap traversal depth |
+| `--depth` | `<n>` | `3` | List every dependent at most n steps away |
 | `--cap` | `<n>` | `100` | Cap number of nodes visited |
 | `--format` | `text\|json\|llm` | `text` | Output format — see [output-formats.md](output-formats.md) |
 | `--pretty` | — | off | Indent JSON output; the default only when stdout is a terminal |
 | `--quiet` | — | off | Drop headers, section titles and advisory hints |
 | `--fields` | `<list>` | — | Keep only these fields on each row, in this order (e.g. `name,path,lines`) |
-| `--include-tests` | — | off | Include test and fixture entities in results |
-| `--tests-only` | — | off | Show only test and fixture entities |
+| `--include-tests` | — | off | Also match `<symbol>` against test and fixture entities (the tree lists them either way) |
+| `--tests-only` | — | off | Show only the test and fixture entities in the tree, and what leads to them |
 
 ### `ix diff <fromRev> <toRev> [target]`
 
@@ -1033,7 +1047,7 @@ Follow how it connects. With no `--kind`, walks `CALLS`, `IMPORTS`,
 | `--upstream` | — | off | Show who calls/imports this (same as depends) |
 | `--downstream` | — | off | Show what this calls/imports (outward flow) |
 | `--kind` | `<kind>` | — | Relationship kind: calls\|imports\|depends\|contains |
-| `--depth` | `<n>` | `3` | Cap traversal depth in edges (also applies to `--to`) |
+| `--depth` | `<n>` | `3` | Follow at most n edges, and list everything that near (also bounds `--to`) |
 | `--cap` | `<n>` | `100` | Cap nodes visited per direction, or across the `--to` search (including the source) |
 | `--pick` | `<n>` | — | Pick Nth candidate from ambiguous results (1-based) |
 | `--strict` | — | off | Report an ambiguous target (exit 2) or a name found only as text (exit 3) as an error instead of answering it; `IX_STRICT_TARGETS=1` does the same for every command |
@@ -1042,8 +1056,8 @@ Follow how it connects. With no `--kind`, walks `CALLS`, `IMPORTS`,
 | `--pretty` | — | off | Indent JSON output; the default only when stdout is a terminal |
 | `--quiet` | — | off | Drop headers, section titles and advisory hints |
 | `--fields` | `<list>` | — | Keep only these fields on each row, in this order (e.g. `name,path,lines`) |
-| `--include-tests` | — | off | Include test and fixture entities |
-| `--tests-only` | — | off | Show only test and fixture entities |
+| `--include-tests` | — | off | Also match `<symbol>` against test and fixture entities (the tree lists them either way) |
+| `--tests-only` | — | off | Show only the test and fixture entities in the tree, and what leads to them (not with `--to`) |
 
 ### `ix upgrade`
 
