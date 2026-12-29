@@ -68,7 +68,7 @@ jobs:
       contents: read
       checks: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - name: Checkout release tag
@@ -115,7 +115,7 @@ jobs:
       # so the commit is the only reliable identity the bundle has.
       sha: ${{ steps.fetch-compass.outputs.sha }}
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - name: Set up Node.js
@@ -228,7 +228,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         if: runner.os == 'Linux'
         with:
           egress-policy: audit
@@ -669,7 +669,7 @@ jobs:
       id-token: write # keyless signing for provenance attestation
       attestations: write # record the build provenance attestation
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - name: Checkout
@@ -792,7 +792,7 @@ jobs:
           fi
 
       - name: Create Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: v${{ steps.version.outputs.version }}
           generate_release_notes: true
