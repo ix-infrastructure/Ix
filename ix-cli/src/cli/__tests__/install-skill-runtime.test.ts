@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const runtime = fileURLToPath(new URL("../../../runtime/install-skill.mjs", import.meta.url));
+const ixCliDir = fileURLToPath(new URL("../../..", import.meta.url));
 const scratch: string[] = [];
 
 afterEach(() => {
@@ -80,8 +81,8 @@ describe("ix install runtime", () => {
     chmodSync(join(home, ".claude"), 0o775);
     const result = spawnSync(
       "sh",
-      ["-c", 'umask 002; exec "$0" "$1" --json claude', process.execPath, runtime],
-      { encoding: "utf8", env: runtimeEnv(home) },
+      ["-c", "umask 002; exec node runtime/install-skill.mjs --json claude"],
+      { encoding: "utf8", env: runtimeEnv(home), cwd: ixCliDir },
     );
 
     expect(result.status, result.stderr).toBe(0);
