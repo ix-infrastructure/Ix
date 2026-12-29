@@ -8,7 +8,7 @@ import { roundFloat, printJson } from "../format.js";
 import { llmLine, llmError, llmShortId } from "../llm.js";
 import { assertStaleWorkspacePruneAllowed, bootstrap, resolveWorkspaceId } from "../bootstrap.js";
 import { configParseError, formatFetchError, renderStructuredError } from "../errors.js";
-import { ingestFiles, type IngestFilesSummary } from "./ingest.js";
+import { ingestFiles, ingestGitHub, type IngestFilesSummary } from "./ingest.js";
 import { detectSystem } from "../system.js";
 import { getRemoteRunner, isCloudReady } from "../remote.js";
 import { acquireMapLock, requestMapRerun, takeMapRerun } from "../single-flight.js";
@@ -118,9 +118,34 @@ export async function resolveMapScope(
   return { full, workspaceId: effectiveSystemId ? undefined : resolveWorkspaceId(cwd), systemId: effectiveSystemId };
 }
 
-/** Watch opts into full patches; ordinary `ix map` keeps its topology-only ingest. */
-export function mapModeForIngest(raw = process.env.IX_MAP_FULL_INGEST): boolean {
-  return raw !== "1";
+/**
+ * Whether an ingest sends topology only (no chunks, no claims). `ix map
+ * --full-ingest` and watch (IX_MAP_FULL_INGEST=1) send full patches, which is
+ * what `ix ingest` always sent; an ordinary `ix map` keeps topology only.
+ */
+export function mapModeForIngest(raw = process.env.IX_MAP_FULL_INGEST, fullIngest = false): boolean {
+  return !fullIngest && raw !== "1";
+}
+
+/**
+ * The flags of this run that a map already holding the workspace would not
+ * apply: it reruns a plain incremental ingest for a run that coalesces into it
+ * (see `rerunIfRequested`), so such a run is refused instead of dropped.
+ */
+export function flagsACoalescedMapWouldDrop(opts: { pruneStaleWorkspace?: boolean; force?: boolean; fullIngest?: boolean; lang?: string; exclude?: string[] }): string[] {
+  const flags: string[] = [];
+  if (opts.pruneStaleWorkspace) flags.push("--prune-stale-workspace");
+  if (opts.force) flags.push("--force");
+  if (opts.fullIngest) flags.push("--full-ingest");
+  if (opts.lang) flags.push("--lang");
+  if ((opts.exclude ?? []).length > 0) flags.push("--exclude");
+  return flags;
+}
+
+/** Why `ix map --github` cannot take these options, or null when it can. */
+export function githubMapMisuse(pathArg: string | undefined, opts: { pruneStaleWorkspace?: boolean; force?: boolean; fullIngest?: boolean; lang?: string; exclude?: string[] }): string | null {
+  if (!pathArg && flagsACoalescedMapWouldDrop(opts).length === 0) return null;
+  return "--github adds GitHub data; it does not take a path, --force, --full-ingest, --lang, --exclude or --prune-stale-workspace.";
 }
 
 // The `/v1/map` response types live with the client; exported from here as well,
@@ -281,7 +306,7 @@ export function describeDroppedFiles(
   const parts: string[] = [];
   if (parse > 0) parts.push(`${parse} ${parse === 1 ? "file" : "files"} failed to build a patch`);
   if (commit > 0) parts.push(`${commit} ${commit === 1 ? "patch" : "patches"} failed to commit`);
-  return `${parts.join(" and ")} — those files are absent from the graph. Re-run with 'ix ingest' to see the per-file errors.`;
+  return `${parts.join(" and ")} — those files are absent from the graph. Re-run with 'ix map --verbose' to see the per-file errors.`;
 }
 
 /**
@@ -428,6 +453,19 @@ export function registerMapCommand(program: Command): void {
     .option("--verbose", "Show raw confidence/crosscut scores and signals, plus per-file ingest diagnostics (including why a patch failed to commit)")
     .option("--silent", "Suppress all output except a one-line summary (useful for LLM hooks)")
     .option("--prune-stale-workspace", "Re-key a workspace whose registered id is not its path-derived id, and delete the old id's graph after a clean ingest. Loopback endpoints only -- and loopback is the URL, not ownership: never use it through a tunnel or proxy to a shared backend")
+    .option("--force", "Re-parse and re-send every file even if unchanged (useful after parser upgrades)")
+    .option("--full-ingest", "Send full patches with chunks and claims, as `ix ingest` did (ix map otherwise sends files, symbols and edges only)")
+    .option("--lang <langs>", "Comma-separated languages to include (e.g. cpp,c or typescript). Aliases: c++=cpp, c#=csharp, py=python, ts=typescript, js=javascript")
+    .option(
+      "--exclude <glob>",
+      "Exclude paths matching this glob (repeatable; same syntax as .ixignore)",
+      (value: string, previous: string[] = []) => [...previous, value],
+      [] as string[],
+    )
+    .option("--github <owner/repo>", "Add issues, PRs and commits from a GitHub repository to the graph (does not map code)")
+    .option("--token <pat>", "GitHub personal access token (with --github)")
+    .option("--since <date>", "With --github: only fetch items updated after this date (ISO 8601; default 30 days ago)")
+    .option("--limit <n>", "With --github: max items per category", "50")
     .addHelpText(
       "after",
       `
@@ -469,6 +507,21 @@ Advanced:
             --exclude, stays recorded in config.yaml (pending_prune_of) and the
             next run with this flag retries it.
 
+  --force   Re-parse and re-send every file, even ones unchanged since the
+            last map. Use after a parser upgrade.
+  --full-ingest
+            Send full patches: the chunks that search, read and explain use for
+            source text, and the claims the conflict checks use. This is what
+            \`ix ingest\` sent and what \`ix watch\` sends. A plain \`ix map\`
+            sends files, symbols and edges only. Add --force to rewrite files
+            that are unchanged since a topology-only map.
+  --lang, --exclude
+            Map only some files. A filtered run never deletes the files it
+            left out from the graph.
+  --github owner/repo
+            Add a GitHub repository's issues, PRs and commits to the graph
+            instead of mapping code. Takes --token, --since and --limit.
+
 Examples:
   ix map .
   ix map --format json
@@ -483,9 +536,24 @@ Examples:
   ix map --all-items
   ix map . --full
   ix map . --full --verbose
-  ix map --prune-stale-workspace`
+  ix map --prune-stale-workspace
+  ix map . --force
+  ix map . --full-ingest --force
+  ix map ./rocksdb --lang cpp,c
+  ix map . --exclude 'vendor/**'
+  ix map --github owner/repo --since 2026-01-01 --limit 20`
     )
-    .action(async (pathArg: string | undefined, opts: { format: string; level?: string; minConfidence: string; maxItems: string; allItems?: boolean; sort: string; graph?: boolean; list?: boolean; full?: boolean; remap?: boolean; verbose?: boolean; silent?: boolean; pruneStaleWorkspace?: boolean }) => {
+    .action(async (pathArg: string | undefined, opts: MapCommandOpts & { github?: string; token?: string; since?: string; limit: string }) => {
+      if (opts.github) {
+        const misuse = githubMapMisuse(pathArg, opts);
+        if (misuse) {
+          console.error(chalk.red("Error:"), misuse);
+          process.exitCode = 1;
+          return;
+        }
+        await ingestGitHub({ ...opts, format: (opts.silent || opts.format === "silent") ? "json" : opts.format });
+        return;
+      }
       const held: HeldMap = {};
       try {
         await runMapCommand(pathArg, opts, held);
@@ -984,7 +1052,9 @@ function formatRegionLine(region: MapRegion, verbose: boolean, depth = 0): strin
 /** What a map that ran holds when it finishes: the workspace whose lock it took. */
 interface HeldMap { root?: string; local?: boolean }
 
-async function runMapCommand(pathArg: string | undefined, opts: { format: string; level?: string; minConfidence: string; maxItems: string; allItems?: boolean; sort: string; graph?: boolean; list?: boolean; full?: boolean; remap?: boolean; verbose?: boolean; silent?: boolean; pruneStaleWorkspace?: boolean }, held: HeldMap): Promise<void> {
+type MapCommandOpts = { format: string; level?: string; minConfidence: string; maxItems: string; allItems?: boolean; sort: string; graph?: boolean; list?: boolean; full?: boolean; remap?: boolean; verbose?: boolean; silent?: boolean; pruneStaleWorkspace?: boolean; force?: boolean; fullIngest?: boolean; lang?: string; exclude?: string[] };
+
+async function runMapCommand(pathArg: string | undefined, opts: MapCommandOpts, held: HeldMap): Promise<void> {
   let cwd: string;
   try {
     cwd = resolveMapRoot(pathArg);
@@ -1022,9 +1092,11 @@ async function runMapCommand(pathArg: string | undefined, opts: { format: string
   // process exit (see single-flight.ts) and a stale lock from a crashed map
   // is stolen, so this never wedges.
   const mapLock = acquireMapLock(cwd, `ix map ${cwd}`);
-  if (!mapLock && opts.pruneStaleWorkspace) {
-    // The holder would not prune: coalescing would drop the request silently.
-    const msg = "Another ix map is running for this workspace; run ix map --prune-stale-workspace again once it finishes.";
+  const dropped = flagsACoalescedMapWouldDrop(opts);
+  if (!mapLock && dropped.length > 0) {
+    // The holder would not prune, force, filter or send full patches for this
+    // run: coalescing would drop the request silently.
+    const msg = `Another ix map is running for this workspace; run ix map ${dropped.join(" ")} again once it finishes.`;
     if (opts.format === "json") printJson({ error: "map_in_progress", message: msg });
     else if (opts.format === "llm") console.log(llmError("map_in_progress", msg));
     else console.error(chalk.red("Error:"), msg);
@@ -1109,6 +1181,11 @@ async function runMapCommand(pathArg: string | undefined, opts: { format: string
       return;
     }
   }
+  if (cloudReady && (opts.force || opts.fullIngest || opts.lang || (opts.exclude ?? []).length > 0)) {
+    emitError("--force, --full-ingest, --lang and --exclude run against a local backend only; the active backend is remote. Nothing was changed.");
+    process.exitCode = 1;
+    return;
+  }
   if (cloudReady) {
     const runner = getRemoteRunner()!; // isCloudReady guarantees non-null
     try {
@@ -1136,7 +1213,7 @@ async function runMapCommand(pathArg: string | undefined, opts: { format: string
         format: (machineFormat || silent) ? "json" : "text",
         printSummary: false,
         suppressOutput: true,
-        mapMode: mapModeForIngest(),
+        mapMode: mapModeForIngest(process.env.IX_MAP_FULL_INGEST, opts.fullIngest === true),
         deadlineSignal,
         // `ix map` has no --debug, so the per-file `[commit error] <uri>`
         // detail was unreachable from the command that produced the
@@ -1144,6 +1221,9 @@ async function runMapCommand(pathArg: string | undefined, opts: { format: string
         // that does not exist. --verbose is map's equivalent lever.
         debug: Boolean(opts.verbose),
         pruneStaleWorkspace: opts.pruneStaleWorkspace === true,
+        force: opts.force === true,
+        lang: opts.lang,
+        exclude: opts.exclude,
       });
     } catch (err: any) {
       emitError(formatFetchError(err));

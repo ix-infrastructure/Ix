@@ -62,7 +62,7 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
   {
     names: ["ingest"],
     load: async () => (await import("../commands/ingest.js")).registerIngestCommand,
-    help: [{ usage: "ingest [path]", summary: "Ingest files or GitHub data" }],
+    help: [{ usage: "ingest [path]", summary: "Deprecated: use map --full-ingest" }],
   },
   {
     names: ["search"],
@@ -196,7 +196,7 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
   {
     names: ["map"],
     load: async () => (await import("../commands/map.js")).registerMapCommand,
-    help: [{ usage: "map [path]", summary: "Map system" }],
+    help: [{ usage: "map [path]", summary: "Map system (add --github for GitHub data)" }],
   },
   {
     names: ["smells"],

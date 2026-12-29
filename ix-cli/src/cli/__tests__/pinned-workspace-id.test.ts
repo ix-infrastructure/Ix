@@ -27,9 +27,9 @@ import {
   staleWorkspaceCleanup,
   workspaceStateFor,
 } from "../bootstrap.js";
-import { registerIngestCommand } from "../commands/ingest.js";
+import { INGEST_DEPRECATION_NOTICE, registerIngestCommand } from "../commands/ingest.js";
 import { registerMapCommand } from "../commands/map.js";
-import { acquireMapLock } from "../single-flight.js";
+import { acquireMapLock, lockPathForTest } from "../single-flight.js";
 import { workspaceIdForPath } from "../system.js";
 import { loadWorkspaces, resetMalformedPruneWarningsForTests } from "../config.js";
 import { createClient } from "../../client/factory.js";
@@ -507,6 +507,73 @@ describe("ix map --prune-stale-workspace", () => {
       lock!.release();
     }
   });
+});
+
+// `ix ingest` is deprecated (#1108): `ix map` carries its flags, and
+// --full-ingest sends the full patches it sent.
+describe("ix map: the flags it took over from ix ingest", () => {
+  // A map holds its lock until the process exits; let go between runs here.
+  const mapOnce = async (args: string[]) => {
+    try { return await runMap(args); } finally { fs.rmSync(lockPathForTest(ws), { force: true }); }
+  };
+  const committed = () => requests.filter((q) => q.url.startsWith("/v1/patch")).map((q) => q.body).join("");
+  const sentChunks = () => /"kind":\s*"chunk"/.test(committed());
+
+  it("--full-ingest sends the chunks a plain map strips", async () => {
+    writeConfig(baseUrl, [{ id: workspaceIdForPath(ws), root: ws, name: "clone" }]);
+    const plain = await mapOnce([ws, "--format", "json"]);
+    expect(plain.exitCode, plain.err).toBe(0);
+    expect(committed()).not.toBe("");
+    expect(sentChunks()).toBe(false);
+
+    requests.length = 0;
+    const full = await mapOnce([ws, "--format", "json", "--full-ingest", "--force"]);
+    expect(full.exitCode, full.err).toBe(0);
+    expect(sentChunks()).toBe(true);
+  }, 60_000);
+
+  it("refuses --force and --full-ingest on a remote backend before anything runs", async () => {
+    cloud.ready = true;
+    writeConfig(baseUrl, [{ id: workspaceIdForPath(ws), root: ws, name: "clone" }]);
+    for (const flag of ["--force", "--full-ingest"]) {
+      const r = await mapOnce([ws, flag]);
+      expect(r.exitCode).toBe(1);
+      expect(r.err).toContain("run against a local backend only");
+      expect(cloud.ran).toBe(false);
+    }
+  });
+
+  it("refuses --force while another map holds the workspace, instead of dropping it", async () => {
+    writeConfig(baseUrl, [{ id: workspaceIdForPath(ws), root: ws, name: "clone" }]);
+    const lock = acquireMapLock(ws, "test holder");
+    expect(lock).not.toBeNull();
+    try {
+      const r = await runMap([ws, "--force", "--full-ingest"]);
+      expect(r.exitCode).toBe(1);
+      expect(r.err).toContain("run ix map --force --full-ingest again once it finishes");
+      expect(r.fetches).toBe(0);
+    } finally {
+      lock!.release();
+    }
+  });
+
+  it("--github takes no path or ingest flag", async () => {
+    for (const extra of [[ws], ["--force"], ["--full-ingest"]]) {
+      const r = await runMap(["--github", "owner/repo", ...extra]);
+      expect(r.exitCode).toBe(1);
+      expect(r.err).toContain("--github adds GitHub data");
+      expect(r.fetches).toBe(0);
+    }
+  });
+
+  it("ix ingest still runs, with the deprecation warning on stderr only", async () => {
+    writeConfig(baseUrl, [{ id: workspaceIdForPath(ws), root: ws, name: "clone" }]);
+    const r = await runIngest([ws, "--format", "json"]);
+    expect(r.exitCode, r.err).toBe(0);
+    expect(r.err).toContain(INGEST_DEPRECATION_NOTICE);
+    expect(r.out).not.toContain("deprecated");
+    expect(sentChunks()).toBe(true);
+  }, 60_000);
 });
 
 describe("deleteWorkspace", () => {

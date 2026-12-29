@@ -98,6 +98,11 @@ describe('mapModeForIngest', () => {
   it('lets watch request full canonical patches after the map lock is acquired', () => {
     expect(mapModeForIngest('1')).toBe(false);
   });
+
+  it('sends full patches for ix map --full-ingest', () => {
+    expect(mapModeForIngest(undefined, true)).toBe(false);
+    expect(mapModeForIngest('0', true)).toBe(false);
+  });
 });
 
 describe('describeEmptyCompletedMap', () => {
