@@ -13,7 +13,8 @@
 // crashed map, an unreachable database) fails the run either way.
 
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -535,5 +536,124 @@ describe("an extractor upgrade over a real backend (IN-20)", () => {
     const actual = await signature(env, co);
     const noChunks = (sig: typeof actual) => ({ nodes: sig.nodes.filter((line) => !line.startsWith("chunk|")), edges: sig.edges });
     expectSameGraph("a precommitted file's orphan is retired", noChunks(actual), noChunks(fresh));
+  });
+});
+
+// `ix impact <file>` adds the files its git history changed with it (W3/W9):
+// where a change follows that no call or import leads to.
+describe("impact: what a file changes with", () => {
+  it("lists the files changed in the same commits, from the checkout's history", () => {
+    const co = checkout("polyglot");
+    for (const n of [1, 2]) {
+      edit(co, "web/src/format.ts", (t) => `${t}\n// change ${n}\n`);
+      edit(co, "web/src/math.ts", (t) => `${t}\n// change ${n}\n`);
+      git(co.dir, "commit", "-qam", `paired change ${n}`);
+    }
+    map(env, co);
+    const out = JSON.parse(ix(env, co, ["impact", "web/src/format.ts", "--format", "json"]).stdout) as {
+      changesWith?: Array<{ path: string; commits: number }>;
+    };
+    // The fixture's own first commit holds both files too: at least the two paired commits.
+    const math = out.changesWith?.find((p) => p.path === "web/src/math.ts");
+    expect(math?.commits).toBeGreaterThanOrEqual(2);
+  });
+});
+
+// W8.1: a gRPC service shared by two repositories -- the server's, and a
+// client that vendors its .proto -- is one service. Each repository is mapped
+// on its own (a solo ingest, so the stitcher runs); the second map's stitch
+// joins on `proto:<package>.<Service>` and links the two declarations, in both
+// directions, while a vendored grpc.health proto links nothing.
+describe("gRPC services across repositories", () => {
+  const proto = (rpcs: string[]) => [
+    'syntax = "proto3";', "package ix.e2e.graphstore.v1;", "",
+    "service GraphWriter {", ...rpcs.map((r) => `  rpc ${r}(${r}Request) returns (${r}Response);`), "}",
+    ...rpcs.flatMap((r) => [`message ${r}Request { string path = 1; }`, `message ${r}Response { repeated string paths = 1; }`]), "",
+  ].join("\n");
+  const health = ['syntax = "proto3";', "package grpc.health.v1;", "service Health {", "  rpc Check(Req) returns (Res);", "}",
+    "message Req { string service = 1; }", "message Res { int32 status = 1; }", ""].join("\n");
+  const repo = (name: string, files: Record<string, string>): string => {
+    const dir = join(mkdtempSync(join(tmpdir(), "ix-e2e-src-")), name);
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(join(dir, rel, ".."), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+    return dir;
+  };
+
+  it("links each repository's declaration of a service to the other's", async () => {
+    const server = checkout(repo("gateway", {
+      "go/proto/graphstore.proto": proto(["Write", "LookupSourcePaths"]),
+      "go/proto/health.proto": health,
+      "go/server/server.go": "package server\n\nfunc Serve() int { return 1 }\n",
+    }));
+    const client = checkout(repo("platform", {
+      "shared/proto/graphstore.proto": proto(["Write"]),
+      "shared/proto/health.proto": health,
+      "src/client.ts": "export function connect(): number { return 1; }\n",
+    }));
+    map(env, server);
+    map(env, client);
+
+    const [, patchBuilder] = await loadIngestionModules();
+    const nodeId = (patchBuilder as unknown as { symbolNodeId: (ws: string, path: string, qk: string) => string }).symbolNodeId;
+    const serverSvc = nodeId(workspaceId(server), "go/proto/graphstore.proto", "GraphWriter");
+    const clientSvc = nodeId(workspaceId(client), "shared/proto/graphstore.proto", "GraphWriter");
+    const ixClient = new IxClient(env.endpoint);
+    const linked = async (from: string, to: string): Promise<boolean> => {
+      const out = await ixClient.expand(from, { direction: "both", predicates: ["IMPORTS"] });
+      return out.edges.some((e) => (e.src === from && e.dst === to) || (e.src === to && e.dst === from));
+    };
+    expect(await linked(serverSvc, clientSvc), "server's service -> client's copy").toBe(true);
+    expect(await linked(clientSvc, serverSvc), "client's copy -> server's service").toBe(true);
+
+    const serverHealth = nodeId(workspaceId(server), "go/proto/health.proto", "Health");
+    const clientHealth = nodeId(workspaceId(client), "shared/proto/health.proto", "Health");
+    expect(await linked(serverHealth, clientHealth), "shared infrastructure protos are never linked").toBe(false);
+  });
+});
+
+describe("impact on a .proto: the same service in other repositories", () => {
+  it("names the other repository's copy and what changed with it there", async () => {
+    const svc = ['syntax = "proto3";', "package ix.e2e.peer.v1;", "service Ledger {", "  rpc Expire(Req) returns (Res);", "}",
+      "message Req { string id = 1; }", "message Res { int32 n = 1; }", ""].join("\n");
+    const mk = (name: string, files: Record<string, string>): string => {
+      const dir = join(mkdtempSync(join(tmpdir(), "ix-e2e-src-")), name);
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(dir, rel, ".."), { recursive: true });
+        writeFileSync(join(dir, rel), text);
+      }
+      return dir;
+    };
+    // Enough files in more than one directory for the map to form regions.
+    const server = checkout(mk("ledger-server", {
+      "proto/ledger.proto": svc,
+      "cmd/server/main.go": "package main\n\nimport \"example.com/ledger/internal/ledger\"\n\nfunc main() { ledger.Serve() }\n",
+      "internal/ledger/serve.go": "package ledger\n\nfunc Serve() int { return expire(1) }\n",
+      "internal/ledger/expire.go": "package ledger\n\nfunc expire(n int) int { return n - 1 }\n",
+    }));
+    const clientCo = checkout(mk("ledger-client", {
+      "shared/proto/ledger.proto": svc,
+      "src/LedgerClient.ts": "export function expire(id: string): string { return id; }\n",
+      "src/BudgetStore.ts": "import { expire } from \"./LedgerClient\";\nexport function settle(id: string): string { return expire(id); }\n",
+      "src/app/main.ts": "import { settle } from \"../BudgetStore\";\nexport function run(): string { return settle(\"a\"); }\n",
+    }));
+    // One machine, one IX_HOME: both workspaces registered side by side.
+    const client: Checkout = { dir: clientCo.dir, ixHome: server.ixHome };
+    for (const n of [1, 2]) {
+      edit(client, "shared/proto/ledger.proto", (t) => `${t}// rev ${n}\n`);
+      edit(client, "src/LedgerClient.ts", (t) => `${t}// rev ${n}\n`);
+      git(client.dir, "commit", "-qam", `ledger change ${n}`);
+    }
+    map(env, server);
+    map(env, client);
+    const out = JSON.parse(ix(env, server, ["impact", "proto/ledger.proto", "--format", "json"]).stdout) as {
+      otherRepos?: Array<{ via: string; path: string; root?: string; changesWith?: Array<{ path: string; commits: number }> }>;
+    };
+    const peer = out.otherRepos?.find((p) => p.path === "shared/proto/ledger.proto");
+    expect(peer?.via).toBe("proto:ix.e2e.peer.v1.Ledger");
+    expect(peer?.root).toBe(client.dir);
+    // The fixture's first commit holds both files too: at least the two paired commits.
+    expect(peer?.changesWith?.find((c) => c.path === "src/LedgerClient.ts")?.commits).toBeGreaterThanOrEqual(2);
   });
 });

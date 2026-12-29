@@ -134,7 +134,9 @@ graph), `depth`, `systemPath`, `riskSummary`, `riskLevel`, `riskCategory`,
 - leaf targets (functions, methods, ...): `callerList`, `calleeList`,
   `propagationBuckets`;
 - container targets (`class`, `module`, `file`, `object`, `trait`,
-  `interface`): `topImpactedMembers`, `propagationBuckets`, `dependentList`;
+  `interface`): `topImpactedMembers`, `propagationBuckets`, `dependentList`, and for a file
+  in a local git checkout `changesWith` (`{path, commits}`: files changed in the same
+  commits, from git history; `IX_IMPACT_COCHANGE=0` turns it off);
 
 then `decisions`, `tasks`, `bugs` (and `diagnostics` on containers).
 
