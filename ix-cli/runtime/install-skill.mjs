@@ -353,7 +353,9 @@ function main(argv = process.argv.slice(2)) {
     process.stdout.write("Start a new session so the agent picks it up, then ask it to use Ix:\n");
     process.stdout.write('  "Set up Ix and map this repo"\n');
   }
-  return conflicts === 0 ? 0 : 1;
+  // In dry-run mode, "would-refuse" is informational, not a failure.
+  const hardConflicts = options.dryRun ? 0 : conflicts;
+  return hardConflicts === 0 ? 0 : 1;
 }
 
 process.exitCode = main();
