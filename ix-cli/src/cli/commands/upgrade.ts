@@ -1047,8 +1047,9 @@ export function cleanupCompassSwap(compassDir: string, stagingDir: string, backu
  * permanently broken `ix view`.
  */
 export function sweepUpgradeOrphans(ixHome: string, installDir: string): void {
-  const safeHome = assertNoSymlinkComponents(ixHome);
-  const safeInstallDir = assertNoSymlinkComponents(installDir);
+  const boundary = dirname(ixHome);
+  const safeHome = assertNoSymlinkComponents(ixHome, boundary);
+  const safeInstallDir = assertNoSymlinkComponents(installDir, boundary);
   if (!isPathWithin(safeHome, safeInstallDir)) {
     throw new Error(`refusing to sweep outside IX_HOME: ${safeInstallDir}`);
   }
@@ -1295,9 +1296,10 @@ export function isLiveScratch(name: string): boolean {
  */
 export function prepareDownloadDir(ixHome: string, installDir: string, prefix: string): string {
   if (!/^\.[A-Za-z0-9._-]+-$/.test(prefix)) throw new Error(`invalid upgrade scratch prefix: ${prefix}`);
-  const safeHome = assertNoSymlinkComponents(ixHome);
+  const boundary = dirname(ixHome);
+  const safeHome = assertNoSymlinkComponents(ixHome, boundary);
   mkdirSync(safeHome, { recursive: true });
-  assertNoSymlinkComponents(safeHome);
+  assertNoSymlinkComponents(safeHome, boundary);
   sweepUpgradeOrphans(safeHome, installDir);
   // mkdtemp appends its own randomness, so the shape is `<prefix><pid>-<rand>`
   // and isLiveScratch's `-<digits>-<rand>` match finds the pid.

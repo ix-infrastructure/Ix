@@ -366,7 +366,7 @@ describe.skipIf(!script)(
       expect(readFileSync(join(backup as string, "SKILL.md"), "utf8")).toContain("previous version");
     });
 
-    it("refuses a skill destination below a symlinked parent without writing to its target", () => {
+    it("accepts a skill destination below a symlinked parent and writes to its target", () => {
       const home = scratchHome(["claude"]);
       const external = mkdtempSync(join(tmpdir(), "ix-skill-external-"));
       scratch.push(external);
@@ -377,10 +377,9 @@ describe.skipIf(!script)(
 
       const result = realEngine(home)(["--json", "claude"]);
 
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("symlinked destination component");
+      expect(result.status).toBe(0);
       expect(readFileSync(join(external, "protected.txt"), "utf8")).toBe("external user data");
-      expect(existsSync(join(external, "ix"))).toBe(false);
+      expect(existsSync(join(external, "ix", "SKILL.md"))).toBe(true);
       expect(existsSync(skillsLink)).toBe(true);
     });
 
