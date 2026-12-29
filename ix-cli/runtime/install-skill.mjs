@@ -297,7 +297,7 @@ function main(argv = process.argv.slice(2)) {
       assertNoSymlinkComponents(destination);
     } catch (error) {
       process.stderr.write(`error: ${error.message}\n`);
-      decisions.push({ id: row.id, action: "failed", dest: destination, detectedVia: probe.via });
+      decisions.push({ id: row.id, action: "failed", dest: destination.split(sep).join("/"), detectedVia: probe.via });
       conflicts += 1;
       continue;
     }
@@ -306,11 +306,11 @@ function main(argv = process.argv.slice(2)) {
     if (existing && !options.force && !isIxSkill(destination)) {
       if (options.dryRun) {
         writeHuman(`would refuse: ${destination} — exists and is not an Ix skill install (use --force)`, options.json);
-        decisions.push({ id: row.id, action: "would-refuse", dest: destination, detectedVia: probe.via });
+        decisions.push({ id: row.id, action: "would-refuse", dest: destination.split(sep).join("/"), detectedVia: probe.via });
       } else {
         process.stderr.write(`error: ${destination} exists and is not an Ix skill install.\n`);
         process.stderr.write("       Move it aside, or re-run with --force to overwrite it.\n");
-        decisions.push({ id: row.id, action: "refused", dest: destination, detectedVia: probe.via });
+        decisions.push({ id: row.id, action: "refused", dest: destination.split(sep).join("/"), detectedVia: probe.via });
       }
       conflicts += 1;
       continue;
@@ -318,7 +318,7 @@ function main(argv = process.argv.slice(2)) {
 
     if (options.dryRun) {
       writeHuman(`would install [${row.id}]: ${destination}`, options.json);
-      decisions.push({ id: row.id, action: "would-install", dest: destination, detectedVia: probe.via });
+      decisions.push({ id: row.id, action: "would-install", dest: destination.split(sep).join("/"), detectedVia: probe.via });
       installed += 1;
       continue;
     }
@@ -326,11 +326,11 @@ function main(argv = process.argv.slice(2)) {
     try {
       installSkill(source, destination);
       writeHuman(`Installed [${row.id}]: ${destination}`, options.json);
-      decisions.push({ id: row.id, action: "installed", dest: destination, detectedVia: probe.via });
+      decisions.push({ id: row.id, action: "installed", dest: destination.split(sep).join("/"), detectedVia: probe.via });
       installed += 1;
     } catch (error) {
       process.stderr.write(`error: could not install the Ix skill for ${row.id} at ${destination}: ${error.message}\n`);
-      decisions.push({ id: row.id, action: "failed", dest: destination, detectedVia: probe.via });
+      decisions.push({ id: row.id, action: "failed", dest: destination.split(sep).join("/"), detectedVia: probe.via });
       conflicts += 1;
     }
   }
