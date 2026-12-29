@@ -291,6 +291,183 @@ describe("the breadth-first walk reproduces the depth-first one", () => {
   });
 });
 
+// ── Every node within an explicit depth ─────────────────────────────
+
+/** Ids at most `maxDepth` steps from the root, by a plain breadth-first search. */
+function idsWithin(adjacency: Adjacency, rootId: string, maxDepth: number): string[] {
+  const seen = new Set<string>([rootId]);
+  let level = [rootId];
+  for (let depth = 0; depth < maxDepth && level.length > 0; depth++) {
+    const next: string[] = [];
+    for (const id of level) {
+      for (const n of Object.values(adjacency[id] ?? {}).flat()) {
+        if (seen.has(n.id)) continue;
+        seen.add(n.id);
+        const name = n.name || n.attrs?.name || "";
+        if (name && !isRawId(name)) next.push(n.id);
+      }
+    }
+    level = next;
+  }
+  seen.delete(rootId);
+  return [...seen].sort();
+}
+
+function idsIn(tree: DependencyNode[], rootId: string): string[] {
+  const ids = new Set<string>();
+  const collect = (nodes: DependencyNode[]): void => { for (const n of nodes) { ids.add(n.id); collect(n.children); } };
+  collect(tree);
+  ids.delete(rootId);
+  return [...ids].sort();
+}
+
+describe("everyNodeWithinDepth", () => {
+  const fn = (id: string) => ({ id, name: id, kind: "function", provenance: { source_uri: `src/${id}.ts` } });
+  /** The tree as `name(children)`, `~` for a cycle mark. */
+  const shape = (nodes: DependencyNode[]): string =>
+    nodes.map((n) => `${n.name}${n.cycle ? "~" : ""}${n.children.length ? `(${shape(n.children)})` : ""}`).join(" ");
+
+  it("expands a node first met at the depth limit where it is met again nearer the root", async () => {
+    // root <- near, both;  near <- both;  both <- top. `both` is met first
+    // under `near`, at the limit of 2, and then at depth 1.
+    const adjacency: Adjacency = {
+      root: { CALLS: [fn("near"), fn("both")] },
+      near: { CALLS: [fn("both")] },
+      both: { CALLS: [fn("top")] },
+      top: { CALLS: [fn("beyond")] },
+    };
+    const { client, stats } = clientFor(adjacency);
+    const walk = await buildDependencyTree(client, "root", { maxDepth: 2, maxNodes: 100, everyNodeWithinDepth: true });
+    expect(shape(walk.tree)).toBe("near(both) both(top)");
+    expect(walk).toMatchObject({ nodesVisited: 4, maxDepthReached: 2, truncated: false, depthLimited: true });
+    expect([...stats.ids].sort()).toEqual(["both", "near", "root"]);
+
+    // The default walk keeps its output.
+    const plain = await buildDependencyTree(clientFor(adjacency).client, "root", { maxDepth: 2, maxNodes: 100 });
+    expect(shape(plain.tree)).toBe("near(both) both~");
+  });
+
+  it("follows an expanded node again when the limit cut its subtree the first time", async () => {
+    // `x` is expanded at depth 2, which stops at `y`; from depth 1, y's
+    // caller is within the limit of 3.
+    const adjacency: Adjacency = {
+      root: { CALLS: [fn("a"), fn("x")] },
+      a: { CALLS: [fn("x")] },
+      x: { CALLS: [fn("y")] },
+      y: { CALLS: [fn("top")] },
+    };
+    const walk = await buildDependencyTree(clientFor(adjacency).client, "root", { maxDepth: 3, maxNodes: 100, everyNodeWithinDepth: true });
+    expect(shape(walk.tree)).toBe("a(x(y)) x(y(top))");
+    // `top` is as far as the limit goes, and it was not looked past.
+    expect(walk.depthLimited).toBe(true);
+  });
+
+  it("ends on a cycle through the node it follows again", async () => {
+    const adjacency: Adjacency = {
+      root: { CALLS: [fn("a"), fn("b")] },
+      a: { CALLS: [fn("b"), fn("root")] },
+      b: { CALLS: [fn("a"), fn("b"), fn("c")] },
+      c: { CALLS: [fn("b"), fn("root")] },
+    };
+    const walk = await buildDependencyTree(clientFor(adjacency).client, "root", { maxDepth: 2, maxNodes: 100, everyNodeWithinDepth: true });
+    expect(shape(walk.tree)).toBe("a(b root~) b(a~ b~ c)");
+  });
+
+  it("lists what a plain breadth-first search does, without another request", async () => {
+    let repaired = 0;
+    for (let seed = 1; seed <= 60; seed++) {
+      const adjacency = randomGraph(seed, 12 + (seed % 25), DEPENDS_PREDICATES, 1 + (seed % 3));
+      for (const maxDepth of [1, 2, 3, 4, 5, 8]) {
+        const bounds = { maxDepth, maxNodes: Infinity };
+        const plain = clientFor(adjacency);
+        const old = await buildDependencyTree(plain.client, "n0", bounds);
+        const full = clientFor(adjacency, seed);
+        const walk = await buildDependencyTree(full.client, "n0", { ...bounds, everyNodeWithinDepth: true });
+        const within = idsWithin(adjacency, "n0", maxDepth);
+        expect(idsIn(walk.tree, "n0"), `seed ${seed} depth ${maxDepth}`).toEqual(within);
+        expect([...full.stats.ids].sort()).toEqual([...plain.stats.ids].sort());
+        if (idsIn(old.tree, "n0").length < within.length) repaired++;
+        // Nothing stopped at the limit: nothing to add, the same tree.
+        if (!old.depthLimited) expect(walk).toEqual(old);
+      }
+    }
+    expect(repaired).toBeGreaterThan(0);
+  });
+
+  it("falls back to the breadth-first tree when listing nodes twice would spend the cap", async () => {
+    // As in the first test, with a cap that fits each expansion once.
+    const adjacency: Adjacency = {
+      root: { CALLS: [fn("a"), fn("x")] },
+      a: { CALLS: [fn("x")] },
+      x: { CALLS: [fn("y")] },
+      y: { CALLS: [fn("top")] },
+    };
+    const walk = await buildDependencyTree(clientFor(adjacency).client, "root", { maxDepth: 3, maxNodes: 5, everyNodeWithinDepth: true });
+    expect(shape(walk.tree)).toBe("a(x~) x(y(top))");
+    expect(walk).toMatchObject({ nodesVisited: 5, truncated: false });
+
+    for (let seed = 1; seed <= 40; seed++) {
+      const graph = randomGraph(seed, 25, DEPENDS_PREDICATES, 1);
+      for (const maxNodes of [5, 10, 20, 40, 80]) {
+        const bounded = await buildDependencyTree(clientFor(graph).client, "n0", { maxDepth: 3, maxNodes, everyNodeWithinDepth: true });
+        expect(bounded.nodesVisited).toBeLessThanOrEqual(maxNodes);
+        if (!bounded.truncated) expect(idsIn(bounded.tree, "n0"), `seed ${seed} cap ${maxNodes}`).toEqual(idsWithin(graph, "n0", 3));
+      }
+    }
+  });
+});
+
+// ── Keeping only some nodes ─────────────────────────────────────────
+
+describe("testsOnly", () => {
+  const fn = (id: string, role = "production") => ({ id, name: id, kind: "function", attrs: { role } });
+  const names = (nodes: DependencyNode[]): any[] => nodes.map((n) => (n.children.length ? [n.name, names(n.children)] : n.name));
+
+  it("keeps tests, fixtures and the nodes on the way to them", async () => {
+    const adjacency: Adjacency = {
+      root: { CALLS: [fn("caller"), fn("helper"), fn("test", "test")] },
+      caller: { CALLS: [fn("main")] },
+      helper: { CALLS: [fn("main"), fn("fixture", "fixture")] },
+      test: { CALLS: [fn("runner")] },
+    };
+    const walk = await buildDependencyTree(clientFor(adjacency).client, "root", { ...UNBOUNDED, testsOnly: true });
+    expect(names(walk.tree)).toEqual([["helper", ["fixture"]], "test"]);
+    expect(walk.matches).toBe(2);
+    // The counters still describe the walk.
+    expect(walk.nodesVisited).toBe(7);
+  });
+
+  it("keeps a node whose way to a test is shown at another occurrence, in either order", async () => {
+    // test -> shared -> root, and shared -> other -> root: whichever of
+    // `shared`'s two places is expanded, `other` leads to the test.
+    for (const first of [["shared", "other"], ["other", "shared"]]) {
+      const adjacency: Adjacency = {
+        root: { CALLS: first.map((id) => fn(id)) },
+        other: { CALLS: [fn("shared")] },
+        shared: { CALLS: [fn("test", "test")] },
+      };
+      const walk = await buildDependencyTree(clientFor(adjacency).client, "root", { ...UNBOUNDED, testsOnly: true });
+      expect(walk.tree.map((n) => n.name)).toEqual(first);
+      expect(walk.matches).toBe(1);
+    }
+  });
+
+  it("does not count a way back through the root, or the root itself", async () => {
+    const adjacency: Adjacency = {
+      root: { CALLS: [fn("mutual"), fn("test", "test"), fn("root", "test")] },
+      mutual: { CALLS: [fn("root", "test")] },
+    };
+    const walk = await buildDependencyTree(clientFor(adjacency).client, "root", { ...UNBOUNDED, testsOnly: true });
+    expect(names(walk.tree)).toEqual(["test"]);
+    expect(walk.matches).toBe(1);
+  });
+
+  it("keeps nothing when there is no test", async () => {
+    const walk = await buildDependencyTree(clientFor({ root: { CALLS: [fn("caller")] } }).client, "root", { ...UNBOUNDED, testsOnly: true });
+    expect(walk).toMatchObject({ tree: [], matches: 0, nodesVisited: 1 });
+  });
+});
+
 // ── Cap semantics under level order ─────────────────────────────────
 
 describe("when the node cap cuts the walk", () => {
