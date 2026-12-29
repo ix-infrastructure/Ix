@@ -3164,8 +3164,19 @@ export async function ingestFiles(
     const mtimeCache = (opts.force || workspaceMigrated)
       ? new Map<string, number>()
       : new Map(resumedRebuild ?? previousMtimes);
+    // Ix#1230 review: keep the exact set of current files the resume re-sent
+    // because their rebuild-progress entry was missing. The Idempotent-settle
+    // exception in settleCommitted is limited to these files; a file that is
+    // present in the progress map but was reverted to earlier committed bytes
+    // must still raise the F-01 warning.
+    const resumeMissingPaths = new Set<string>();
     if (resumedRebuild) {
-      for (const filePath of filePaths) if (!resumedRebuild.has(filePath)) forceReingestPaths.add(filePath);
+      for (const filePath of filePaths) {
+        if (!resumedRebuild.has(filePath)) {
+          forceReingestPaths.add(filePath);
+          resumeMissingPaths.add(filePath);
+        }
+      }
     }
     let rebuildSavedAt = 0;
     // Committed patches carry the workspace-relative path; progress is keyed
@@ -3616,6 +3627,10 @@ export async function ingestFiles(
     const isForced = (relFilePath: string): boolean =>
       (forcedRelativePaths ??= new Set([...forceReingestPaths].map(toWorkspaceRelative))).has(relFilePath);
 
+    // Workspace-relative view of the files the resume re-sent because their
+    // progress entry was missing (see resumeMissingPaths).
+    const resumeMissingRelative = new Set([...resumeMissingPaths].map(toWorkspaceRelative));
+
     /**
      * Record a patch the backend took, or one it only claims to hold.
      *
@@ -3625,6 +3640,17 @@ export async function ingestFiles(
      * in between (F-01). Such a patch is counted in `replayedChanges`, named in
      * the summary, and kept away from `onCommitted`, and its file keeps its old
      * mtime in the baseline so the next run tries again.
+     *
+     * Exception (Ix#1215): a resumed extractor rebuild re-sends a file whose
+     * rebuild-progress entry was lost, so its patch committed before the
+     * interruption but the progress save did not. The backend answering
+     * `Idempotent` confirms that same rebuild's patch is already in the graph
+     * for the current bytes; settle it through the normal path below, closing
+     * the rebuild progress and baseline instead of raising the F-01 warning.
+     * The exception is deliberately limited to those missing-progress files
+     * (resumeMissingRelative): a file the progress map does know about but that
+     * was reverted to earlier committed bytes still means the graph is stale,
+     * as do deletion patches, and keeps the warning below.
      */
     const settleCommitted = (
       item: PreparedPatch,
@@ -3633,6 +3659,13 @@ export async function ingestFiles(
       onCommitted?: (item: PreparedPatch, rev: number) => void,
     ): void => {
       if (replay && item.changed) {
+        // Only the files the resume itself re-sent because their progress entry
+        // was missing are safe to count as applied from an Idempotent reply.
+        if (resumeMissingRelative.has(item.filePath)) {
+          committedRel.add(item.filePath);
+          onCommitted?.(item, rev);
+          return;
+        }
         replayedChanges.add(item.filePath);
         return;
       }
