@@ -84,11 +84,12 @@ describe('resolveEdges is independent of batching', () => {
   });
 
   for (const [name, corpus] of [['mixed fixture', mixed], ['this package', ownSources()]] as const) {
-    it(`any partition and order of ${name} gives the edges of one call`, () => {
+    it(`any partition and order of ${name} gives the edges of one call`, async () => {
       const index = indexOf(corpus);
       const whole = new Set(resolveEdges(corpus, undefined, index).map(key));
       expect(whole.size).toBeGreaterThan(0);
-      fc.assert(
+      // fast-check 5 returns a promise here even for a sync property.
+      await fc.assert(
         fc.property(
           fc.array(fc.nat(3), { minLength: corpus.length, maxLength: corpus.length }),
           fc.boolean(),
