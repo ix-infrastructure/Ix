@@ -39,21 +39,24 @@ or nothing.
 By default (IX_HOOK_REPORT=interface) it speaks only when an edit changed a
 symbol's interface: removed or renamed it ("you removed \`x\`; 2 call sites
 still use it"), changed its declaration header (was:/now: lines, then the
-callers still using the old signature), or changed a type's declarations
-outside its members (enum constants, interface members, fields; then its
-users). It lists only call sites in the same file or reached by an edge whose
-confidence is at least IX_HOOK_MIN_CONFIDENCE (default 0.8), and only those
-not yet edited this session (a line the working tree's diff wrote, or one next
-to it; outside git, a file the edit tools wrote). A body-only edit prints
-nothing, and so does a degraded or empty graph. IX_HOOK_REPORT=all prints the
-older report on every edited symbol: its callers, importers that use it, and
-tests that reach it. Always exits 0: a backend that is down, an
-unmapped workspace, a file not in the graph or a non-code file all print
-nothing. Gives up after IX_HOOK_TIMEOUT_MS (default 3000). IX_HOOK_DEBUG=1
-says why on stderr; IX_HOOK_LOG=<file> appends one JSON line per call saying
-what it did (no_changes, diff_unchanged, reported, silent, timeout;
-tool-edit outside git) and why, with each classified symbol's change, the
-rows shown, and those left out (below_bar, touched, body_only).
+callers not edited since), or changed a type's declarations outside its
+members (enum constants, interface members, fields; then its users). It does
+not check whether a call still fits; a change that only adds an optional
+parameter or changes a default value (TypeScript, JavaScript, Python) says so
+and lists no plain calls. It lists only call sites in the same file or reached
+by an edge whose confidence is at least IX_HOOK_MIN_CONFIDENCE (default 0.8),
+and only those not yet edited this session (a call the working tree's diff
+wrote in or next to; outside git, a file the edit tools wrote). Callers in
+test files are counted, not listed. A body-only edit prints nothing, and so
+does a degraded or empty graph. IX_HOOK_REPORT=all prints the older report on
+every edited symbol: its callers, importers that use it, and tests that reach
+it. Always exits 0: a backend that is down, an unmapped workspace, a file not
+in the graph or a non-code file all print nothing. Gives up after
+IX_HOOK_TIMEOUT_MS (default 3000). IX_HOOK_DEBUG=1 says why on stderr;
+IX_HOOK_LOG=<file> appends one JSON line per call saying what it did
+(no_changes, diff_unchanged, reported, silent, timeout; tool-edit outside git)
+and why, with each classified symbol's change, the rows shown, and those left
+out (below_bar, touched, body_only, compatible, tests).
 
 .claude/settings.json:
   {"hooks":{"PostToolUse":[{"matcher":"Edit|MultiEdit|Write|Bash",
@@ -131,7 +134,7 @@ context after an edit, this one replaces a test run's output.
 
   hook
     .command("claude-stop")
-    .description("Claude Code Stop hook: before the agent finishes, list call sites still using the old form of what it changed")
+    .description("Claude Code Stop hook: before the agent finishes, list call sites of what it changed that were not edited")
     .option("--graph-root <dir>", "Mapped workspace to query (default: the one containing the changed files)")
     .option("--worktree <dir>", "Checkout the agent edits (default: git root of the hook cwd); mapped to the same relative paths in --graph-root")
     .option("--budget <tokens>", "Token budget for the list it hands back (~4 chars a token)", (v: string) => parseBudgetOption(v, String(DEFAULT_TOKEN_BUDGET)), DEFAULT_TOKEN_BUDGET)
@@ -141,11 +144,11 @@ tree's diff against HEAD, whatever claude-post-edit already reported or never
 saw, with its default rules: an interface change (a removed or renamed
 definition, a changed declaration header, a type's changed declarations) and
 its call sites in the same file or reached by an edge whose confidence is at
-least IX_HOOK_MIN_CONFIDENCE (default 0.8), leaving out sites on lines the diff
-wrote or next to one. When some are left it prints
-{"decision":"block","reason":"Ix: before you finish, N call sites may still use
-the old form of what you changed: ..."}, which keeps Claude going one more
-turn with the list; otherwise nothing.
+least IX_HOOK_MIN_CONFIDENCE (default 0.8), leaving out calls the diff wrote
+in or next to, and changes that leave every call valid. When some are left it
+prints {"decision":"block","reason":"Ix: before you finish, N call sites may
+still use the old form of what you changed: ..."}, which keeps Claude going
+one more turn with the list; otherwise nothing.
 
 It raises the same unresolved set once, and at most twice a session (state in
 IX_HOOK_STATE_DIR, default <IX_HOME>/hook-state). Prints nothing when the

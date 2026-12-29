@@ -4,8 +4,11 @@ import * as path from "node:path";
 import type { IxClient } from "../client/api.js";
 import { activeReadScope, ensureReadScope } from "./resolve.js";
 import {
-  SourceFiles, anchorSpan, bareName, countDeclarations, findEdgeSite, findImports, findUses, importKeys, type EdgeSite,
+  SourceFiles, anchorSpan, bareName, callerUses, callerValueUses, countDeclarations, findEdgeSite, findImports, findUses, importKeys,
+  useSite, valueUses, type EdgeSite, type UseSite,
 } from "./edge-sites.js";
+import { callEndLine, tokenLanguage } from "./code-tokens.js";
+import { compatibleChange, type CompatibleChange } from "./signature-compat.js";
 import { rowLocation } from "./format.js";
 import { checkGraphHealth, isUnhealthy, type GraphHealth } from "./graph-health.js";
 import { isTestPath } from "./explain/related-files.js";
@@ -76,6 +79,12 @@ export interface SymbolChange {
   before?: string[];
   /** The same after it. */
   after?: string[];
+  /**
+   * `signature` only: every call the old declaration took, the new one takes
+   * too (see `signature-compat.ts`). Absent when it does not, and when that
+   * cannot be told.
+   */
+  compatible?: CompatibleChange;
 }
 
 export interface AroundRef {
@@ -141,9 +150,12 @@ export interface AroundSymbol {
   change?: SymbolChange;
   /**
    * With `classify` only: dependents left out of `callers` and `users`, rows
-   * and totals -- below the confidence bar, or already touched this session.
+   * and totals -- below the confidence bar, already touched this session, or
+   * calling a function whose change is `compatible`. `tests` counts the
+   * confident, untouched dependents in test files, which are never listed;
+   * not counted for a removed name. The last two are absent when zero.
    */
-  filtered?: { belowBar: number; touched: number };
+  filtered?: { belowBar: number; touched: number; compatible?: number; tests?: number };
 }
 
 /**
@@ -361,17 +373,7 @@ function normalizeHeader(text: string): string {
  * above the header are skipped. Undefined when there is nothing to read.
  */
 export function declarationHeader(lines: string[], start: number): string | undefined {
-  let i = start - 1;
-  let skipped = 0;
-  while (i < lines.length && skipped < HEADER_MAX_LINES && SKIP_ABOVE_HEADER.some((re) => re.test(lines[i] ?? ""))) {
-    // A multi-line annotation: skip to its closing parenthesis.
-    if (/^\s*@/.test(lines[i]) && delimiterDepth(lines[i]) > 0) {
-      let depth = delimiterDepth(lines[i]);
-      while (depth > 0 && i + 1 < lines.length && skipped < HEADER_MAX_LINES) { i++; skipped++; depth += delimiterDepth(lines[i]); }
-    }
-    i++;
-    skipped++;
-  }
+  const i = headerLine(lines, start);
   if (i < 0 || i >= lines.length) return undefined;
   let out = "";
   let depth = 0;
@@ -394,6 +396,22 @@ export function declarationHeader(lines: string[], start: number): string | unde
   }
   const header = normalizeHeader(out);
   return header || undefined;
+}
+
+/** The 0-based line the declaration at `start` (1-based) begins on, below its comments, decorators and annotations. */
+function headerLine(lines: string[], start: number): number {
+  let i = start - 1;
+  let skipped = 0;
+  while (i < lines.length && skipped < HEADER_MAX_LINES && SKIP_ABOVE_HEADER.some((re) => re.test(lines[i] ?? ""))) {
+    // A multi-line annotation: skip to its closing parenthesis.
+    if (/^\s*@/.test(lines[i]) && delimiterDepth(lines[i]) > 0) {
+      let depth = delimiterDepth(lines[i]);
+      while (depth > 0 && i + 1 < lines.length && skipped < HEADER_MAX_LINES) { i++; skipped++; depth += delimiterDepth(lines[i]); }
+    }
+    i++;
+    skipped++;
+  }
+  return i;
 }
 
 /**
@@ -435,6 +453,8 @@ function linesNotIn(a: string[], b: string[]): string[] {
  */
 export function classifyChange(args: {
   name: string;
+  /** The file's path: its extension says which language to compare parameters in. */
+  path?: string;
   anchorLines: string[];
   currentLines: string[];
   anchor: { start: number; end: number };
@@ -450,7 +470,12 @@ export function classifyChange(args: {
   const before = declarationHeader(anchorLines, anchor.start);
   const after = declarationHeader(currentLines, current.start);
   if (before !== undefined && after !== undefined && before !== after) {
-    return { kind: "signature", before: [before], after: [after] };
+    const compatible = args.path !== undefined && current.anchored !== false
+      ? compatibleChange(args.path, bare,
+        { lines: anchorLines, start: headerLine(anchorLines, anchor.start) + 1 },
+        { lines: currentLines, start: headerLine(currentLines, current.start) + 1 })
+      : undefined;
+    return { kind: "signature", before: [before], after: [after], ...(compatible ? { compatible } : {}) };
   }
   if (args.declarations) {
     // The ends are estimates; reach as far as the file grew or shrank, and
@@ -569,13 +594,13 @@ export function findUseInImporter(
 }
 
 /**
- * {@link findUseInImporter}, saying also whether the import names the symbol
+ * {@link findUseInImporter}, with every such line, and whether the import names the symbol
  * itself (`namesSymbol`) or only the class holding it. The post-edit hook
  * counts only the first as a confident user.
  */
 export function importerUse(
   lines: string[], importLines: number[], symbol: { name: string; container?: string },
-): { line: number; namesSymbol: boolean } | undefined {
+): { line: number; lines: number[]; namesSymbol: boolean } | undefined {
   const bare = bareName(symbol.name);
   const statements = importLines.map((l) => importStatementText(lines, l));
   const namesSymbol = statements.some((s) => wordIn(s.text, bare));
@@ -585,9 +610,9 @@ export function importerUse(
   // Through its class only a call counts: `expand: true` in an object, or the
   // word in a help string, is not a use of `IxClient.expand`.
   const call = callPattern(bare);
-  const line = findUses(lines, bare, 1, lines.length)
-    .find((l) => !inImport(l) && (namesSymbol || call.test(lines[l - 1])));
-  return line === undefined ? undefined : { line, namesSymbol };
+  const uses = findUses(lines, bare, 1, lines.length)
+    .filter((l) => !inImport(l) && (namesSymbol || call.test(lines[l - 1])));
+  return uses.length === 0 ? undefined : { line: uses[0], lines: uses, namesSymbol };
 }
 
 function callPattern(name: string): RegExp {
@@ -619,6 +644,11 @@ export interface AroundRequest {
    */
   exclude?: Set<string>;
   /**
+   * Ids to report on only after every other edited definition: those the hook
+   * may have to come back to, which must not take a new one's place.
+   */
+  last?: Set<string>;
+  /**
    * Also list test files that import the file or are named for it, found by
    * reading local test files. `ix around` asks for it; the post-edit hook does
    * not, so it stays cheap and reports only what the graph links to a symbol.
@@ -648,8 +678,11 @@ export interface ClassifyOptions {
    * An importer is kept only when its import names the symbol itself.
    */
   minConfidence: number;
-  /** Whether a site (workspace-relative path, current line) was already edited this session. */
-  touched?: (path: string, line: number) => boolean;
+  /**
+   * Whether a site was already edited this session: its workspace-relative
+   * path, its current line, and the last line of the call that starts there.
+   */
+  touched?: (path: string, line: number, endLine: number) => boolean;
 }
 
 type AroundClient = Pick<IxClient, "search" | "expand" | "workspaceSystem" | "currentRevision" | "stats"> & { endpoint?: string };
@@ -724,7 +757,7 @@ function siteStillNames(files: SourceFiles, ref: AroundRef, name: string): boole
   return line !== undefined && wordIn(line, name);
 }
 
-function siteRef(row: any, site: EdgeSite | undefined, extra: Partial<AroundRef> = {}): AroundRef {
+function siteRef(row: any, site: Pick<EdgeSite, "path" | "line" | "snippet"> | undefined, extra: Partial<AroundRef> = {}): AroundRef {
   const loc = rowLocation(row);
   return {
     path: site?.path ?? loc.path ?? "",
@@ -769,6 +802,7 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
     const edited = selectEdited(anchorPlaced, req.ranges, Number.MAX_SAFE_INTEGER);
     const fresh = edited.filter((d) => !req.exclude?.has(d.id));
     alreadyReported = edited.length - fresh.length;
+    if (req.last?.size) fresh.sort((a, b) => Number(req.last!.has(a.id)) - Number(req.last!.has(b.id)));
     chosen = fresh.slice(0, caps.symbols);
   } else {
     // The whole file: its outermost definitions, the most-called first, so a
@@ -818,16 +852,68 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
     const cls = req.classify;
     const change = cls
       ? classifyChange({
-        name: d.name, anchorLines: req.anchorLines, currentLines: req.currentLines ?? req.anchorLines,
+        name: d.name, path: relPath, anchorLines: req.anchorLines, currentLines: req.currentLines ?? req.anchorLines,
         anchor: d, current: here, declarations: decl,
       })
       : undefined;
-    const filtered = { belowBar: 0, touched: 0 };
-    // A site the agent already edited this session; for a removed name, also
-    // one whose line no longer says the name.
-    const isTouched = (ref: AroundRef): boolean => {
-      if (change?.kind === "removed" && !siteStillNames(req.files, ref, bareName(d.name))) return true;
-      return ref.line !== undefined && !!cls?.touched?.(ref.path, ref.line);
+    const filtered: NonNullable<AroundSymbol["filtered"]> = { belowBar: 0, touched: 0 };
+    const compatible = change?.compatible;
+    // Whoever is handed the function chooses its arguments, and may already
+    // pass one more than it used to take: `rows.map(parse)`. Python's
+    // callables take exactly what they are given.
+    const mayFillNew = !!compatible && compatible.added > 0 && tokenLanguage(relPath) !== "python";
+    /** The first of these uses the agent has not edited, or undefined when it edited them all. */
+    const firstUntouched = (p: string, lines: string[], uses: number[]): UseSite | undefined => {
+      const l = uses.find((u) => !cls?.touched?.(p, u, callEndLine(lines, u, bareName(d.name), p)));
+      return l === undefined ? undefined : useSite(lines, l);
+    };
+    /**
+     * What to show of a dependent, given where it uses the symbol: "touched"
+     * once the agent edited it, "compatible" when the change leaves it valid.
+     *
+     * After a signature change every call has to be looked at, so one edited
+     * call does not stand for the next; elsewhere, and for a use that is no
+     * call, the first one stands for the dependent, as it is printed.
+     * A removed name is a question of its line only: editing the arguments of
+     * a call to it does not fix the call, and a line that no longer says the
+     * name was already updated.
+     */
+    const dependent = (
+      ref: AroundRef, lines: string[] | null | undefined, uses: number[], values: () => number[],
+    ): AroundRef | "touched" | "compatible" => {
+      if (change?.kind === "removed" && !siteStillNames(req.files, ref, bareName(d.name))) return "touched";
+      if (change?.kind === "signature" && lines && uses.length > 0) {
+        const isCall = callPattern(bareName(d.name)).test(lines[uses[0] - 1]);
+        const open = firstUntouched(ref.path, lines, isCall ? uses : uses.slice(0, 1));
+        if (compatible) {
+          const passed = mayFillNew ? firstUntouched(ref.path, lines, values()) : undefined;
+          return passed ? { ...ref, ...passed } : open ? "compatible" : "touched";
+        }
+        return open ? { ...ref, ...open } : "touched";
+      }
+      if (ref.line !== undefined) {
+        const end = change?.kind !== "removed" && lines ? callEndLine(lines, ref.line, bareName(d.name), ref.path) : ref.line;
+        if (cls?.touched?.(ref.path, ref.line, end)) return "touched";
+      }
+      return compatible ? "compatible" : ref;
+    };
+    const callerDependent = (row: any, i: number, extra: Partial<AroundRef> = {}): ReturnType<typeof dependent> => {
+      if (i >= MAX_CALLER_SITES) return dependent(siteRef(row, undefined, extra), undefined, [], () => []);
+      const found = change?.kind === "signature" ? safely(() => callerUses(row, target, req.files)) : undefined;
+      const ref = siteRef(row, safeSite("callers", row, target, req.files), extra);
+      return dependent(ref, found?.lines ?? req.files.lines(ref.path), found?.uses ?? [],
+        () => safely(() => callerValueUses(row, target, req.files)) ?? []);
+    };
+    const isConfident = (row: any): boolean => rowLocation(row).path === relPath
+      || (sets.edgeOf.get(row.id)?.confidence ?? -1) >= cls!.minConfidence;
+
+    const keep = (into: AroundRef[], found: ReturnType<typeof dependent>): void => {
+      if (found === "touched") filtered.touched++;
+      else if (found === "compatible") filtered.compatible = (filtered.compatible ?? 0) + 1;
+      else into.push(found);
+    };
+    const countTest = (found: ReturnType<typeof dependent>): void => {
+      if (found !== "touched") filtered.tests = (filtered.tests ?? 0) + 1;
     };
 
     let callers: AroundRef[];
@@ -838,19 +924,23 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       callerTotal = nonTest.length;
     } else {
       // Only confident callers: one in this file, or one whose edge clears the bar.
-      const confident = crossFirst.filter((row) => rowLocation(row).path === relPath
-        || (sets.edgeOf.get(row.id)?.confidence ?? -1) >= cls.minConfidence);
+      const confident = crossFirst.filter(isConfident);
       filtered.belowBar += crossFirst.length - confident.length;
       const kept: AroundRef[] = [];
       confident.forEach((row, i) => {
         const edge = sets.edgeOf.get(row.id);
         const tier = rowLocation(row).path === relPath ? "same_file" : edge?.tier;
-        const ref = siteRef(row, i < MAX_CALLER_SITES ? safeSite("callers", row, target, req.files) : undefined, {
+        keep(kept, callerDependent(row, i, {
           ...(tier ? { tier } : {}),
           ...(edge?.confidence !== undefined ? { confidence: edge.confidence } : {}),
-        });
-        if (isTouched(ref)) filtered.touched++; else kept.push(ref);
+        }));
       });
+      // Callers in test files are not listed (the edit hooks leave tests to
+      // the agent), so say how many of them there are.
+      if (change!.kind !== "removed" && change!.kind !== "body") {
+        hop1.filter((row) => isTestFile(rowLocation(row).path ?? "") && isConfident(row))
+          .forEach((row, i) => countTest(callerDependent(row, i)));
+      }
       callers = kept.slice(0, caps.callers);
       callerTotal = kept.length;
     }
@@ -901,12 +991,17 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
       if (found === undefined) continue;
       const use = found.line;
       const ref: AroundRef = { path: p, line: use, snippet: text[use - 1].trim() };
-      if (isTestFile(p)) { if (!tests.has(p)) tests.set(p, withEvidence ? { ...ref, tier: "importer" } : ref); continue; }
+      const importerDependent = (): ReturnType<typeof dependent> => dependent(
+        { ...ref, tier: "importer" }, text, found.lines, () => valueUses(text, bareName(d.name)));
+      if (isTestFile(p)) {
+        if (cls && change!.kind !== "removed" && change!.kind !== "body" && found.namesSymbol && !callerPaths.has(p)) countTest(importerDependent());
+        if (!tests.has(p)) tests.set(p, withEvidence ? { ...ref, tier: "importer" } : ref);
+        continue;
+      }
       if (!cls) { users.push(ref); continue; }
       // Confident only when the import names the symbol, not just its class.
       if (!found.namesSymbol) { filtered.belowBar++; continue; }
-      if (isTouched(ref)) { filtered.touched++; continue; }
-      users.push({ ...ref, tier: "importer" });
+      keep(users, importerDependent());
     }
 
     const sameName = defs
@@ -982,8 +1077,12 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
   };
 }
 
+function safely<T>(read: () => T): T | undefined {
+  try { return read(); } catch { return undefined; }
+}
+
 function safeSite(relation: "callers", row: any, target: { name: string; kind?: string; path?: string }, files: SourceFiles): EdgeSite | undefined {
-  try { return findEdgeSite(relation, row, target, files); } catch { return undefined; }
+  return safely(() => findEdgeSite(relation, row, target, files));
 }
 
 // ── Sizing ──────────────────────────────────────────────────────────────────

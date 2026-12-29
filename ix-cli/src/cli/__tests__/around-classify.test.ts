@@ -202,7 +202,7 @@ function request(after: string[], over: Partial<AroundRequest> = {}): AroundRequ
   };
 }
 
-const SIGNATURE = ["export function target(x: number, y = 0) {", ...LIB_BEFORE.slice(1)];
+const SIGNATURE = ["export function target(x: number, y: number) {", ...LIB_BEFORE.slice(1)];
 
 describe("gatherAround with classify", () => {
   beforeAll(() => writeFileSync(join(root, "src/lib.ts"), SIGNATURE.join("\n")));
@@ -211,7 +211,7 @@ describe("gatherAround with classify", () => {
     const result = await gatherAround(mockClient() as any, request(SIGNATURE, { classify: { minConfidence: 0.8 } }));
     const s = result.symbols[0];
     expect(s.change).toEqual({
-      kind: "signature", before: ["export function target(x: number)"], after: ["export function target(x: number, y = 0)"],
+      kind: "signature", before: ["export function target(x: number)"], after: ["export function target(x: number, y: number)"],
     });
     expect(s.callers.rows.map((r) => [r.path, r.line, r.tier, r.confidence])).toEqual([
       ["src/strong.ts", 3, "type", 0.95],
