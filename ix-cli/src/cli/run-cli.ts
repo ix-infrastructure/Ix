@@ -150,10 +150,32 @@ const lazy = await registerForPlan(program, planStartup(process.argv.slice(2)));
   // and `ix mcp` print prose, whatever IX_FORMAT says.
   bindCommanderErrors(program, args);
 
+  // Positional options on the root, so `ix cost policy --days 14 --json`
+  // reaches `policy`. `ix cost` declares --days and --json too, and
+  // `cost.enablePositionalOptions()` alone does not stop it taking them: a root
+  // without positional options splits the arguments before `cost` sees them,
+  // keeping the leading words (`cost policy`) as operands and handing `cost`
+  // only what follows the first option (`--days 14 --json`). `cost` then
+  // parses that list -- in which `policy` no longer appears -- and claims both
+  // flags, and `policy` runs on its defaults. (With an option before `policy`,
+  // `ix cost --days 7 policy --days 14`, the split happens to leave `policy`
+  // in that list and the cost-level setting suffices, which is why that form
+  // alone looks fine.) A positional root passes `cost` every argument after
+  // its name, in order, so `cost` stops at `policy`.
+  //
+  // Set only now, after every command is registered, so no command inherits
+  // it and every command parses its own arguments exactly as before. The root
+  // itself would stop recognising its --version after a command's name, which
+  // it used to answer anywhere before a `--` (`ix status -V`); that is kept
+  // below. Its --help is unaffected: every command answers its own.
+  program.enablePositionalOptions();
+  const literal = args.indexOf("--");
+  const versionAfterCommand = (literal === -1 ? args : args.slice(0, literal)).slice(1).some((a) => a === "-V" || a === "--version");
+
   // parseAsync (not parse) so rejections from async action handlers surface
   // here instead of floating off as unhandled rejections.
   try {
-    await program.parseAsync();
+    await program.parseAsync(versionAfterCommand ? [...process.argv.slice(0, 2), "--version"] : process.argv);
   } catch (err) {
     renderCliError(err, debug, safeEndpoint());
   }

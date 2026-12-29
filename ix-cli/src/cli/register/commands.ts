@@ -277,6 +277,11 @@ export const OSS_COMMANDS: readonly OssCommandEntry[] = [
     load: async () => (await import("../commands/capabilities.js")).registerCapabilitiesCommand,
     help: [{ usage: "capabilities", summary: "What this CLI supports" }],
   },
+  {
+    names: ["cost"],
+    load: async () => (await import("../commands/cost.js")).registerCostCommand,
+    help: [{ usage: "cost [policy]", summary: "Agent spend from local transcripts" }],
+  },
 ];
 
 /**
@@ -300,6 +305,6 @@ export const ROOT_HELP_SECTIONS: readonly { readonly title: string; readonly com
   },
   {
     title: "System",
-    commands: ["status", "stats", "doctor", "capabilities", "verify", "mcp", "install", "docker", "view", "reset", "savings", "upgrade"],
+    commands: ["status", "stats", "doctor", "capabilities", "verify", "mcp", "install", "docker", "view", "reset", "savings", "cost", "upgrade"],
   },
 ];
