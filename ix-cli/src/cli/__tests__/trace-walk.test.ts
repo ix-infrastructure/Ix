@@ -160,12 +160,15 @@ describe("ix trace directional output against the depth-first walk", () => {
   beforeEach(() => { inFlight = 0; maxInFlight = 0; });
   afterEach(() => vi.restoreAllMocks());
 
-  // One test per graph: each runs the whole command nine times, and all twelve
+  // One test per graph: each runs the whole command several times, and all twelve
   // in one test outran the 20 s timeout on the Windows CI runner.
   it.each(Array.from({ length: 12 }, (_, i) => i + 1))("is identical upstream, downstream and both ways when no cap cuts (graph %i)", async (seed) => {
     const graph = randomGraph(seed, 25, 2);
-    for (const [depth, cap] of [[1000, 1000000], [3, 1000000], [2, 1000000]] as const) {
-      const bounds = ["--depth", String(depth), "--cap", String(cap)];
+    // The default depth is 3. An explicit --depth that cuts the walk is not
+    // the old walk any more: see the next test.
+    for (const [depthArgs, depth] of [[["--depth", "1000"], 1000], [[], 3]] as const) {
+      const cap = 1000000;
+      const bounds = [...depthArgs, "--cap", String(cap)];
       const up = await expected(graph, "in", depth, cap);
       const down = await expected(graph, "out", depth, cap);
 
@@ -181,6 +184,40 @@ describe("ix trace directional output against the depth-first walk", () => {
       const both = await trace(bounds);
       expect(both.upstream, `seed ${seed} both/up`).toEqual(up);
       expect(both.downstream, `seed ${seed} both/down`).toEqual(down);
+    }
+  });
+
+  it.each([1, 2, 3, 4])("lists every node within --depth, as a breadth-first search does (graph %i)", async (seed) => {
+    const graph = randomGraph(seed, 25, 2);
+    const within = (direction: "in" | "out", depth: number): string[] => {
+      const seen = new Map<string, string>([["n0", ""]]);
+      let level = ["n0"];
+      for (let d = 0; d < depth; d++) {
+        const next: string[] = [];
+        for (const n of level.flatMap((id) => Object.values(graph[direction][id] ?? {}).flat())) {
+          if (seen.has(n.id)) continue;
+          const name = n.name || n.attrs?.name || "";
+          seen.set(n.id, isRawId(name) ? n.id : name);
+          if (!isRawId(name)) next.push(n.id);
+        }
+        level = next;
+      }
+      seen.delete("n0");
+      return [...seen.values()].sort();
+    };
+    const listed = (tree: any[] = []): string[] => {
+      const names = new Set<string>();
+      const collect = (nodes: any[]): void => { for (const n of nodes) { names.add(n.name); collect(n.children ?? []); } };
+      collect(tree);
+      return [...names].filter((n) => n !== rootName).sort();
+    };
+    const root = Object.values(graph.in).concat(Object.values(graph.out)).flatMap((l) => Object.values(l).flat()).find((n) => n.id === "n0");
+    const rootName = root && (isRawId(root.name ?? "") ? "n0" : root.name ?? root.attrs?.name);
+    for (const depth of [2, 3]) {
+      serve(graph, seed);
+      const both = await trace(["--depth", String(depth), "--cap", "1000000"]);
+      expect(listed(both.upstream.tree), `up ${depth}`).toEqual(within("in", depth));
+      expect(listed(both.downstream.tree), `down ${depth}`).toEqual(within("out", depth));
     }
   });
 
