@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BANNER_ANSI, BANNER_ASCII } from "./banner-art.js";
+import { envFlag } from "./env.js";
 
 type RenderLogo = typeof import("../../runtime/render-logo.mjs")["renderLogo"];
 
@@ -33,7 +34,7 @@ let renderLogoFn: RenderLogo | null = null;
 try {
   const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
   if (
-    process.env.IX_BANNER_DYNAMIC === "1" &&
+    envFlag("IX_BANNER_DYNAMIC") &&
     existsSync(join(pkgDir, "runtime", "render-logo.mjs")) &&
     existsSync(join(pkgDir, "assets", "logo.png"))
   ) {
