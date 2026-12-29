@@ -1117,10 +1117,12 @@ describe("ingestFiles against a fake backend", () => {
       const targetRel = "src/m003.ts";
       const targetAbs = join(repo, targetRel);
       const original = readFileSync(targetAbs, "utf8");
-      const originalMtime = statSync(targetAbs).mtimeMs;
 
       await ingestFiles(repo, { format: "json", suppressOutput: true, printSummary: false });
       const currentExtractor = loadIngestBaseline(repo)!.extractor!;
+      // The mtime the first run recorded for the original bytes.
+      const originalMtime = loadIngestBaseline(repo)!.files.get(targetAbs)!;
+      expect(originalMtime).toBeGreaterThan(0);
 
       // Roll the file to different (earlier) bytes with a fresh mtime, like a
       // branch switch back to content the graph no longer holds.
