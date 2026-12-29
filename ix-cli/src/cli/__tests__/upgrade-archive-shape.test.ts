@@ -564,10 +564,11 @@ describe("prepareDownloadDir", () => {
     expect(existsSync(dir)).toBe(true);
   });
 
-  it("creates IX_HOME when a manual install never did", () => {
+  it("creates IX_HOME when a manual install never did and accepts a normal custom home for sweeping", () => {
     const ixHome = join(root, "fresh");
     const dir = prepareDownloadDir(ixHome, join(ixHome, "cli"), ".compass-download-");
     expect(existsSync(dir)).toBe(true);
+    expect(() => sweepUpgradeOrphans(ixHome, join(ixHome, "cli"))).not.toThrow();
   });
 
   it("refuses a symlinked IX_HOME before sweeping or creating scratch", () => {
@@ -586,6 +587,7 @@ describe("prepareDownloadDir", () => {
     const danglingHome = join(root, "dangling-home");
     symlinkSync(join(root, "missing-target"), danglingHome, process.platform === "win32" ? "junction" : "dir");
     expect(() => prepareDownloadDir(danglingHome, join(danglingHome, "cli"), ".cli-download-")).toThrow(/symbolic-link\/reparse/);
+    expect(() => sweepUpgradeOrphans(danglingHome, join(danglingHome, "cli"))).toThrow(/symbolic-link\/reparse/);
   });
 
   it("refuses an install directory outside IX_HOME and an unsafe scratch prefix", () => {
