@@ -15,7 +15,7 @@ ix config set format llm      # set a value
 
 ## Environment variables
 
-Generated from the registry in `ix-cli/src/cli/env.ts`. A flag is on for `1`, `true`, `yes`, `y` or `on` and off for `0`, `false`, `no`, `n` or `off` (any case); unset, empty or any other value leaves its default. A number must be a whole number written in decimal, in full: `15m`, `-1`, `0.5` or `0x10` keeps the default rather than meaning 15, -1, 0.5 or 16 (`1e3` is 1000). An `int` is a count; an `ms` value is milliseconds.
+Generated from the registry in `ix-cli/src/cli/env.ts`. A flag is on for `1`, `true`, `yes`, `y` or `on` and off for `0`, `false`, `no`, `n` or `off` (any case); unset, empty or any other value leaves its default. An `int` or `ms` number must be a whole number written in decimal, in full: `15m`, `-1`, `0.5` or `0x10` keeps the default rather than meaning 15, -1, 0.5 or 16 (`1e3` is 1000). An `int` is a count; an `ms` value is milliseconds. A `number` says in its own row what it takes.
 
 <!-- env-vars:start (generated from ix-cli/src/cli/env.ts by ix-cli/scripts/check-env-registry.mjs --write) -->
 | Variable | Type | Default | Effect |
@@ -40,7 +40,10 @@ Generated from the registry in `ix-cli/src/cli/env.ts`. A flag is on for `1`, `t
 | `IX_HOME` | string | `~/.ix` | Relocates everything under `~/.ix`, configuration included. Useful for giving a CI job or a second install its own state. It's read at use, not at install, so move `~/.ix` there rather than expecting the old configuration to be found |
 | `IX_HOOK_DEBUG` | flag | off | Makes `ix hook post-edit` say on stderr why it printed what it did |
 | `IX_HOOK_LOG` | string | unset | A file `ix hook post-edit` appends one JSON line to per call, saying what it did and why |
+| `IX_HOOK_MIN_CONFIDENCE` | number | 0.8 | The edge confidence, from 0 to 1, a call site in another file needs before `ix hook claude-post-edit` (in its `interface` mode) or `ix hook claude-stop` lists it. Fractions are fine; a value outside 0 to 1 keeps the default |
+| `IX_HOOK_REPORT` | `interface`, `all` | `interface` | What `ix hook claude-post-edit` reports. `interface`: only an edit that changed a symbol's interface, and the call sites still using the old one. `all`: every edited symbol, with its dependents. Any other value means `interface` |
 | `IX_HOOK_STATE_DIR` | string | `<IX_HOME>/hook-state` | Where `ix hook post-edit` remembers which edited symbols it already reported this session |
+| `IX_HOOK_TESTS` | `on`, `off` | `on` | `off` removes the `Tests that reach this:` line from `ix hook claude-post-edit`. Only the word `off` does; any other value leaves it on |
 | `IX_HOOK_TIMEOUT_MS` | ms | 3000 | How long `ix hook post-edit` may take before it gives up and prints nothing |
 | `IX_LEGACY_EXIT_CODES` | flag | off | Makes every non-zero exit 1, as before exits 2, 3 and 4 had their own meanings |
 | `IX_LOAD_ALL_COMMANDS` | flag | off | Loads every command module on each call, as releases before the start-up fast path did. Without Ix Pro installed, `ix <command>` normally loads only that command; with Ix Pro installed every call already loads everything, so this changes nothing there. If a command misbehaves on an install without Pro, try it again with this set: a difference between the two is a bug worth reporting |
@@ -70,7 +73,10 @@ Generated from the registry in `ix-cli/src/cli/env.ts`. A flag is on for `1`, `t
 | `IX_STDIN_IDLE_MS` | ms | 300000 | How long a command reading text from stdin waits for the pipe to send anything more before it fails, rather than hanging on a pipe left open. `0` turns it off |
 | `IX_STITCH_COOLDOWN_MS` | ms | 900000 | How long `ix map` declines to start a cross-repo stitch after one that may still be running on the backend. `0` turns the cooldown off |
 | `IX_STITCH_WAIT_MS` | ms | 30000 | How long `ix map` waits for a stitch that is still in flight to finish before skipping its own |
+| `IX_STOP_MODE` | `block`, `context`, `off` | `block` | How `ix hook claude-stop` hands back the call sites it found: `block` as the reason the agent keeps going, `context` as added context (the agent takes one more turn on that too), `off` not at all. Any other value means `block` |
 | `IX_STRICT_TARGETS` | flag | off | What `--strict` does, for every graph command: an ambiguous target exits 2 and a name found only as text exits 3, rather than being answered |
+| `IX_TEST_OUTPUT` | `on`, `off` | `on` | `off` stops `ix hook claude-test-output` from shortening long test output. Only the lower-case word `off` does; any other value leaves it on |
+| `IX_TEST_OUTPUT_MIN_CHARS` | number | 4000 | `ix hook claude-test-output` leaves test output of at most this many characters alone. A negative value, or one that is not a number, keeps the default |
 | `IX_TOKEN` | string | the stored local token | Bearer token sent to a local backend (localhost or another loopback address) on every request. Overrides the stored local token (see [Local token](#local-token)). Never sent to any other endpoint |
 <!-- env-vars:end -->
 

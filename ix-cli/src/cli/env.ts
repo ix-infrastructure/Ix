@@ -23,7 +23,9 @@
  * default, as do a negative value, a fraction such as `0.5`, and hex, octal
  * or binary (`0x10`). An `int` past MAX_SAFE_INTEGER is MAX_SAFE_INTEGER.
  * Each entry says whether 0 is a value (often "off") or falls back to the
- * default, what an empty value means, and the most it takes.
+ * default, what an empty value means, and the most it takes. `number` is for
+ * the few numbers that keep a reader of their own (one takes fractions): they
+ * are listed here and not read through `numberValue`.
  *
  * This module imports nothing: anything may read the environment through it,
  * however early in start-up.
@@ -59,6 +61,12 @@ export interface NumberSpec extends BaseSpec {
   clamp?: boolean;
 }
 
+/** A number read by its own reader, not by `parseNumber`; the description says what it takes. */
+export interface OwnNumberSpec extends BaseSpec {
+  type: "number";
+  default: number;
+}
+
 export interface StringSpec extends BaseSpec {
   type: "string";
 }
@@ -68,7 +76,7 @@ export interface EnumSpec extends BaseSpec {
   values: readonly string[];
 }
 
-export type EnvSpec = FlagSpec | NumberSpec | StringSpec | EnumSpec;
+export type EnvSpec = FlagSpec | NumberSpec | OwnNumberSpec | StringSpec | EnumSpec;
 
 export const ENV_VARS = {
   // ── Where Ix keeps things, and which backend it talks to ──────────────────
@@ -294,6 +302,30 @@ export const ENV_VARS = {
   IX_HOOK_STATE_DIR: {
     type: "string", visibility: "public", defaultText: "`<IX_HOME>/hook-state`",
     description: "Where `ix hook post-edit` remembers which edited symbols it already reported this session",
+  },
+  IX_HOOK_REPORT: {
+    type: "enum", values: ["interface", "all"], visibility: "public", defaultText: "`interface`",
+    description: "What `ix hook claude-post-edit` reports. `interface`: only an edit that changed a symbol's interface, and the call sites still using the old one. `all`: every edited symbol, with its dependents. Any other value means `interface`",
+  },
+  IX_HOOK_MIN_CONFIDENCE: {
+    type: "number", default: 0.8, visibility: "public",
+    description: "The edge confidence, from 0 to 1, a call site in another file needs before `ix hook claude-post-edit` (in its `interface` mode) or `ix hook claude-stop` lists it. Fractions are fine; a value outside 0 to 1 keeps the default",
+  },
+  IX_HOOK_TESTS: {
+    type: "enum", values: ["on", "off"], visibility: "public", defaultText: "`on`",
+    description: "`off` removes the `Tests that reach this:` line from `ix hook claude-post-edit`. Only the word `off` does; any other value leaves it on",
+  },
+  IX_STOP_MODE: {
+    type: "enum", values: ["block", "context", "off"], visibility: "public", defaultText: "`block`",
+    description: "How `ix hook claude-stop` hands back the call sites it found: `block` as the reason the agent keeps going, `context` as added context (the agent takes one more turn on that too), `off` not at all. Any other value means `block`",
+  },
+  IX_TEST_OUTPUT: {
+    type: "enum", values: ["on", "off"], visibility: "public", defaultText: "`on`",
+    description: "`off` stops `ix hook claude-test-output` from shortening long test output. Only the lower-case word `off` does; any other value leaves it on",
+  },
+  IX_TEST_OUTPUT_MIN_CHARS: {
+    type: "number", default: 4000, visibility: "public",
+    description: "`ix hook claude-test-output` leaves test output of at most this many characters alone. A negative value, or one that is not a number, keeps the default",
   },
 
   // ── Internal: set by Ix itself, or test seams ─────────────────────────────

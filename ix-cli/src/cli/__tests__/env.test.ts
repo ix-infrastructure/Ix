@@ -16,6 +16,9 @@ import {
 import { TRANSIENT_RETRY_BUDGET_MS } from "../commit-retry.js";
 import { MAX_WAIT_SECONDS } from "../options.js";
 import { DEFAULT_FORMAT_CHOICES } from "../default-format.js";
+import { DEFAULT_MIN_CONFIDENCE, reportMode, testsEnabled } from "../hook/claude-post-edit.js";
+import { stopMode } from "../hook/claude-stop.js";
+import { DEFAULT_MIN_CHARS } from "../hook/claude-test-output.js";
 
 describe("parseFlag: the one flag parser (#948)", () => {
   it("is undefined for unset, empty or all-space", () => {
@@ -134,7 +137,7 @@ describe("the registry", () => {
 
   it("gives every variable a type, a one-line description and a visibility", () => {
     for (const [name, spec] of entries) {
-      expect(["flag", "int", "ms", "string", "enum"], name).toContain(spec.type);
+      expect(["flag", "int", "ms", "number", "string", "enum"], name).toContain(spec.type);
       expect(spec.description.trim(), name).not.toBe("");
       expect(spec.description, name).not.toMatch(/\n/);
       expect(["public", "internal"], name).toContain(spec.visibility);
@@ -145,6 +148,15 @@ describe("the registry", () => {
     expect(ENV_VARS.IX_COMMIT_TRANSIENT_RETRY_MS.default).toBe(TRANSIENT_RETRY_BUDGET_MS);
     expect(ENV_VARS.IX_SMELLS_WAIT.max).toBe(MAX_WAIT_SECONDS);
     expect([...ENV_VARS.IX_FORMAT.values]).toEqual([...DEFAULT_FORMAT_CHOICES]);
+    expect(ENV_VARS.IX_HOOK_MIN_CONFIDENCE.default).toBe(DEFAULT_MIN_CONFIDENCE);
+    expect(ENV_VARS.IX_TEST_OUTPUT_MIN_CHARS.default).toBe(DEFAULT_MIN_CHARS);
+  });
+
+  // These keep their own readers; the entry must list what the reader takes.
+  it("lists the modes the Claude hooks' own readers take", () => {
+    expect(ENV_VARS.IX_HOOK_REPORT.values.map((v) => reportMode({ IX_HOOK_REPORT: v }))).toEqual([...ENV_VARS.IX_HOOK_REPORT.values]);
+    expect(ENV_VARS.IX_STOP_MODE.values.map((v) => stopMode({ IX_STOP_MODE: v }))).toEqual([...ENV_VARS.IX_STOP_MODE.values]);
+    expect(ENV_VARS.IX_HOOK_TESTS.values.map((v) => testsEnabled({ IX_HOOK_TESTS: v }))).toEqual([true, false]);
   });
 });
 
@@ -328,7 +340,7 @@ const same = (a: unknown, b: unknown) =>
 describe("no behaviour change for values that work today (#948)", () => {
   it("covers every flag and number read through env.ts", () => {
     const parsed = Object.entries(ENV_VARS)
-      .filter(([name, spec]) => spec.type !== "string" && spec.type !== "enum" && name !== "IX_PARSE_DEBUG" && name !== "IX_VIEW_PROXY_TIMEOUT_MS")
+      .filter(([name, spec]) => spec.type !== "string" && spec.type !== "enum" && spec.type !== "number" && name !== "IX_PARSE_DEBUG" && name !== "IX_VIEW_PROXY_TIMEOUT_MS")
       .map(([name]) => name)
       .sort();
     expect(Object.keys({ ...OLD_NUMBERS, ...OLD_FLAGS }).sort()).toEqual(parsed);
