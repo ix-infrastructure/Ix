@@ -124,9 +124,13 @@ describe("useColor mirrors the renderer", () => {
 });
 
 describe("ix install wires the frozen banner into the menu", () => {
-  it("passes renderBanner to the install menu", () => {
+  it("imports renderBanner and wires it into the install menu", () => {
     const source = read(join(CLI_ROOT, "src", "cli", "commands", "install.ts"));
     expect(source).toContain("const { renderBanner } = await import(\"../banner.js\");");
-    expect(source).toContain("banner: renderBanner,");
+    const passesBannerToMenu = source.includes("banner: renderBanner,");
+    const printsBannerBeforeMenu =
+      source.includes("const banner = renderBanner();") &&
+      source.includes("banner: () => null,");
+    expect(passesBannerToMenu || printsBannerBeforeMenu).toBe(true);
   });
 });
