@@ -51,6 +51,33 @@ function reject(message) {
   throw new Error(`unsafe archive: ${message}`);
 }
 
+// Reject symlinked ancestors of an extraction destination, except platform
+// aliases (/var, /tmp on macOS) and components at or above the caller's trust
+// boundary (for example the user's home directory reached through /home).
+function assertNoSymlinkAncestors(destinationPath, boundary, label) {
+  const boundaries = new Set();
+  if (boundary) {
+    const resolvedBoundary = resolve(boundary);
+    boundaries.add(resolvedBoundary);
+    try {
+      boundaries.add(realpathSync(resolvedBoundary));
+    } catch {
+      // Keep the lexical boundary when it cannot be resolved.
+    }
+  }
+  let ancestor = destinationPath;
+  while (true) {
+    if (boundaries.has(ancestor)) break;
+    const info = lstatSync(ancestor);
+    if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") {
+      reject(`${label} extraction destination has a symlink component: ${ancestor}`);
+    }
+    const parent = dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+}
+
 function decodeName(buffer, encoding = "utf8") {
   try {
     if (encoding === "ascii") {
@@ -165,7 +192,7 @@ function ensureZipDirectory(base, relativePath, createdDirectories) {
   return current;
 }
 
-function inspectZipArchive(source, expectedRoot, destination) {
+function inspectZipArchive(source, expectedRoot, destination, boundary) {
   const createdFiles = [];
   const createdDirectories = [];
   try {
@@ -279,16 +306,7 @@ function inspectZipArchive(source, expectedRoot, destination) {
       const destinationInfo = lstatSync(destinationPath);
       if (!destinationInfo.isDirectory() || destinationInfo.isSymbolicLink()) reject("ZIP extraction destination must be an existing, non-symlink directory");
       if (readdirSync(destinationPath).length !== 0) reject("ZIP extraction destination must be empty");
-      let ancestor = destinationPath;
-      while (true) {
-        const info = lstatSync(ancestor);
-        // macOS reaches every TMPDIR through the system symlinks /var and /tmp,
-        // which are part of the platform rather than an attack on the destination.
-        if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") reject(`ZIP extraction destination has a symlink component: ${ancestor}`);
-        const parent = dirname(ancestor);
-        if (parent === ancestor) break;
-        ancestor = parent;
-      }
+      assertNoSymlinkAncestors(destinationPath, boundary, "ZIP");
       for (const member of members) {
         if (member.isDirectory) ensureZipDirectory(destinationPath, member.name, createdDirectories);
       }
@@ -352,10 +370,10 @@ export function verifyZipArchive(zipPathOrBytes, expectedRoot) {
 }
 
 /** Extract a ZIP from one bounded byte snapshot, never reopening its pathname. */
-export function extractZipArchive(zipPathOrBytes, destination, expectedRoot, expectedSha256) {
+export function extractZipArchive(zipPathOrBytes, destination, expectedRoot, expectedSha256, boundary) {
   const archiveBytes = Buffer.isBuffer(zipPathOrBytes) ? zipPathOrBytes : readPinnedArchiveBytes(zipPathOrBytes);
   verifyPinnedArchiveSha256(archiveBytes, expectedSha256);
-  return inspectZipArchive(archiveBytes, expectedRoot, destination);
+  return inspectZipArchive(archiveBytes, expectedRoot, destination, boundary);
 }
 
 function octalField(field, label) {
@@ -658,7 +676,7 @@ export function verifyPinnedArchiveSha256(archiveBytes, expectedSha256) {
 }
 
 /** Verify and extract one pinned TAR.GZ byte snapshot through tar's stdin. */
-export async function extractTarArchive(archivePathOrBytes, destination, expectedRoot, expectedSha256) {
+export async function extractTarArchive(archivePathOrBytes, destination, expectedRoot, expectedSha256, boundary) {
   const requestedPath = resolve(destination);
   const requestedInfo = lstatSync(requestedPath);
   if (!requestedInfo.isDirectory() || requestedInfo.isSymbolicLink()) {
@@ -679,19 +697,9 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   }
   if (readdirSync(destinationPath).length !== 0) reject("tar extraction destination must be empty");
   // Walk the caller's path, not the realpath: realpathSync above would hide a
-  // symlinked ancestor. macOS reaches every TMPDIR through the system symlinks
-  // /var and /tmp; those are part of the platform, not an attack on the
-  // destination. Every other symlinked ancestor is still rejected.
-  let ancestor = requestedPath;
-  while (true) {
-    const info = lstatSync(ancestor);
-    if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") {
-      reject(`tar extraction destination has a symlink component: ${ancestor}`);
-    }
-    const parent = dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
-  }
+  // symlinked ancestor. Platform aliases /var and /tmp and the caller's trust
+  // boundary are allowed; every other symlinked ancestor is still rejected.
+  assertNoSymlinkAncestors(requestedPath, boundary, "tar");
   const archiveBytes = Buffer.isBuffer(archivePathOrBytes) ? archivePathOrBytes : readPinnedArchiveBytes(archivePathOrBytes);
   verifyPinnedArchiveSha256(archiveBytes, expectedSha256);
   const result = await verifyTarArchive(archiveBytes, expectedRoot);
@@ -764,16 +772,16 @@ function invokedDirectly() {
 }
 
 if (invokedDirectly()) {
-  const [, , kind, archivePath, destinationOrRoot, expectedRoot, expectedSha256] = process.argv;
+  const [, , kind, archivePath, destinationOrRoot, expectedRoot, expectedSha256, boundary] = process.argv;
   const extractMode = kind === "extract-tar.gz" || kind === "extract-zip";
   if (!kind || !archivePath || !["zip", "tar.gz", "extract-tar.gz", "extract-zip"].includes(kind) || (extractMode && (!destinationOrRoot || !/^[0-9a-f]{64}$/i.test(expectedSha256 ?? "")))) {
-    process.stderr.write("Usage: node archive-safety.mjs <zip|tar.gz> <archive-path> [expected-root] | <extract-tar.gz|extract-zip> <archive-path> <destination> <expected-root> <expected-sha256>\n");
+    process.stderr.write("Usage: node archive-safety.mjs <zip|tar.gz> <archive-path> [expected-root] | <extract-tar.gz|extract-zip> <archive-path> <destination> <expected-root> <expected-sha256> [boundary]\n");
     process.exitCode = 2;
   } else {
     const operation = kind === "extract-tar.gz"
-      ? extractTarArchive(archivePath, destinationOrRoot, expectedRoot, expectedSha256)
+      ? extractTarArchive(archivePath, destinationOrRoot, expectedRoot, expectedSha256, boundary)
       : kind === "extract-zip"
-        ? Promise.resolve().then(() => extractZipArchive(archivePath, destinationOrRoot, expectedRoot, expectedSha256))
+        ? Promise.resolve().then(() => extractZipArchive(archivePath, destinationOrRoot, expectedRoot, expectedSha256, boundary))
       : kind === "zip"
         ? Promise.resolve().then(() => verifyZipArchive(archivePath, destinationOrRoot))
         : verifyTarArchive(archivePath, destinationOrRoot);

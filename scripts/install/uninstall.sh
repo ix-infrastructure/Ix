@@ -44,18 +44,15 @@ is_ix_launcher() {
 has_symlink_parent() {
   path_dir=${1%/*}
   [ "$path_dir" != "$1" ] || return 1
-  case "$path_dir" in
-    /*) current="/"; rest=${path_dir#/} ;;
-    *) current=""; rest=$path_dir ;;
-  esac
-  while [ -n "$rest" ]; do
-    component=${rest%%/*}
-    if [ "$rest" = "$component" ]; then rest=""; else rest=${rest#*/}; fi
-    [ -n "$component" ] || continue
-    if [ "$current" = "/" ]; then current="/$component"; else current="${current%/}/$component"; fi
-    [ -L "$current" ] && return 0
-  done
-  return 1
+  boundary=${2-}
+  # Allow host symlinks above HOME or IX_HOME (for example /home -> /data/home).
+  if [ -z "$boundary" ]; then
+    case "$path_dir" in
+      "$HOME"|"$HOME"/*) boundary=$HOME ;;
+      "$IX_HOME"|"$IX_HOME"/*) boundary=$IX_HOME ;;
+    esac
+  fi
+  has_symlink_component "$path_dir" "$boundary"
 }
 
 # Reject any symlink/reparse-like path component in the IX_HOME path, not only
@@ -247,11 +244,21 @@ if [ -d "$IX_HOME" ]; then
         exit 1
       fi
       IX_HOME_MODE_VALUE=$(printf '%d' "0$IX_HOME_MODE")
-      if [ $((IX_HOME_MODE_VALUE & 07022)) -ne 0 ]; then
-        if [ $((IX_HOME_MODE_VALUE & 00002)) -ne 0 ] || [ $((IX_HOME_MODE_VALUE & 07000)) -ne 0 ]; then
-          warn "Refusing to uninstall from world-writable or special-mode IX_HOME: $IX_HOME (mode $IX_HOME_MODE)"
+      # Clear an inherited setgid bit on an owned directory; world-write,
+      # setuid and sticky bits remain refusal conditions.
+      if [ $((IX_HOME_MODE_VALUE & 00002)) -ne 0 ] || [ $((IX_HOME_MODE_VALUE & 05000)) -ne 0 ]; then
+        warn "Refusing to uninstall from world-writable or special-mode IX_HOME: $IX_HOME (mode $IX_HOME_MODE)"
+        exit 1
+      fi
+      if [ $((IX_HOME_MODE_VALUE & 02000)) -ne 0 ]; then
+        if ! chmod g-s "$IX_HOME" 2>/dev/null; then
+          warn "Could not clear the setgid bit on IX_HOME: $IX_HOME (mode $IX_HOME_MODE)"
           exit 1
         fi
+        info "Cleared inherited setgid bit on IX_HOME: $IX_HOME"
+        IX_HOME_MODE_VALUE=$((IX_HOME_MODE_VALUE & ~02000))
+      fi
+      if [ $((IX_HOME_MODE_VALUE & 00020)) -ne 0 ]; then
         if ! chmod go-w "$IX_HOME" 2>/dev/null; then
           warn "Could not tighten permissions on IX_HOME: $IX_HOME (mode $IX_HOME_MODE)"
           exit 1
@@ -269,7 +276,7 @@ if [ -L "$CLI_DIR" ]; then
   warn "Refusing to uninstall through a symlinked CLI directory: $CLI_DIR"
   exit 1
 elif [ -d "$CLI_DIR" ]; then
-  if has_symlink_component "$CLI_DIR"; then
+  if has_symlink_component "$CLI_DIR" "${IX_HOME%/}"; then
     warn "Refusing to uninstall through an ambiguous CLI path: $CLI_DIR"
     exit 1
   fi

@@ -22,7 +22,7 @@ if ($SourceRef -notmatch '^[A-Za-z0-9._/-]+$' -or $SourceRef.Contains("..")) {
     throw "Invalid IX_SOURCE_REF: $SourceRef"
 }
 $GithubRaw = "https://raw.githubusercontent.com/$GithubOrg/$GithubRepo/$SourceRef"
-$ArchiveVerifierSha256 = "1d5ebc85b137e3f374818980f4d4fa54a6289d15f665897abd5fd608575767e3"
+$ArchiveVerifierSha256 = "fef2318c8388c7efedf0c0961f534062f05da0f608de761c6ffe71da86b1431d"
 $ArchiveVerifier = $null
 $IxHome = if ($env:IX_HOME) { $env:IX_HOME } else { "$env:USERPROFILE\.ix" }
 $IxBin = "$IxHome\bin"
@@ -659,8 +659,7 @@ if (-not $SkipBackend -and (Test-Path -LiteralPath $composeFile -PathType Leaf) 
     if ($legacy) {
         $marker = '# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix'
         $tmp = "$composeFile.legacy-tmp"
-        Set-Content -LiteralPath $tmp -Value $marker -NoNewline
-        Add-Content -LiteralPath $tmp -Value (Get-Content -LiteralPath $composeFile -Raw)
+        [System.IO.File]::WriteAllText($tmp, $marker + [Environment]::NewLine + $raw)
         Move-Item -LiteralPath $tmp -Destination $composeFile -Force
         Write-Host "  Migrated legacy Compose file by adding ownership marker: $composeFile"
         $ComposeManaged = $true
@@ -870,7 +869,7 @@ if (Test-Path -LiteralPath $Staging) {
 # not just this block: the zip's own
 # Test-Path/Get-Item run first, so hardening only the extraction would still
 # have left the installer dying at "Zip missing" on such a home.
-& node $ArchiveVerifier extract-zip $tmp $Staging "ix-$Version-windows-amd64" $expectedHash
+& node $ArchiveVerifier extract-zip $tmp $Staging "ix-$Version-windows-amd64" $expectedHash $IxHome
 if ($LASTEXITCODE -ne 0) {
     try { Remove-IxTree $Staging } catch { }
     Remove-Item -LiteralPath $ArchiveVerifier -Force -ErrorAction SilentlyContinue

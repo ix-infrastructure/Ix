@@ -36,6 +36,8 @@ try {
     # 1) install.ps1 tightens a loose-but-owned IX_HOME.
     $ixHome = Join-Path $Root "install-home\.ix"
     New-Item -ItemType Directory -Force -Path $ixHome | Out-Null
+    # Make the installer stop right after the ACL check, before any download.
+    New-Item -ItemType Directory -Force -Path (Join-Path $ixHome "cli") | Out-Null
     Set-Acl -LiteralPath $ixHome -AclObject $loose
     $out = Join-Path $Root "install.out.txt"
     $env:IX_HOME = $ixHome
