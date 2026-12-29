@@ -32,7 +32,18 @@ const GO_PATH = /^\t(\S+\.go):\d+/;
 const RUST_FN = /^\s+\d+: \S/;
 const RUST_AT = /^\s+at (\S+?)(?::\d+){1,2}\s*$/;
 
+const RUST_BACKTRACE = /^\s*stack backtrace:\s*$/i;
+
+/** Whether `lines[i]` is under a `stack backtrace:` line, with only frames between. */
+function inRustBacktrace(lines: readonly string[], i: number): boolean {
+  let j = i - 1;
+  while (j >= 0 && (RUST_FN.test(lines[j]) || RUST_AT.test(lines[j]))) j--;
+  return j >= 0 && RUST_BACKTRACE.test(lines[j]);
+}
+
 const MAX_FRAME_LINE = 1000;
+
+const indentOf = (line: string): number => line.length - line.trimStart().length;
 
 /** The frame starting at `lines[i]`, if one does. */
 export function frameAt(lines: readonly string[], i: number): Frame | undefined {
@@ -49,14 +60,21 @@ export function frameAt(lines: readonly string[], i: number): Frame | undefined 
   if (m) return { lines: 1, where: m[1] ?? m[2] };
   m = PY_FILE.exec(line);
   if (m) {
-    // Python prints the source line under the location.
+    // Python prints the source under the location, deeper than it: one line, and
+    // since 3.11 a `~~~^^^` line marking the part that raised. Since 3.13 a
+    // statement over several lines is printed whole, each line with its marks.
     const next = lines[i + 1];
-    const withSource = next !== undefined && /^\s{4,}\S/.test(next) && !PY_FILE.test(next);
-    return { lines: withSource ? 2 : 1, where: m[1] };
+    if (next === undefined || !/^\s{4,}\S/.test(next) || PY_FILE.test(next)) return { lines: 1, where: m[1] };
+    const depth = indentOf(line);
+    let end = i + 2;
+    while (end < lines.length && lines[end].trim() !== "" && indentOf(lines[end]) > depth && !PY_FILE.test(lines[end])) end++;
+    return { lines: end - i, where: m[1] };
   }
   if (RUST_FN.test(line)) {
     const at = lines[i + 1] === undefined ? null : RUST_AT.exec(lines[i + 1]);
-    return { lines: at ? 2 : 1, where: at ? at[1] : "<unknown>" };
+    if (at) return { lines: 2, where: at[1] };
+    // A numbered line elsewhere is part of a message (`  1: name is required`).
+    if (inRustBacktrace(lines, i)) return { lines: 1, where: "<unknown>" };
   }
   m = GO_PATH.exec(line);
   if (m) return { lines: 1, where: m[1] };
