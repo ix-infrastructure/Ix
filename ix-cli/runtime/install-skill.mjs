@@ -182,9 +182,10 @@ function installSkill(source, destination) {
   const parent = dirname(destination);
   assertNoSymlinkComponents(source);
   assertNoSymlinkTree(source);
-  assertNotSymlink(parent);
+  // A symlinked harness skills directory (for example ~/.claude/skills that the
+  // harness itself manages) is a valid existing configuration. The owner check
+  // follows the link and checks the directory it resolves to.
   mkdirSync(parent, { recursive: true });
-  assertNotSymlink(parent);
   assertOwnedDirectoryChain(parent, home);
 
   // Stage beside the destination so the final rename stays on one filesystem.
@@ -328,6 +329,20 @@ function main(argv = process.argv.slice(2)) {
     }
 
     if (options.dryRun) {
+      // Run the same ownership check the real install performs so a preview
+      // never promises an install that would be refused. A missing parent is
+      // allowed here because the real install creates it as the current user.
+      const parent = dirname(destination);
+      if (pathEntry(parent)) {
+        try {
+          assertOwnedDirectoryChain(parent, home);
+        } catch (error) {
+          process.stderr.write(`error: could not install the Ix skill for ${row.id} at ${posixPath(destination)}: ${error.message}\n`);
+          decisions.push({ id: row.id, action: "failed", dest: posixPath(destination), detectedVia: probe.via });
+          conflicts += 1;
+          continue;
+        }
+      }
       writeHuman(`would install [${row.id}]: ${posixPath(destination)}`, options.json);
       decisions.push({ id: row.id, action: "would-install", dest: posixPath(destination), detectedVia: probe.via });
       installed += 1;
