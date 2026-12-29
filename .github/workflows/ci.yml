@@ -102,6 +102,12 @@ jobs:
       # ecosystem updates `uses:` refs and not `run:` downloads, so the bump is
       # manual — same as the pinned `pipx install zizmor==...` in
       # actions-lint.yml.
+      - name: Installer script tests (POSIX)
+        shell: bash
+        run: |
+          sh scripts/install/ix-home-mode-775.test.sh
+          sh scripts/install/ix-home-symlink.test.sh
+          sh scripts/install/compose-marker.test.sh
       - name: Workflows are wired up (actionlint)
         env:
           ACTIONLINT_VERSION: 1.7.7
@@ -223,6 +229,14 @@ jobs:
       - name: Copyright header check tests (Windows)
         if: runner.os == 'Windows'
         run: python .github/scripts/test_copyright_headers.py
+      - name: Installer script tests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\ix-home-mode-775.test.ps1
+          if ($LASTEXITCODE -ne 0) { throw "ix-home-mode-775.test.ps1 exited $LASTEXITCODE" }
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\install\ix-home-symlink.test.ps1
+          if ($LASTEXITCODE -ne 0) { throw "ix-home-symlink.test.ps1 exited $LASTEXITCODE" }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}

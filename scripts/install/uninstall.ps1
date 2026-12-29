@@ -23,6 +23,28 @@ $Failed = $false
 function Write-Ok($msg) { Write-Host "  [ok] $msg" -ForegroundColor Green }
 function Write-Warn($msg) { Write-Host "  [!!] $msg" -ForegroundColor Yellow }
 
+# Harden an owned directory: drop inherited ACEs and grant full control only to
+# the current user, SYSTEM and Administrators.
+function Set-IxHomeAcl($path) {
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $hardened = New-Object System.Security.AccessControl.DirectorySecurity
+    $hardened.SetAccessRuleProtection($true, $false)
+    $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+        [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    foreach ($hardenedSid in @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544')) {
+        # Construct from a SID: a string is resolved as an NTAccount name, which
+        # some locales cannot map for well-known SIDs.
+        $hardenedRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier($hardenedSid)),
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            $inheritance,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $hardened.AddAccessRule($hardenedRule)
+    }
+    Set-Acl -LiteralPath $path -AclObject $hardened -ErrorAction Stop
+}
+
 function Get-IxFullPathLiteral($path) {
     # [IO.Path]::GetFullPath rejects '*' and '?' on .NET Framework (measured:
     # "Invalid characters in path" for a literal home-* path), but both are

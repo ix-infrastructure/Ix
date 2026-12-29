@@ -25,14 +25,27 @@ printf '%s\n' "$*" >> "${IX_DOCKER_LOG:-/dev/null}"
 exit 0
 DOCKER
 chmod +x "$FAKE_BIN/docker"
+cat > "$FAKE_BIN/rg" <<'RG'
+#!/bin/sh
+exit 0
+RG
+chmod +x "$FAKE_BIN/rg"
+cat > "$FAKE_BIN/node" <<'NODE'
+#!/bin/sh
+if [ "$1" = "-v" ]; then echo v22.0.0; fi
+exit 0
+NODE
+chmod +x "$FAKE_BIN/node"
 
 # 1) install.sh: 775 owned IX_HOME is tightened, not refused.
 home="$ROOT/install-775-home"
 ix_home="$home/.ix"
-mkdir -p "$ix_home"
+# An unowned cli directory stops the installer right after the mode check,
+# so this test does not need the network or download a release.
+mkdir -p "$ix_home/cli"
 chmod 775 "$ix_home"
 set +e
-HOME="$home" IX_HOME="$ix_home" IX_SKIP_BACKEND=1 PATH="$FAKE_BIN:/usr/bin:/bin" \
+HOME="$home" IX_HOME="$ix_home" IX_VERSION=0.0.0-test IX_SKIP_BACKEND=1 PATH="$FAKE_BIN:/usr/bin:/bin" \
   sh "$INSTALLER" >"$ROOT/install-775.out" 2>&1
 status=$?
 set -e
@@ -59,6 +72,37 @@ case "$(uname -s)" in
     case "$mode" in
       755|750|700) pass "install.sh left IX_HOME mode $mode (group/other write removed)" ;;
       *) fail "install.sh did not tighten IX_HOME mode (mode=$mode)" ;;
+    esac
+    ;;
+esac
+
+# 1b) install.sh: a setgid home (2755) must not make the installer refuse
+# the IX_HOME it creates with an inherited setgid bit (2700).
+home="$ROOT/install-setgid-home"
+ix_home="$home/.ix"
+mkdir -p "$home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$home/.local/bin/ix"
+chmod 2755 "$home"
+set +e
+HOME="$home" IX_HOME="$ix_home" IX_VERSION=0.0.0-test IX_SKIP_BACKEND=1 PATH="$FAKE_BIN:/usr/bin:/bin" \
+  sh "$INSTALLER" >"$ROOT/install-setgid.out" 2>&1
+status=$?
+set -e
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) pass "setgid home check skipped on Windows shell (expected)" ;;
+  *)
+    if grep -Fq "world-writable or have special mode bits" "$ROOT/install-setgid.out"; then
+      fail "install.sh refused an IX_HOME created under a setgid home"
+    fi
+    if grep -Fq "Cleared inherited setgid bit on IX_HOME" "$ROOT/install-setgid.out"; then
+      pass "install.sh cleared inherited setgid bit on IX_HOME"
+    else
+      fail "install.sh did not clear inherited setgid bit on IX_HOME (status=$status)"
+    fi
+    mode=$(stat -c '%a' "$ix_home" 2>/dev/null || stat -f '%Lp' "$ix_home" 2>/dev/null)
+    case "$mode" in
+      700|750|755) pass "install.sh cleared setgid on new IX_HOME (mode $mode)" ;;
+      *) fail "install.sh left setgid or unsafe mode on IX_HOME (mode=$mode)" ;;
     esac
     ;;
 esac
@@ -101,7 +145,7 @@ ix_home="$home/.ix"
 mkdir -p "$ix_home"
 chmod 777 "$ix_home"
 set +e
-HOME="$home" IX_HOME="$ix_home" IX_SKIP_BACKEND=1 PATH="$FAKE_BIN:/usr/bin:/bin" \
+HOME="$home" IX_HOME="$ix_home" IX_VERSION=0.0.0-test IX_SKIP_BACKEND=1 PATH="$FAKE_BIN:/usr/bin:/bin" \
   sh "$INSTALLER" >"$ROOT/install-777.out" 2>&1
 status=$?
 set -e

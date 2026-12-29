@@ -33,7 +33,7 @@ case "$IX_SOURCE_REF" in
     ;;
 esac
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_ORG}/${GITHUB_REPO}/${IX_SOURCE_REF}"
-ARCHIVE_VERIFIER_SHA256="1d5ebc85b137e3f374818980f4d4fa54a6289d15f665897abd5fd608575767e3"
+ARCHIVE_VERIFIER_SHA256="fef2318c8388c7efedf0c0961f534062f05da0f608de761c6ffe71da86b1431d"
 # Pinned to a specific commit of ix-cli/runtime/archive-safety.mjs. Both this
 # hash and IX_SOURCE_REF must change together. raw.githubusercontent.com caches
 # each file separately for a few minutes, so a verifier change can briefly fail
@@ -43,6 +43,13 @@ IX_HOME="${IX_HOME:-$HOME/.ix}"
 CLI_OWNER_FILE="$IX_HOME/.ix-owner"
 CLI_OWNER_MARKER='Ix-Managed-CLI: https://github.com/ix-infrastructure/Ix'
 COMPOSE_DIR="$IX_HOME/backend"
+
+# -- Helpers --
+
+info()  { printf "  \033[32m[ok]\033[0m %s\n" "$*"; }
+warn()  { printf "  \033[33m[!!]\033[0m %s\n" "$*" >&2; }
+err()   { printf "  \033[31m[error]\033[0m %s\n" "$*" >&2; exit 1; }
+step()  { printf "\n-- %s --\n" "$*"; }
 
 # IX_HOME is the ownership boundary for every installer write. Check every
 # existing component before any mkdir, download, launcher or stamp operation;
@@ -187,11 +194,22 @@ case "$(uname -s)" in
     # decimal 755, which failed the mask across all three Unix install jobs at
     # ba39eefcbd. POSIX printf reads a leading zero as octal and parses.
     IX_HOME_MODE_VALUE=$(printf '%d' "0$IX_HOME_MODE")
-    if [ $((IX_HOME_MODE_VALUE & 07022)) -ne 0 ]; then
-      if [ $((IX_HOME_MODE_VALUE & 00002)) -ne 0 ] || [ $((IX_HOME_MODE_VALUE & 07000)) -ne 0 ]; then
-        printf '  [error] IX_HOME must not be world-writable or have special mode bits: %s (mode %s)\n' "$IX_HOME" "$IX_HOME_MODE" >&2
+    # A setgid bit can be inherited from a 2755 home directory. It gives no
+    # write access, so clear it on an owned IX_HOME instead of refusing it.
+    # World-write, setuid and sticky bits remain refusal conditions.
+    if [ $((IX_HOME_MODE_VALUE & 00002)) -ne 0 ] || [ $((IX_HOME_MODE_VALUE & 05000)) -ne 0 ]; then
+      printf '  [error] IX_HOME must not be world-writable or have special mode bits: %s (mode %s)\n' "$IX_HOME" "$IX_HOME_MODE" >&2
+      exit 1
+    fi
+    if [ $((IX_HOME_MODE_VALUE & 02000)) -ne 0 ]; then
+      if ! chmod g-s "$IX_HOME" 2>/dev/null; then
+        printf '  [error] Could not clear the setgid bit on IX_HOME: %s (mode %s)\n' "$IX_HOME" "$IX_HOME_MODE" >&2
         exit 1
       fi
+      info "Cleared inherited setgid bit on IX_HOME: $IX_HOME"
+      IX_HOME_MODE_VALUE=$((IX_HOME_MODE_VALUE & ~02000))
+    fi
+    if [ $((IX_HOME_MODE_VALUE & 00020)) -ne 0 ]; then
       if ! chmod go-w "$IX_HOME" 2>/dev/null; then
         printf '  [error] Could not tighten permissions on IX_HOME: %s (mode %s)\n' "$IX_HOME" "$IX_HOME_MODE" >&2
         exit 1
@@ -246,13 +264,6 @@ case "$(uname -s)" in
     dc() { docker compose "$@"; }
     ;;
 esac
-# -- Helpers --
-
-info()  { printf "  \033[32m[ok]\033[0m %s\n" "$*"; }
-warn()  { printf "  \033[33m[!!]\033[0m %s\n" "$*" >&2; }
-err()   { printf "  \033[31m[error]\033[0m %s\n" "$*" >&2; exit 1; }
-step()  { printf "\n-- %s --\n" "$*"; }
-
 # -- Download helpers (curl or wget) --
 #
 # _fetch URL         — write response to stdout
@@ -300,7 +311,7 @@ ensure_path() {
   # Update any rc files that already exist
   for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
     [ -f "$rc" ] || continue
-    if ix_path_has_symlink_component "$rc"; then
+    if ix_path_has_symlink_component "$rc" "$HOME"; then
       warn "Skipping PATH update through a symlinked shell startup file: $rc"
       continue
     fi
@@ -312,7 +323,7 @@ ensure_path() {
 
   # No rc files found — fall back to ~/.profile (POSIX login shell)
   if [ "$added" = "0" ]; then
-    if ix_path_has_symlink_component "$HOME/.profile"; then
+    if ix_path_has_symlink_component "$HOME/.profile" "$HOME"; then
       warn "Skipping PATH update through a symlinked shell startup file: $HOME/.profile"
     else
       touch "$HOME/.profile"
@@ -1190,18 +1201,15 @@ is_ix_launcher() {
 has_symlink_parent() {
   path_dir=${1%/*}
   [ "$path_dir" != "$1" ] || return 1
-  case "$path_dir" in
-    /*) current="/"; rest=${path_dir#/} ;;
-    *) current=""; rest=$path_dir ;;
-  esac
-  while [ -n "$rest" ]; do
-    component=${rest%%/*}
-    if [ "$rest" = "$component" ]; then rest=""; else rest=${rest#*/}; fi
-    [ -n "$component" ] || continue
-    if [ "$current" = "/" ]; then current="/$component"; else current="${current%/}/$component"; fi
-    [ -L "$current" ] && return 0
-  done
-  return 1
+  boundary=${2-}
+  # Allow host symlinks above HOME or IX_HOME (for example /home -> /data/home).
+  if [ -z "$boundary" ]; then
+    case "$path_dir" in
+      "$HOME"|"$HOME"/*) boundary=$HOME ;;
+      "$IX_HOME"|"$IX_HOME"/*) boundary=$IX_HOME ;;
+    esac
+  fi
+  ix_path_has_symlink_component "$path_dir" "$boundary"
 }
 
 is_ix_cli_owner_marker() {
@@ -1460,7 +1468,7 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
     # tree reports "unknown" and gets replaced, and vice versa.
     ZIP_STAGING="$TMP_DIR/staged"
     mkdir -p "$ZIP_STAGING"
-    if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-zip "$TMP_FILE" "$ZIP_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256"); then
+    if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-zip "$TMP_FILE" "$ZIP_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256" "$TMP_DIR"); then
       rm -rf "$TMP_DIR"
       err "Release ZIP failed byte-pinned verification/extraction; nothing was installed."
     fi
@@ -1483,7 +1491,7 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
       rm -rf "$CLI_STAGING" "$TMP_DIR" || true
       err "The CLI staging directory is unsafe; refusing to extract the release."
     fi
-    if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-tar.gz "$TMP_FILE" "$CLI_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256") || [ ! -x "$CLI_STAGING/ix" ]; then
+    if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-tar.gz "$TMP_FILE" "$CLI_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256" "${IX_HOME%/}") || [ ! -x "$CLI_STAGING/ix" ]; then
       rm -rf "$CLI_STAGING" "$TMP_DIR" || true
       err "The CLI archive failed byte-pinned verification/extraction or did not contain an ix release. The existing install is untouched."
     fi
