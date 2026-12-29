@@ -419,6 +419,12 @@ describe("canonical watch refresh", () => {
       );
       expect(build.status, build.stderr || build.stdout).toBe(0);
 
+      // Built CLI modules resolve the shared archive verifier from the package
+      // root (`../../../runtime/archive-safety.mjs`). Model the installed
+      // package layout beside `dist`; copying only the compiled tree omits a
+      // runtime asset that the real release package ships alongside it.
+      fs.cpSync(path.join(packageRoot, "runtime"), path.join(tempRoot, "runtime"), { recursive: true });
+
       const builtEntry = path.join(outDir, "cli/main.js");
       const built = spawnSync(
         process.execPath,
