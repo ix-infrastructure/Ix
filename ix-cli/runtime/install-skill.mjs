@@ -358,4 +358,4 @@ function main(argv = process.argv.slice(2)) {
   return hardConflicts === 0 ? 0 : 1;
 }
 
-process.exitCode = main();
+process.exit(main());
