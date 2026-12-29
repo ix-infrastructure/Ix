@@ -251,7 +251,7 @@ export const ENV_VARS = {
   },
   IX_RECONCILE_ON_FORCE: {
     type: "flag", default: false, visibility: "public",
-    description: "Makes an `ix map --force` (or `ix ingest --force`) also remove nodes an earlier extractor wrote and the current one no longer does, at the files' current content. `ix map` does this by itself on the run after an extractor change, on a backend from 1.0.33 that applies deletes in bulk. Set this to finish a cleanup that run could not do (an older backend, since upgraded) or did not finish (its budget ran out): it reads only what was left. Without a record of what was left, it reads the patch of the extractor before the current one for every file",
+    description: "When set on a forced ingest run (`IX_RECONCILE_ON_FORCE=1 ix ingest . --force`, run from the workspace root so `.` sweeps the whole workspace rather than only a subdirectory), also removes nodes an earlier extractor wrote and the current one no longer does, at the files' current content. `ix map` performs the same sweep by itself on the run after an extractor change, on a backend from 1.0.33 that applies deletes in bulk. Set this to finish a cleanup that run could not do (an older backend, since upgraded) or did not finish (its budget ran out): it reads only what was left. Without a record of what was left, it reads the patch of the extractor before the current one for every file. Note that `ix ingest` also writes chunk nodes that `ix map` does not, and a later `ix map` does not remove those chunks",
   },
   IX_ORPHAN_SWEEP_MAX_MS: {
     type: "ms", default: 60_000, zero: true, visibility: "public",

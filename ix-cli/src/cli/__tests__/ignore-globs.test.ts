@@ -42,6 +42,20 @@ describe("matching", () => {
     expect(m.matches("packages/docs/a.md")).toBe(false);
   });
 
+  it("anchors a pattern with a separator before its last segment, as .gitignore does", () => {
+    expect(matcher("scripts/*.ts").matches("scripts/release.ts")).toBe(true);
+    expect(matcher("scripts/*.ts").matches("tools/scripts/release.ts")).toBe(false);
+    expect(matcher("docs/generated").matches("packages/web/docs/generated/api.ts")).toBe(false);
+    expect(matcher("**/docs/generated").matches("packages/web/docs/generated/api.ts")).toBe(true);
+  });
+
+  it("takes a trailing /** as everything inside, not the directory itself", () => {
+    expect(matcher("gen/**").matches("gen/a.ts")).toBe(true);
+    expect(matcher("gen/**").matches("gen")).toBe(false);
+    expect(matcher("gen/**/").matches("gen/a.ts")).toBe(false);
+    expect(matcher("gen/**/").matches("gen/deep/a.ts")).toBe(true);
+  });
+
   it("stops a * at a separator and lets ** cross one", () => {
     expect(matcher("src/*.test.ts").matches("src/a.test.ts")).toBe(true);
     expect(matcher("src/*.test.ts").matches("src/deep/a.test.ts")).toBe(false);
