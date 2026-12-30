@@ -717,7 +717,7 @@ jobs:
   archive-lifecycle:
     name: Archive lifecycle (${{ matrix.target }})
     needs: [build, validate-release]
-    if: ${{ always() && needs.build.result == 'success' }}
+    if: ${{ always() && needs.validate-release.result == 'success' }}
     permissions:
       contents: read
     runs-on: ${{ matrix.runner }}
