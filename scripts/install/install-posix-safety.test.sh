@@ -67,6 +67,10 @@ if grep -Fq "symlinked or ambiguous IX_HOME" "$TMP/ancestor-symlink.log"; then
   cat "$TMP/ancestor-symlink.log" >&2
   fail "ancestor-symlink: symlinked parent was refused"
 fi
+if ! grep -Fq "Refusing to replace an existing CLI payload" "$TMP/ancestor-symlink.log"; then
+  cat "$TMP/ancestor-symlink.log" >&2
+  fail "ancestor-symlink: installer did not reach the existing CLI payload guard"
+fi
 printf 'PASS: ancestor-symlink allowed\n'
 
 ln -s "$TMP/real" "$TMP/final-link"
