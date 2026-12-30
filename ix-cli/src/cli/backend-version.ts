@@ -46,7 +46,7 @@ const MAX_VERSION_LENGTH = 64;
 export function getTrackedVersion(versionFile: string): string {
   let fd: number | undefined;
   try {
-    assertNoSymlinkComponents(versionFile);
+    assertNoSymlinkComponents(versionFile, ixHome());
     fd = openSync(versionFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     if (!fstatSync(fd).isFile()) return "0.0.0";
     return readFileSync(fd, "utf-8").trim() || "0.0.0";
@@ -81,9 +81,9 @@ export function writeVersionStamp(
 ): boolean {
   if (!version) return false;
   try {
-    assertNoSymlinkComponents(versionFile);
+    assertNoSymlinkComponents(versionFile, ixHome());
     mkdirSync(dirname(versionFile), { recursive: true });
-    assertNoSymlinkComponents(versionFile);
+    assertNoSymlinkComponents(versionFile, ixHome());
     let fd: number;
     try {
       fd = openSync(
