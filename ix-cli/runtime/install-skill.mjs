@@ -20,12 +20,13 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { probePresent, readHarnesses, runToolscanOnce } from "./skill-harnesses.mjs";
@@ -76,6 +77,43 @@ function assertNotSymlink(path) {
   const entry = pathEntry(path);
   if (entry?.isSymbolicLink()) {
     throw new Error(`refusing to write through a symlinked destination component: ${path}`);
+  }
+}
+
+// A harness may legitimately manage its skills directory through a symlink that
+// stays inside the user's home (for example a relocated skills root). Refuse
+// only when a symlinked component resolves outside the home root, so a link
+// cannot redirect the install into an unrelated directory.
+function assertDestinationSymlinkStaysInsideRoot(parent, homeRoot) {
+  const homePath = resolve(homeRoot);
+  const parentPath = resolve(parent);
+  const relativePath = relative(homePath, parentPath);
+  if (relativePath === "" || relativePath.startsWith(`..${sep}`) || relativePath === ".." || isAbsolute(relativePath)) {
+    return;
+  }
+  const components = relativePath.split(sep).filter(Boolean);
+  let cursor = homePath;
+  let symlinkComponent = null;
+  for (const component of components) {
+    cursor = join(cursor, component);
+    const entry = pathEntry(cursor);
+    if (entry?.isSymbolicLink()) {
+      symlinkComponent = cursor;
+      break;
+    }
+  }
+  if (!symlinkComponent) return;
+  let realHome;
+  let realParent;
+  try {
+    realHome = realpathSync(homePath);
+    realParent = realpathSync(parentPath);
+  } catch {
+    return;
+  }
+  const realRelative = relative(realHome, realParent);
+  if (realRelative === "" || realRelative === ".." || realRelative.startsWith(`..${sep}`) || isAbsolute(realRelative)) {
+    throw new Error(`refusing to write through a symlinked destination component: ${symlinkComponent}`);
   }
 }
 
@@ -186,6 +224,7 @@ function installSkill(source, destination) {
   // harness itself manages) is a valid existing configuration. The owner check
   // follows the link and checks the directory it resolves to.
   mkdirSync(parent, { recursive: true });
+  assertDestinationSymlinkStaysInsideRoot(parent, home);
   assertOwnedDirectoryChain(parent, home);
 
   // Stage beside the destination so the final rename stays on one filesystem.
