@@ -46,12 +46,22 @@ fi
 [ ! -e "$ROOT/external/missing.txt" ] || fail 'created a file through the dangling symlink'
 pass 'rejects a dangling symlink destination'
 
-ln -s "$ROOT/external" "$ROOT/linked-parent"
-if write_version_stamp "$ROOT/linked-parent/.version" '9.9.9'; then
-  fail 'accepted a symlinked ancestor for the Compass stamp'
+# A symlinked parent inside the IX_HOME boundary is rejected.
+ln -s "$ROOT/external" "$IX_HOME/linked-compass"
+if write_version_stamp "$IX_HOME/linked-compass/.version" '9.9.9'; then
+  fail 'accepted a symlinked parent below IX_HOME for the Compass stamp'
 fi
-[ ! -e "$ROOT/external/.version" ] || fail 'wrote through a symlinked ancestor'
-pass 'rejects a symlinked ancestor for the Compass stamp'
+[ ! -e "$ROOT/external/.version" ] || fail 'wrote through a symlinked parent below IX_HOME'
+pass 'rejects a symlinked parent below IX_HOME for the Compass stamp'
+
+# A host symlink above IX_HOME is allowed.
+ln -s "$ROOT/ix-home" "$ROOT/ix-home-link"
+IX_HOME="$ROOT/ix-home-link"
+if ! write_version_stamp "$IX_HOME/.version-allowed" '9.9.9'; then
+  fail 'rejected a symlinked ancestor above IX_HOME'
+fi
+IX_HOME="$ROOT/ix-home"
+pass 'allows a symlinked ancestor above IX_HOME'
 
 printf 'shared inode data\n' > "$ROOT/external/hardlink-target"
 rm "$IX_HOME/.backend-version"
@@ -67,4 +77,4 @@ grep -Fq 'write_version_stamp "$IX_HOME/.backend-version" "$BACKEND_VER"' "$INST
 grep -Fq 'write_version_stamp "$IX_HOME/cli/compass/.version" "$VERSION+release"' "$INSTALLER" || fail 'Compass stamp does not use the safe writer'
 pass 'both POSIX version stamps use the guarded writer'
 
-printf '\nSTAMP_GUARD_TESTS=5/5\n'
+printf '\nSTAMP_GUARD_TESTS=6/6\n'

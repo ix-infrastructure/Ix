@@ -1,5 +1,5 @@
 // Copyright 2026 Ix Infrastructure Inc.
-// Skipped when doctor.ts lacks assessPlatformInstall/detectWsl (owned by PR #1245).
+// Skipped when doctor.ts lacks assessPlatformInstall/detectWsl (owned by PR #1250).
 
 import { join } from "node:path";
 

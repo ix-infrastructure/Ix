@@ -153,9 +153,10 @@ try {
     Assert-True ($result.Output -match "Refusing to replace an existing CLI payload without an Ix ownership marker") "install.ps1 did not explain foreign CLI preservation: $($result.Output)"
     $tests++
 
-    # IX_HOME must be owned by the current user/trusted administrators and
-    # must not grant an untrusted principal write access. Exercise both paths
-    # with a broad Everyone:Modify ACE on an otherwise user-owned directory.
+    # An IX_HOME owned by the current user with an untrusted Everyone:Modify ACE
+    # is tightened, not refused. The installer then stops at the foreign CLI
+    # directory; the uninstaller tightens a fresh broad ACL and removes the CLI
+    # boundary.
     $aclHome = Join-Path $root "acl-home\.ix"
     $aclCli = Join-Path $aclHome "cli"
     New-Item -ItemType Directory -Path $aclCli | Out-Null
@@ -168,12 +169,16 @@ try {
     $acl.SetAccessRule($rule)
     Set-Acl -LiteralPath $aclHome -AclObject $acl
     $result = Invoke-IxScript $installScript $aclHome
-    Assert-True ($result.ExitCode -ne 0) "install.ps1 accepted an IX_HOME ACL granting Everyone write access"
-    Assert-True ($result.Output -match "ACL grants untrusted write access") "install.ps1 did not explain IX_HOME ACL rejection: $($result.Output)"
+    Assert-True ($result.ExitCode -ne 0) "install.ps1 continued to foreign CLI after tightening the ACL"
+    Assert-True ($result.Output -match "Tightened IX_HOME ACL") "install.ps1 did not tighten an owned untrusted IX_HOME ACL: $($result.Output)"
+    Assert-True (Test-Path -LiteralPath (Join-Path $aclCli "protected.txt")) "install.ps1 changed foreign CLI data after tightening the ACL"
+    $acl = Get-Acl -LiteralPath $aclHome
+    $acl.SetAccessRule($rule)
+    Set-Acl -LiteralPath $aclHome -AclObject $acl
     $result = Invoke-IxScript $uninstallScript $aclHome
-    Assert-True ($result.ExitCode -ne 0) "uninstall.ps1 accepted an IX_HOME ACL granting Everyone write access"
-    Assert-True ($result.Output -match "ACL grants untrusted write access") "uninstall.ps1 did not explain IX_HOME ACL rejection: $($result.Output)"
-    Assert-True (Test-Path -LiteralPath (Join-Path $aclCli "protected.txt")) "uninstall.ps1 removed data from an IX_HOME with an untrusted ACL"
+    Assert-True ($result.ExitCode -eq 0) "uninstall.ps1 failed after tightening an owned untrusted IX_HOME ACL"
+    Assert-True ($result.Output -match "Tightened IX_HOME ACL") "uninstall.ps1 did not tighten an owned untrusted IX_HOME ACL: $($result.Output)"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $aclCli "protected.txt"))) "uninstall.ps1 did not remove CLI payload inside the IX_HOME ownership boundary"
     $tests++
 
     # File.GetAttributes follows a dangling link and can report FileNotFound.

@@ -47,10 +47,9 @@ try {
 
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Uninstaller *> $Log
     $status = $LASTEXITCODE
-    Assert ($status -ne 0) "Uninstaller reported success without an Ix ownership proof"
-    Assert (Test-Path -LiteralPath $Foreign -PathType Leaf) "Uninstaller deleted foreign CLI data without an Ix-owned launcher"
-    Assert ((Get-Content -LiteralPath $Log -Raw) -match "no Ix-managed launcher proves ownership") "Uninstaller did not explain why foreign CLI data was preserved"
-    Write-Output "PASS preserves foreign CLI data without an Ix-owned launcher"
+    Assert ($status -eq 0) "Uninstaller failed for a CLI payload inside the IX_HOME ownership boundary (exit $status)"
+    Assert (-not (Test-Path -LiteralPath $Foreign)) "Uninstaller kept a CLI payload inside the IX_HOME ownership boundary"
+    Write-Output "PASS removes a CLI payload inside the IX_HOME ownership boundary without launcher proof"
 
     $MarkerIxHome = Join-Path $Root "marker-ix-home"
     $MarkerCli = Join-Path $MarkerIxHome "cli"
@@ -91,6 +90,7 @@ if not exist "%~dp0..\cli\ix.cmd" goto :ix_missing
     New-SecureIxHome $MisboundIxHome
     New-Item -ItemType Directory -Force -Path $MisboundCli, (Split-Path -Parent $MisboundLauncher), (Split-Path -Parent $ForeignTarget) | Out-Null
     Set-Content -LiteralPath (Join-Path $MisboundCli "foreign-user-data.txt") -Value "user-owned cli payload"
+    Set-Content -LiteralPath $ForeignTarget -Value "@echo off"
     @"
 @echo off
 REM Ix installer-managed launcher
@@ -101,9 +101,12 @@ if not exist "$ForeignTarget" goto :ix_missing
     $env:IX_HOME = $MisboundIxHome
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Uninstaller *> $Log
     $status = $LASTEXITCODE
-    Assert ($status -ne 0) "Uninstaller accepted an Ix-marked launcher targeting a different CLI tree"
-    Assert (Test-Path -LiteralPath (Join-Path $MisboundCli "foreign-user-data.txt") -PathType Leaf) "Uninstaller deleted CLI data despite the launcher targeting another tree"
-    Write-Output "PASS preserves CLI data when a marked launcher targets another tree"
+    Assert ($status -eq 0) "Uninstaller failed after keeping a marked launcher for another tree (exit $status)"
+    Assert (-not (Test-Path -LiteralPath (Join-Path $MisboundCli "foreign-user-data.txt"))) "Uninstaller kept CLI data inside the IX_HOME ownership boundary"
+    Assert (Test-Path -LiteralPath $MisboundLauncher -PathType Leaf) "Uninstaller removed a marked launcher targeting another tree"
+    Assert ((Get-Content -LiteralPath $MisboundLauncher -Raw) -match [regex]::Escape($ForeignTarget)) "Uninstaller changed the marked launcher targeting another tree"
+    Assert (Test-Path -LiteralPath $ForeignTarget -PathType Leaf) "Uninstaller removed the target of the marked launcher"
+    Write-Output "PASS keeps a marked launcher for another tree and removes the IX_HOME CLI boundary"
 
     $LegacyIxHome = Join-Path $Root "legacy-ix-home"
     $LegacyCli = Join-Path $LegacyIxHome "cli"
