@@ -175,7 +175,7 @@ const PowerShell = await tryImportGrammar(SupportedLanguages.PowerShell, 'tree-s
 import { SupportedLanguages, languageFromPath } from './languages.js';
 import { LANGUAGE_QUERIES } from './queries.js';
 import { classifyFileRole } from './role-classifier.js';
-import { readSkippedBranches, type SkippedBranch, type SkippedBranchReading } from './csharp-conditional.js';
+import { readConditionalCode, type ConditionalReading, type SkippedBranch } from './csharp-conditional.js';
 import type { RoleClassification } from './role-classifier.js';
 import { callReceiver, collectReceiverFacts } from './receiver-types.js';
 import { summarySignature, type FileSummary } from './symbol-index.js';
@@ -3958,20 +3958,22 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
     const tree = parse(parseSource);
     const cacheKey = isTsx ? 'tsx' as const : language;
     const query = getCachedQuery(cacheKey, grammar, queries);
-    let matches = query.matches(tree.rootNode);
+    let matches: any[] = language === SupportedLanguages.CSharp ? [] : query.matches(tree.rootNode);
 
     // C#: the grammar skips every `#elif` and `#else` branch.
-    let skippedBranches: SkippedBranchReading | undefined;
+    let conditional: ConditionalReading | undefined;
     if (language === SupportedLanguages.CSharp) {
-      // Each round costs about what the first parse did. Stop at half the
+      // Each parse costs about what the first one did. Stop at half the
       // budget: a file with some branches unread is better than no file.
-      const roundMs = performance.now() - parseStart;
-      const hasTime = (): boolean => performance.now() + roundMs < deadline - budgetMs / 2;
-      skippedBranches = readSkippedBranches(
-        parseSource, tree.rootNode, text => parse(text).rootNode, root => query.matches(root), hasTime);
-      if (skippedBranches.matches.length > 0) {
-        const startOf = (m: any): number => Math.max(m.branch?.start ?? 0, Math.min(...m.captures.map((c: any) => c.node.startIndex)));
-        matches = [...matches, ...skippedBranches.matches]
+      const parseMs = performance.now() - parseStart;
+      const hasTime = (): boolean => performance.now() + parseMs < deadline - budgetMs / 2;
+      conditional = readConditionalCode(
+        parseSource, tree.rootNode, text => parse(text).rootNode,
+        (root, span) => query.matches(root, span && { startIndex: span.start, endIndex: span.end }), hasTime);
+      const startOf = (m: any): number => Math.max(m.branch?.start ?? 0, Math.min(...m.captures.map((c: any) => c.node.startIndex)));
+      matches = conditional.matches;
+      if (matches.some(m => m.branch)) {
+        matches = matches
           .map(match => ({ match, start: startOf(match) }))
           .sort((a, b) => a.start - b.start)
           .map(m => m.match);
@@ -5107,7 +5109,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       // rewrite every checked-in parseFile snapshot for no behavioural reason.
       ...(phpNamespaces.blocks > 0 ? { phpNamespaceBlocks: phpNamespaces.blocks } : {}),
       // Absent unless true, for the same reason.
-      ...(tree.rootNode.hasError || skippedBranches?.clean === false ? { hasParseErrors: true as const } : {}),
+      ...((conditional ? !conditional.clean : tree.rootNode.hasError) ? { hasParseErrors: true as const } : {}),
       ...(receiverFacts?.factories.length ? { receiverFactories: receiverFacts.factories } : {}),
       ...(receiverFacts?.heritage.length ? { receiverHeritage: receiverFacts.heritage } : {}),
       ...(phpHeritage.length

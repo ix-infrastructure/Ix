@@ -305,6 +305,65 @@ describe('C# conditional compilation', () => {
   it('reports a syntax error in a skipped branch, and only there', () => {
     const prose = `class C {\n${either('void F() { }', 'This was removed (see Foo(bar)) and class Old { }')}}\n`;
     expect(parseSource(prose).hasParseErrors).toBe(true);
+    expect(names(prose)).toEqual(['class C', 'method C.F']);
     expect(parseSource(`class C {\n${either('void F() { }', 'void G() { }')}}\n`).hasParseErrors).toBeUndefined();
+  });
+
+  it('reads a branch nested in a group whose condition is tested again elsewhere', () => {
+    const source = `#if NET\nclass X {\n#if DEBUG\nvoid A1() { One(); }\n#else\nvoid B1() { Two(); }\n#endif\n}\n#endif\n`
+      + '#if WIN\n#if NET\nclass P { }\n#else\nclass Q { }\n#endif\n#endif\n';
+    expect(names(source)).toEqual(['class X', 'method X.A1', 'method X.B1', 'class P', 'class Q']);
+    expect(edges(source, 'CALLS')).toEqual(['X.A1 -> One', 'X.B1 -> Two']);
+  });
+
+  it('keeps a branch that is not code from spoiling the others', () => {
+    const source = `class C {\n${either('void F1() { }', '} stray')}#if B\nvoid F2() { }\n#else\nvoid G2() { Call2(); }\n#endif\n}\n`;
+    expect(names(source)).toEqual(['class C', 'method C.F1', 'method C.F2', 'method C.G2']);
+    expect(edges(source, 'CALLS')).toEqual(['C.G2 -> Call2']);
+  });
+
+  it('keeps the class when a brace closes in the #else of the negated condition', () => {
+    const source = `class C {\nvoid M() {\n${either('if (Aa()) {', 'Bbb();')}Body();\n#if !A\nNope();\n#else\n}\n#endif\n}\nvoid N() { }\n}\n`;
+    expect(names(source)).toEqual(['class C', 'method C.M', 'method C.N']);
+    expect(edges(source, 'CALLS')).toEqual(['C.M -> Aa', 'C.M -> Bbb', 'C.M -> Body', 'C.M -> Nope']);
+    expect(parseSource(source).hasParseErrors).toBeUndefined();
+  });
+
+  it('gives a class named in a branch the base list it shares', () => {
+    const source = `${either('public class Foo', 'public class Bar')}: Base { void M() { } }\n`;
+    expect(edges(source, 'EXTENDS')).toEqual(['Foo -> Base', 'Bar -> Base']);
+    expect(names(source)).toEqual(['class Foo', 'class Bar', 'method Foo.M']);
+  });
+
+  it('declares nothing from prose', () => {
+    const source = `class C {\n${either('void F1() { }', "this isn't code (")}void Mid() { Go(); }\n}\n`;
+    expect(names(source)).toEqual(['class C', 'method C.F1', 'method C.Mid']);
+    expect(edges(source, 'REFERENCES')).toEqual([]);
+    expect(parseSource(source).hasParseErrors).toBe(true);
+  });
+
+  it('keeps the code of a branch that has one syntax error', () => {
+    const source = `class C {\n${either('void F() { }', 'void G() { Two(); }\nvoid H() { Go(; }')}}\n`;
+    expect(names(source)).toEqual(['class C', 'method C.F', 'method C.G', 'method C.H']);
+    expect(edges(source, 'CALLS')).toContain('C.G -> Two');
+  });
+
+  it('reads a target-typed new in a branch', () => {
+    const source = `class C { void M() { Foo x =\n${either('Make();', 'new(1);')}} }\n`;
+    expect(edges(source, 'CALLS').sort()).toEqual(['C.M -> Foo', 'C.M -> Make']);
+  });
+
+  it('reads every branch in a configuration that can exist', () => {
+    const source = `class C {\nvoid M() {\n#if A\nusing (Aa()) {\n#elif B\nBbb();\n#else\nCcc();\n#endif\nBody();\n${either('}', 'Done();')}}\n`
+      + '#if A\nvoid L1() { }\n#elif B\nvoid L2() { }\n#else\nvoid L3() { Call3(); }\n#endif\n}\n';
+    expect(names(source)).toEqual(['class C', 'method C.M', 'method C.L1', 'method C.L2', 'method C.L3']);
+    expect(edges(source, 'CALLS')).toContain('C.L3 -> Call3');
+  });
+
+  it.each([
+    ['A && !(B || C) == true', '!A'], ['(A == B) != C', 'A'], ['true', 'false'], ['not a condition', 'A'],
+  ])('reads both sides of #if %s and #elif %s', (first, second) => {
+    const source = `class C {\n#if ${first}\nvoid F() { }\n#elif ${second} // why\nvoid G() { }\n#else\nvoid H() { }\n#endif\n}\n`;
+    expect(names(source)).toEqual(['class C', 'method C.F', 'method C.G', 'method C.H']);
   });
 });
