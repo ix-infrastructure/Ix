@@ -96,6 +96,27 @@ if run_uninstaller "$home" "$ix_home" env > "$ROOT/unmarked-compose.log" 2>&1; t
 grep -Fq 'cannot prove it owns this backend' "$ROOT/unmarked-compose.log" || fail 'unmarked Compose preservation was not explained'
 pass 'preserves an unmarked Compose file and never invokes Docker through it'
 
+# An unmarked legacy Compose file with Ix images is recognized as Ix-owned and
+# removed through Docker like a marked file.
+home="$ROOT/legacy-compose-home"
+ix_home="$home/.ix"
+mkdir -p "$ix_home/backend"
+cat > "$ix_home/backend/docker-compose.yml" <<'YML'
+services:
+  ix-memory-layer:
+    image: ghcr.io/ix-infrastructure/ix-memory-layer:latest
+  ix:
+    image: ghcr.io/ix-infrastructure/ix:latest
+YML
+rm -f "$ROOT/docker.log"
+if ! run_uninstaller "$home" "$ix_home" env IX_KEEP_DATA=1 > "$ROOT/legacy-compose.log" 2>&1; then
+  cat "$ROOT/legacy-compose.log" >&2
+  fail 'legacy Compose file uninstall exited non-zero'
+fi
+[ ! -e "$ix_home/backend/docker-compose.yml" ] || fail 'legacy Compose file remains after successful stop'
+grep -Fq 'down' "$ROOT/docker.log" || fail 'Docker down was not called for a legacy Compose file'
+pass 'recognises an unmarked legacy Compose file and removes the backend'
+
 # A startup file under a symlinked HOME is allowed because HOME is the path
 # boundary; remove only the exact Ix block and keep the user's content.
 home="$ROOT/rc-parent-link-home/linked-home"
@@ -362,4 +383,4 @@ if run_uninstaller "$home" "$ix_home" env > "$ROOT/unsafe-mode.log" 2>&1; then f
 grep -Fq 'Refusing to uninstall from world-writable or special-mode IX_HOME' "$ROOT/unsafe-mode.log" || fail 'uninstaller did not explain unsafe IX_HOME permissions'
 pass 'refuses cleanup from a world-writable IX_HOME and preserves its data'
 
-printf '\nPOSIX_UNINSTALL_TESTS=20/20\n'
+printf '\nPOSIX_UNINSTALL_TESTS=21/21\n'
