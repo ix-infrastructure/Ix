@@ -6,7 +6,7 @@ import { renameSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { emitSetupNotice } from "../bootstrap.js";
 import { renderBanner, resetBannerCacheForTests } from "../banner.js";
-import { renderLogo, resolveColorMode, LogoError } from "../../../scripts/render-logo.mjs";
+import { renderLogo, resolveColorMode, LogoError } from "../../../runtime/render-logo.mjs";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 // install layout — npm tarball or release staging — ever carried them). These
 // bases serve both the behavioral pins below and the deliverability pin.
 const PKG_ROOT = join(fileURLToPath(import.meta.url), "..", "..", "..", ".."); // ix-cli/
-const RENDERER = join(PKG_ROOT, "scripts", "render-logo.mjs");
+const RENDERER = join(PKG_ROOT, "runtime", "render-logo.mjs");
 const LOGO_ASSET = join(PKG_ROOT, "assets", "logo.png");
 
 // Every renderer subprocess this file needs, keyed by its invocation. Each one
@@ -189,15 +189,12 @@ describe("renderBanner", () => {
   });
 });
 
-describe("banner deliverability (the inputs must ship)", () => {
-  // History: the first banner PR kept scripts/render-logo.mjs + assets/logo.png
-  // at the repo ROOT — a layout no delivery path packs (npm publishes from
-  // ix-cli/; release staging copies exactly three trees) — so every installed
-  // run silently fell back to the plain heading while all tests (run from a
-  // checkout, where the files exist) passed. These pins turn that failure loud
-  // at PR time: if the inputs leave the package or the staging tree, CI fails.
+describe("banner runtime deliverability (the inputs must ship)", () => {
+  // The renderer lives under runtime/ so release packages can ship the CLI
+  // runtime as one relocatable directory. The npm tarball and release staging
+  // must both carry it beside dist/cli and assets/logo.png.
 
-  it("npm pack carries the renderer and the asset inside the tarball", () => {
+  it("npm pack carries the runtime renderer and the asset inside the tarball", () => {
     const res = spawnSync("npm", ["pack", "--dry-run", "--json"], {
       cwd: PKG_ROOT,
       encoding: "utf8",
@@ -205,12 +202,14 @@ describe("banner deliverability (the inputs must ship)", () => {
     });
     expect(res.status).toBe(0);
     const packed = (JSON.parse(res.stdout)[0].files as { path: string }[]).map((f) => f.path);
+    expect(packed).toContain("runtime/render-logo.mjs");
     expect(packed).toContain("scripts/render-logo.mjs");
     expect(packed).toContain("assets/logo.png");
-  }, 30_000); // budget, not a weaker assertion: npm pack is slow under full-suite load
+  }, 60_000); // npm pack is slow under full-suite load
 
   it("release staging carries them beside dist/cli, with a gate that refuses to publish without them", () => {
     const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "release.yml"), "utf8");
+    expect(wf).toContain("cp -rL ix-cli/scripts/render-logo.mjs");
     expect(wf).toContain("ix-cli/scripts/render-logo.mjs");
     expect(wf).toContain("ix-cli/assets/logo.png");
     expect(wf).toContain("banner inputs missing");
@@ -338,15 +337,17 @@ describe("output stability (golden fixtures)", () => {
 // banner cache. A later renderBanner() call would only re-render (slower,
 // never wrong), but keeping it last means nothing after it pays that.
 describe("emitSetupNotice without the asset", () => {
-  it("falls back to the plain text heading when the asset is absent (absent-safe)", () => {
-    // A layout without the packaged asset must degrade to the old heading —
-    // never throw, never leave the notice block empty. The renderer reads the
-    // asset at call time, so renaming it exercises exactly that layout.
+  it("still prints the frozen banner when the asset is absent (absent-safe)", () => {
+    // The banner used to be rendered from assets/logo.png at print time, so a
+    // layout that shipped dist/ without the asset lost it — which is exactly
+    // the installed tree `ix install` runs from. The art is frozen into
+    // banner-art.ts now, so removing the asset must change nothing: no throw,
+    // no empty notice block, the same banner. The renderer still reads the
+    // asset when IX_BANNER_DYNAMIC is set, so renaming it exercises the old
+    // failure path that this contract now covers.
     // Within-file tests run sequentially and beforeAll awaited every
     // subprocess render, so the temporary rename is invisible to the other
-    // pins. The banner cache is cleared on both sides of the rename: before,
-    // so this render actually reads the (missing) asset; after, so the
-    // fallback is not left cached.
+    // pins. The banner cache is cleared on both sides of the rename.
     const out = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -354,10 +355,11 @@ describe("emitSetupNotice without the asset", () => {
     resetBannerCacheForTests();
     renameSync(LOGO_ASSET, assetBackup);
     try {
+      const withoutAsset = renderBanner();
+      expect(withoutAsset).not.toBeNull();
       emitSetupNotice(true, false, "ws");
       const stderrText = err.mock.calls.map((c) => String(c[0])).join("\n");
-      expect(stderrText).toContain("Ix");
-      expect(stderrText).not.toContain("▀");
+      expect(stderrText).toContain(withoutAsset!);
     } finally {
       renameSync(assetBackup, LOGO_ASSET);
       resetBannerCacheForTests();

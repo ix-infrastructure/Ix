@@ -148,7 +148,7 @@ const BETA_BLOCK = [
   "Ix: you changed the signature of `beta` (src/lib.js:5).",
   "  was: export function beta(y)",
   "  now: export function beta(y, z)",
-  "2 callers still use the old signature:",
+  "2 callers not edited since:",
   "  src/app.js:3 return beta(1);",
   "  src/lib.js:10 return beta(0);",
   "If these are intended, say so and stop.",
