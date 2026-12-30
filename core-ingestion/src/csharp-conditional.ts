@@ -258,24 +258,28 @@ function lastAtOrBefore(starts: number[], index: number): number {
 }
 
 /** One syntax error. `beside` is the node it is a child of, for text the parser gave up on. */
-interface SyntaxError extends Span { startRow: number; endRow: number; beside?: number }
+interface SyntaxError extends Span { startRow: number; endRow: number; beside?: number; path: Path }
+
+/** A node and the ones it is in. */
+interface Path { node: any; outer?: Path }
 
 /** The syntax errors of a tree, read once: walking its nodes is the slow part. */
 function errorsOf(root: any): SyntaxError[] {
   const found: SyntaxError[] = [];
   // Not recursive: a long expression is a tree as deep as it is long.
-  const open: Array<{ node: any; parent?: number }> = [{ node: root }];
-  for (let next = open.pop(); next; next = open.pop()) {
-    const { node, parent } = next;
+  const open: Path[] = [{ node: root }];
+  for (let path = open.pop(); path; path = open.pop()) {
+    const { node, outer } = path;
     if (!node.hasError) continue;
     if (node.isError || node.isMissing) {
       found.push({
         start: node.startIndex, end: node.endIndex,
         startRow: node.startPosition.row, endRow: node.endPosition.row,
-        beside: node.isError ? parent : undefined,
+        beside: node.isError ? outer?.node.id : undefined,
+        path,
       });
     }
-    for (const child of node.children) open.push({ node: child, parent: node.id });
+    for (const child of node.children) open.push({ node: child, outer: path });
   }
   return found;
 }
@@ -284,9 +288,24 @@ const touches = (errors: SyntaxError[], span: Span): boolean =>
   errors.some(error => error.start < span.end && error.end >= span.start);
 
 /**
- * Whether what `anchor` says, in a branch with errors, is likely made up by
- * error recovery: it, or something it is part of in the branch, is inside
- * unparsed text or shares a line with some.
+ * Whether an error in `span` can have changed how code outside it was read, or
+ * the other way round: it, or something it is part of, crosses an end of `span`.
+ */
+const spills = (errors: SyntaxError[], span: Span): boolean => errors.some(error => {
+  if (error.start >= span.end || error.end < span.start) return false;
+  if (error.start < span.start || error.end > span.end) return true;
+  for (let path: Path | undefined = error.path; path; path = path.outer) {
+    const { startIndex: start, endIndex: end } = path.node;
+    if (start < span.start && end > span.end) return false;
+    if (start < span.start || end > span.end) return true;
+  }
+  return false;
+});
+
+/**
+ * Whether the declaration or type that `anchor` names is likely made up by error
+ * recovery: it, or something it is part of in the branch, is inside unparsed
+ * text or shares a line with some; or it needs unparsed text after the branch.
  */
 function isGuess(anchor: any, span: Span, errors: SyntaxError[]): boolean {
   for (let node = anchor; node && node.startIndex >= span.start && node.endIndex <= span.end; node = node.parent) {
@@ -294,6 +313,9 @@ function isGuess(anchor: any, span: Span, errors: SyntaxError[]): boolean {
     const parent = node.parent?.id;
     if (errors.some(error => error.beside !== undefined && error.beside === parent
       && error.startRow <= node.endPosition.row && error.endRow >= node.startPosition.row)) return true;
+    // `needs porting` before a statement reads as the start of a function.
+    if (node === anchor && node.parent?.endIndex > span.end
+      && errors.some(error => error.beside === parent && error.start >= span.end)) return true;
   }
   return false;
 }
@@ -460,8 +482,11 @@ export function readConditionalCode(
     if (lopsided.some(group => !forced.has(group))) {
       others.push(() => configure(new Map([...allNames].map(name => [name, symbols.get(name) ?? false])), forced).text);
     }
+    // Errors that stay inside the branches that have them do no harm elsewhere.
+    const isContained = (errors: SyntaxError[]): boolean => !spans.some(span => spills(errors, span))
+      && errors.every(error => !mainClean || spans.some(span => touches([error], span)));
     for (const build of others) {
-      if (!isBroken(errors) || !hasTime()) break;
+      if (isContained(errors) || !hasTime()) break;
       const other = build();
       if (other === text) continue;
       const otherTree = parse(other);
@@ -472,11 +497,18 @@ export function readConditionalCode(
         errors = otherErrors;
       }
     }
-    if (isBroken(errors) && targets.length > 1 && hasTime()) {
-      // One branch that is not code must not spoil what the others say. Halving
-      // finds it without giving every other branch a parse of its own.
-      add(targets.slice(0, targets.length >> 1));
-      add(targets.slice(targets.length >> 1));
+    if (!isContained(errors) && targets.length > 1 && hasTime()) {
+      // One branch that is not code must not spoil what the others say. Those
+      // without errors are likely fine together; halving finds the bad ones.
+      const suspects = targets.filter((_, i) => touches(errors, spans[i]));
+      if (suspects.length > 0 && suspects.length < targets.length) {
+        const suspect = new Set(suspects);
+        add(targets.filter(target => !suspect.has(target)));
+        add(suspects);
+      } else {
+        add(targets.slice(0, targets.length >> 1));
+        add(targets.slice(targets.length >> 1));
+      }
       continue;
     }
 
@@ -487,7 +519,7 @@ export function readConditionalCode(
       .map(({ target, start, end }) => ({
         target, start, end,
         around: broken ? mainRoot.descendantForIndex(target.group.start, target.group.end) : undefined,
-        startLine: lineOf(start), endLine: lineOf(end - 1), broken: touches(errors, { start, end }),
+        startLine: lineOf(start), endLine: lineOf(end - 1),
       }))
       .sort((a, b) => a.start - b.start);
     const starts = branches.map(branch => branch.start);
@@ -499,7 +531,10 @@ export function readConditionalCode(
         if (!SAYS.has(name) && !(name === 'call' && node.type === 'implicit_object_creation_expression')) continue;
         const branch = branches[lastAtOrBefore(starts, node.startIndex)];
         if (!branch || node.startIndex >= branch.end) continue;
-        if (!(branch.broken && isGuess(node, branch, errors))) matches.push({ pattern: match.pattern, captures: match.captures, branch });
+        // A call is a call whatever is wrong around it, as in the rest of the file.
+        const call = name === 'call.name' && match.captures.find((c: any) => c.name === 'call')?.node;
+        const isWhole = call && !call.hasError;
+        if (isWhole || errors.length === 0 || !isGuess(node, branch, errors)) matches.push({ pattern: match.pattern, captures: match.captures, branch });
         break;
       }
     }

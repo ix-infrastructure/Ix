@@ -490,4 +490,27 @@ describe('C# conditional compilation', () => {
     expect(names(source)).toEqual(['class Foo', 'method Foo.M']);
     expect(edges(source, 'CALLS')).toEqual(['Foo.M -> Aa']);
   });
+
+  it('keeps every readable branch when many have an error of their own', () => {
+    const groups = Array.from({ length: 200 }, (_, i) => either(`void F${i}() { }`, `void E${i}() { Go2()${i % 5 ? '' : ')'}; }`)).join('');
+    let seconds = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => ++seconds * 1000);
+    const parsed = parseFile('/repo/src/Bad.cs', `class C {\n${groups}}\n`, { budgetMs: 100_000 });
+    clock.mockRestore();
+    expect(parsed?.entities.filter(entity => /^E\d+$/.test(entity.name))).toHaveLength(200);
+    expect(parsed?.hasParseErrors).toBe(true);
+  });
+
+  it.each(['needs porting', 'TODO: fix this'])('makes no function of "%s" in a method', words => {
+    const source = `class C {\nvoid M() {\n${either('Aa();', words)}Eee();\nFff();\n}\n}\n`;
+    expect(names(source)).toEqual(['class C', 'method C.M']);
+    expect(edges(source, 'CALLS').sort()).toEqual(['C.M -> Aa', 'C.M -> Eee', 'C.M -> Fff']);
+  });
+
+  it('keeps the calls around a missing semicolon in a branch', () => {
+    for (const body of ['{ Ii(); Jj() }', '{\nIi();\nJj()\n}', '{\nIi()\nvar x = Jj();\n}']) {
+      const source = `class C {\n${either('void F() { }', `void Hh() ${body}`)}}\n`;
+      expect(edges(source, 'CALLS').sort()).toEqual(['C.Hh -> Ii', 'C.Hh -> Jj']);
+    }
+  });
 });
