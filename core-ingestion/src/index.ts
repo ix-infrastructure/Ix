@@ -7114,6 +7114,22 @@ export function resolveEdges(
     };
   }
 
+  /**
+   * The type an unimported PHP class name means: the one its own namespace
+   * declares. Undefined when that namespace has none in another file, which
+   * leaves the name to the lower-confidence tiers below.
+   */
+  function sameNamespacePhpType(srcFilePath: string, rel: ParsedRelationship): ReturnType<typeof importedPhpType> {
+    const namespace = phpCallerNamespace.get(srcFilePath);
+    const [typeName, memberName] = rel.dstName.split('.');
+    if (namespace === undefined || typeName.includes('\\')) return undefined;
+    if (rel.predicate === 'CALLS' && memberName === undefined && rel.phpCallKind !== 'constructor') return undefined;
+    const local = typeName.toLowerCase();
+    const entries = phpFqcnToTypes.get(namespace ? `${namespace}\\${local}` : local) ?? [];
+    if (entries.length !== 1 || entries[0].filePath === srcFilePath) return undefined;
+    return { entries, memberName };
+  }
+
   const resolved: ResolvedEdge[] = [];
 
   for (const result of results) {
@@ -7302,20 +7318,19 @@ export function resolveEdges(
       }
 
       const phpType = srcLanguage === SupportedLanguages.PHP
-        ? importedPhpType(srcFilePath, rel)
+        ? importedPhpType(srcFilePath, rel) ?? sameNamespacePhpType(srcFilePath, rel)
         : undefined;
       if (phpType) {
         if (phpType.entries.length === 1) {
           const entry = phpType.entries[0];
-          const plainName = phpType.memberName ?? entry.typeName;
-          const preferredQKey = phpType.memberName
-            ? `${entry.typeName}.${phpType.memberName}`
-            : entry.typeName;
           // A member the type does not declare is inherited, if anything.
           const inherited = rel.predicate === 'CALLS' && phpType.memberName
             ? phpInheritedMember(entry.filePath, entry.typeName, phpType.memberName)
             : undefined;
-          const dstQualifiedKey = inherited?.key ?? bestPhpQKey(fileQKeys, entry.filePath, plainName, preferredQKey);
+          // Not the file's only member of that name: it may be another class's.
+          const dstQualifiedKey = inherited?.key ?? (phpType.memberName
+            ? phpQualifiedKeys(entry.filePath, entry.typeName, phpType.memberName)[0] ?? null
+            : bestPhpQKey(fileQKeys, entry.filePath, entry.typeName, entry.typeName));
           if (dstQualifiedKey !== null) {
             resolved.push({
               srcFilePath,
