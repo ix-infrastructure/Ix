@@ -36,20 +36,16 @@ class Ix < Formula
       # Install the compiled CLI and its dependencies
       libexec.install "dist", "node_modules", "package.json"
 
-      # ...and the banner inputs, which are part of the CLI, not extras.
-      # `banner.js` resolves them as join(dirname(import.meta.url), "..", "..")
-      # -- i.e. libexec -- so without these the setup notice silently falls back
-      # to the plain text heading on every Homebrew install. Silently is the
-      # problem: renderBanner() is absent-safe by design and returns null rather
-      # than failing, so a missing input looks exactly like success.
-      #
-      # Ix#605 shipped this for the npm tarball and the release staging and
-      # missed Homebrew, which is a third delivery path with its own layout.
-      # Copied file-by-file rather than as whole directories: ix-cli/scripts/
-      # also holds the CI parity checkers and the core-ingestion build script,
-      # none of which belong in an installed prefix.
-      (libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"
+      # Runtime modules imported by the compiled CLI are a single relocatable
+      # directory in releases that ship it. Archives from v0.15.0 and earlier
+      # lack runtime/, so they still have the banner renderer under scripts/.
       (libexec/"assets").install "assets/logo.png"
+      runtime_files = Dir["runtime/*"]
+      if runtime_files.empty?
+        (libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"
+      else
+        (libexec/"runtime").install runtime_files
+      end
 
       # Create a wrapper script that invokes node with the correct path
       (bin/"ix").write <<~EOS
@@ -70,6 +66,10 @@ class Ix < Formula
       # job deletes it too.
       rm_r Dir["node_modules/tree-sitter-cli", "node_modules/.bin/tree-sitter"]
     end
+
+    # The harness skill is a runtime asset consumed by `ix install`.
+    (libexec/"skills").mkpath
+    cp_r "skills/ix", libexec/"skills"
 
     # Install core-ingestion runtime (parser + tree-sitter grammars)
     # The CLI loads these at runtime via a relative path from dist/cli/commands/
@@ -101,6 +101,15 @@ class Ix < Formula
     # package.json to the formula version, so this proves the built CLI runs
     # *and* that it is the version brew thinks it installed.
     assert_match version.to_s, shell_output("#{bin}/ix --version")
+    assert_path_exists libexec/"skills/ix/SKILL.md"
+    if (libexec/"runtime/install-skill.mjs").exist?
+      assert_path_exists libexec/"runtime/render-logo.mjs"
+      assert_path_exists libexec/"runtime/skill-harnesses.mjs"
+      assert_path_exists libexec/"runtime/archive-safety.mjs"
+    else
+      # Archives from v0.15.0 and earlier lack runtime/.
+      assert_path_exists libexec/"scripts/render-logo.mjs"
+    end
 
     # --version never loads core-ingestion: the CLI reaches it through a dynamic
     # import on the first `ix map`. So parse something, as the release job does
@@ -117,5 +126,10 @@ class Ix < Formula
     assert_empty Dir["#{libexec}/dist/**/__tests__"]
     # ...and copies in the compose file `ix docker start` writes out.
     assert_path_exists libexec/"dist/docker-compose.standalone.yml"
+    if (libexec/"runtime/install-skill.mjs").exist?
+      install_report = shell_output("#{bin}/ix install --dry-run --json")
+      assert_match '"dryRun": true', install_report
+      assert_match '"hosts": [', install_report
+    end
   end
 end
