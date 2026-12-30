@@ -555,4 +555,30 @@ describe('C# conditional compilation', () => {
     const parsed = parseFile('/repo/src/Never.cs', `class C {\n${groups}}\n`);
     expect(parsed?.entities.filter(entity => /^F\d+$/.test(entity.name))).toHaveLength(600);
   }, 30_000);
+
+  it('reads a very long chain in a branch as fast as anywhere else', () => {
+    for (const tail of ['', 'Oops(;\n']) {
+      const source = `class C {\nvoid M() {\n${either('x.Aa();', `x.Start()${'.Bb(1)'.repeat(2000)};\n${tail}`)}}\n}\n`;
+      const parsed = parseFile('/repo/src/Chain.cs', source, { budgetMs: 5_000 });
+      expect(parsed?.entities.some(entity => entity.name === 'M')).toBe(true);
+      expect(parsed?.relationships.filter(edge => edge.predicate === 'CALLS').map(edge => `${edge.srcName} -> ${edge.dstName}`))
+        .toEqual(expect.arrayContaining(['C.M -> Aa', 'C.M -> Bb', 'C.M -> Start']));
+    }
+  }, 30_000);
+
+  it('keeps what follows a nested group whose first branch is not code', () => {
+    const source = `class C {\n${either('int a;', "#if X\nthis isn't code (\n#else\nvoid G2() { Bb(); }\n#endif\nvoid G3() { Ff(); }\nvoid G4() { Hh(); }")}}\n`;
+    expect(names(source).sort()).toEqual(['class C', 'method C.G2', 'method C.G3', 'method C.G4']);
+    expect(edges(source, 'CALLS').sort()).toEqual(['C.G2 -> Bb', 'C.G3 -> Ff', 'C.G4 -> Hh']);
+  });
+
+  it('credits no call to a method made up from prose', () => {
+    for (const words of ['TODO: fix this (see bug', "this isn't code ("]) {
+      const source = `class C {\n${either('int a;', `${words}\nvoid G3() { Ff(); }`)}}\n`;
+      const known = new Set(parseSource(source).entities.map(entity => (entity.container ? `${entity.container}.${entity.name}` : entity.name)));
+      const callers = edges(source, 'CALLS').filter(edge => edge.endsWith('-> Ff')).map(edge => edge.split(' ')[0]);
+      expect(callers).toHaveLength(1);
+      expect(known).toContain(callers[0]);
+    }
+  });
 });

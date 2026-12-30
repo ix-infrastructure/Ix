@@ -24,8 +24,10 @@ interface Span { start: number; end: number }
 export interface SkippedBranch extends Span {
   startLine: number;
   endLine: number;
-  /** For a branch read with errors: the main parse's node around it. */
-  around?: any;
+  /** The innermost type around a node of the branch, other than one called `excludeName`. */
+  typeAround(node: any, excludeName: string): string | null;
+  /** The innermost member around a node of the branch, as `Type.member`. */
+  memberAround(node: any): string | null;
 }
 
 /** A query match. `branch` is set when it was read from a branch the main parse did not read. */
@@ -263,10 +265,10 @@ function lastAtOrBefore(starts: number[], index: number): number {
 }
 
 /** One syntax error. `beside` is the node it is a child of, for text the parser gave up on. */
-interface SyntaxError extends Span { startRow: number; endRow: number; beside?: number; path: Path }
+interface SyntaxError extends Span { startRow: number; endRow: number; beside?: Path; path: Path }
 
 /** A node and the ones it is in. */
-interface Path { node: any; outer?: Path }
+interface Path { node: any; outer?: Path; children?: Array<Span & { startRow: number; endRow: number }> }
 
 /** The syntax errors of a tree, read once: walking its nodes is the slow part. */
 function errorsOf(root: any): SyntaxError[] {
@@ -280,7 +282,7 @@ function errorsOf(root: any): SyntaxError[] {
       found.push({
         start: node.startIndex, end: node.endIndex,
         startRow: node.startPosition.row, endRow: node.endPosition.row,
-        beside: node.isError ? outer?.node.id : undefined,
+        beside: node.isError ? outer : undefined,
         path,
       });
     }
@@ -313,16 +315,65 @@ const spills = (errors: SyntaxError[], span: Span): boolean => errors.some(error
  * text or shares a line with some; or it needs unparsed text after the branch.
  */
 function isGuess(anchor: any, span: Span, errors: SyntaxError[]): boolean {
-  for (let node = anchor; node && node.startIndex >= span.start && node.endIndex <= span.end; node = node.parent) {
-    if (node.isError) return true;
-    const parent = node.parent?.id;
-    if (errors.some(error => error.beside !== undefined && error.beside === parent
-      && error.startRow <= node.endPosition.row && error.endRow >= node.startPosition.row)) return true;
+  // Asked from the errors' side: climbing from the anchor is slow, as finding
+  // the parent of a node takes longer the deeper it is.
+  const { startIndex: start, endIndex: end } = anchor;
+  return errors.some(error => {
+    const { beside } = error;
+    if (!beside) return false;
+    if (error.start <= start && error.end >= end) return error.start >= span.start && error.end <= span.end;
+    if (beside.node.startIndex > start || beside.node.endIndex < end) return false;
+    beside.children ??= beside.node.children.map((child: any) => ({
+      start: child.startIndex, end: child.endIndex, startRow: child.startPosition.row, endRow: child.endPosition.row,
+    }));
+    const holder = beside.children!.find(child => child.start <= start && child.end >= end);
+    if (!holder || holder.start < span.start || holder.end > span.end) return false;
+    if (error.startRow <= holder.endRow && error.endRow >= holder.startRow) return true;
     // `needs porting` before a statement reads as the start of a function.
-    if (node === anchor && node.parent?.endIndex > span.end
-      && errors.some(error => error.beside === parent && error.start >= span.end)) return true;
+    return holder.start === start && holder.end === end && beside.node.endIndex > span.end && error.start >= span.end;
+  });
+}
+
+// ── Owners ──────────────────────────────────────────────────────────────────
+
+const TYPES = [
+  'class_declaration', 'struct_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration',
+  'delegate_declaration',
+];
+const MEMBERS = ['method_declaration', 'local_function_statement', 'constructor_declaration', 'property_declaration'];
+
+interface Declaration extends Span { id: number; isType: boolean; name: string; nameNode: any; outer?: Declaration }
+
+/** What a tree declares, read once and looked up by position, so that a deep expression costs no more than a flat one. */
+class Declarations {
+  private readonly starts: number[] = [];
+  private readonly all: Declaration[] = [];
+
+  /** `lines`, when given, are the only ones asked about: the first and the last, from 1. */
+  constructor(root: any, lines?: [number, number]) {
+    const open: Declaration[] = [];
+    const range = lines ? [{ row: lines[0] - 1, column: 0 }, { row: lines[1], column: 0 }] : [];
+    for (const node of root.descendantsOfType([...TYPES, ...MEMBERS], ...range)) {
+      const nameNode = node.childForFieldName('name');
+      if (!nameNode?.text) continue;
+      const { startIndex: start, endIndex: end } = node;
+      while (open.length > 0 && open[open.length - 1].end < end) open.pop();
+      while (open.length > 0 && open[open.length - 1].end <= start) open.pop();
+      const declaration = {
+        start, end, id: node.id, isType: TYPES.includes(node.type), name: nameNode.text, nameNode, outer: open[open.length - 1],
+      };
+      open.push(declaration);
+      this.starts.push(start);
+      this.all.push(declaration);
+    }
   }
-  return false;
+
+  /** The declarations around `span`, innermost first, without the node called `id` itself. */
+  * around(span: Span, id?: number): Generator<Declaration> {
+    for (let next: Declaration | undefined = this.all[lastAtOrBefore(this.starts, span.start)]; next; next = next.outer) {
+      if (next.end >= span.end && next.id !== id) yield next;
+    }
+  }
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────────
@@ -476,6 +527,35 @@ export function readConditionalCode(
 
   const allNames = new Set(groups.flatMap(g => g.branches.flatMap(b => [...symbolsOf(b.condition)])));
 
+  let mainDeclarations: Declarations | undefined;
+  /**
+   * Who owns the code of a branch, by what its tree declares. Broken code can lose what is
+   * around it: `place` is where to look in the main parse instead.
+   */
+  const ownersIn = (declared: () => Declarations, errors: SyntaxError[], branch: Span, place?: Span): Pick<SkippedBranch, 'typeAround' | 'memberAround'> => {
+    const isReal = ({ nameNode }: Declaration): boolean => errors.length === 0 || !isGuess(nameNode, branch, errors);
+    const around = function* (span: Span, id?: number): Generator<Declaration> {
+      for (const declaration of declared().around(span, id)) if (isReal(declaration)) yield declaration;
+      if (place) yield* (mainDeclarations ??= new Declarations(mainRoot)).around(place);
+    };
+    const typeAround = (span: Span, excludeName: string, id?: number): string | null => {
+      for (const { isType, name } of around(span, id)) if (isType && name !== excludeName) return name;
+      return null;
+    };
+    const spanOf = (node: any): Span => ({ start: node.startIndex, end: node.endIndex });
+    return {
+      typeAround: (node, excludeName) => typeAround(spanOf(node), excludeName, node.id),
+      memberAround: node => {
+        for (const { isType, name, start, end, id } of around(spanOf(node), node.id)) {
+          if (isType) continue;
+          const type = typeAround({ start, end }, name, id);
+          return type ? `${type}.${name}` : name;
+        }
+        return null;
+      },
+    };
+  };
+
   /** Groups whose branch in the main parse opens or closes something outside it. */
   const lopsided = groups.filter(({ main, branches }) =>
     main !== -1 && !isBalanced(source.slice(branches[main].start, branches[main].end)));
@@ -523,6 +603,18 @@ export function readConditionalCode(
       }
       return innermost;
     };
+    /** Reads these branches from another parse, made with the groups in them known. */
+    const adopt = (build: { text: string; chosen: Map<Group, number> }, parsed: any, found: SyntaxError[]): void => {
+      text = build.text;
+      tree = parsed;
+      errors = found;
+      for (const group of nested) group.main = build.chosen.get(group)!;
+      // A group inside a branch this leaves out is found again when that is read.
+      const read = new Set(nested);
+      nested = nested.filter(({ outer }) => !outer
+        || chainOf(outer).every(({ group, index }) => !read.has(group) || group.main === index));
+      groups = known.concat(nested);
+    };
     let decided = symbols;
     const readNested = (): void => {
       for (;;) {
@@ -545,21 +637,24 @@ export function readConditionalCode(
         const betterTree = parse(better);
         const betterErrors = errorsOf(betterTree);
         if (betterErrors.length > errors.length) return;
-        text = better;
-        tree = betterTree;
-        errors = betterErrors;
-        for (const group of nested) group.main = chosen.get(group)!;
-        // A group inside a branch this leaves out is found again when that is read.
-        const read = new Set(nested);
-        nested = nested.filter(({ outer }) => !outer
-          || chainOf(outer).every(({ group, index }) => !read.has(group) || group.main === index));
-        groups = known.concat(nested);
+        adopt({ text: better, chosen }, betterTree, betterErrors);
       }
     };
     readNested();
     // Errors that stay inside the branches that have them do no harm elsewhere.
     const isContained = (errors: SyntaxError[]): boolean => !spans.some(span => spills(errors, span))
       && errors.every(error => !mainClean || spans.some(span => touches([error], span)));
+    // The first branch of a group in here can be what is not code.
+    for (const value of [true, false]) {
+      if (nested.length === 0 || !spans.some(span => touches(errors, span)) || !hasTime()) break;
+      const names = nested.flatMap(g => g.branches.flatMap(b => [...symbolsOf(b.condition)]));
+      const build = configure(new Map([...names.map((name): [string, boolean] => [name, value]), ...symbols]), forced);
+      const other = parse(build.text);
+      const otherErrors = errorsOf(other);
+      if (otherErrors.length >= errors.length) continue;
+      adopt(build, other, otherErrors);
+      readNested();
+    }
     for (const build of others) {
       if (isContained(errors) || !hasTime()) break;
       groups = known;
@@ -594,13 +689,17 @@ export function readConditionalCode(
     }
 
     const broken = isBroken(errors);
+    const readTree = tree;
+    let declarations: Declarations | undefined;
+    const declared = (): Declarations => declarations ??= new Declarations(readTree, [
+      lineOf(Math.min(...spans.map(span => span.start))), lineOf(Math.max(...spans.map(span => span.end))),
+    ]);
     if (broken) clean = false;
     const branches = targets
       .map(target => ({ target, ...target.group.branches[target.index] }))
       .map(({ target, start, end }) => ({
-        target, start, end,
-        around: broken ? mainRoot.descendantForIndex(target.group.start, end) : undefined,
-        startLine: lineOf(start), endLine: lineOf(end - 1),
+        target, start, end, startLine: lineOf(start), endLine: lineOf(end - 1),
+        ...ownersIn(declared, errors, { start, end }, broken ? { start: target.group.start, end } : undefined),
       }))
       .sort((a, b) => a.start - b.start);
     const starts = branches.map(branch => branch.start);
