@@ -102,7 +102,7 @@ describe("ix install runtime", () => {
     expect(existsSync(join(config, "skills", "ix"))).toBe(false);
   });
 
-  it.skipIf(process.platform === "win32")("accepts a 775 skills directory under umask 002", () => {
+  it.skipIf(process.platform === "win32")("refuses a 775 skills directory under umask 002", () => {
     const home = scratchHome();
     chmodSync(join(home, ".claude"), 0o775);
     const result = spawnSync(
@@ -111,9 +111,10 @@ describe("ix install runtime", () => {
       { encoding: "utf8", env: runtimeEnv(home), cwd: ixCliDir },
     );
 
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).hosts[0].action).toBe("installed");
-    expect(existsSync(join(home, ".claude", "skills", "ix", "SKILL.md"))).toBe(true);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("group/world-writable skill destination directory");
+    expect(result.stderr).toContain("0775");
+    expect(existsSync(join(home, ".claude", "skills", "ix", "SKILL.md"))).toBe(false);
   });
 
   it.skipIf(process.platform === "win32")("installs through a symlinked ~/.claude", () => {

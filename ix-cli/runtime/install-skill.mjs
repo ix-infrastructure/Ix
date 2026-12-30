@@ -97,8 +97,11 @@ function assertOwnedDirectory(path) {
   if (entry.uid !== process.getuid()) {
     throw new Error(`refusing to write to a skill destination directory not owned by the current user: ${path}`);
   }
+  const mode = entry.mode & 0o7777;
   if ((entry.mode & 0o022) !== 0) {
-    throw new Error(`refusing to write to a group/world-writable skill destination directory: ${path}`);
+    throw new Error(
+      `refusing to write to a group/world-writable skill destination directory: ${path} (mode ${mode.toString(8).padStart(4, "0")})`,
+    );
   }
 }
 
