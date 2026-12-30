@@ -175,6 +175,7 @@ const PowerShell = await tryImportGrammar(SupportedLanguages.PowerShell, 'tree-s
 import { SupportedLanguages, languageFromPath } from './languages.js';
 import { LANGUAGE_QUERIES } from './queries.js';
 import { classifyFileRole } from './role-classifier.js';
+import { readSkippedBranches, type SkippedBranch, type SkippedBranchReading } from './csharp-conditional.js';
 import type { RoleClassification } from './role-classifier.js';
 import { callReceiver, collectReceiverFacts } from './receiver-types.js';
 import { summarySignature, type FileSummary } from './symbol-index.js';
@@ -3952,10 +3953,30 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
     if (filePath.endsWith('.cu') || filePath.endsWith('.cuh')) {
       parseSource = blankCudaLaunchConfigs(parseSource);
     }
-    const tree = parser.parse(parseSource, undefined, { bufferSize: parseSource.length + 1 });
+    const parse = (text: string): any => parser.parse(text, undefined, { bufferSize: text.length + 1 });
+    const parseStart = performance.now();
+    const tree = parse(parseSource);
     const cacheKey = isTsx ? 'tsx' as const : language;
     const query = getCachedQuery(cacheKey, grammar, queries);
-    const matches = query.matches(tree.rootNode);
+    let matches = query.matches(tree.rootNode);
+
+    // C#: the grammar skips every `#elif` and `#else` branch.
+    let skippedBranches: SkippedBranchReading | undefined;
+    if (language === SupportedLanguages.CSharp) {
+      // Each round costs about what the first parse did. Stop at half the
+      // budget: a file with some branches unread is better than no file.
+      const roundMs = performance.now() - parseStart;
+      const hasTime = (): boolean => performance.now() + roundMs < deadline - budgetMs / 2;
+      skippedBranches = readSkippedBranches(
+        parseSource, tree.rootNode, text => parse(text).rootNode, root => query.matches(root), hasTime);
+      if (skippedBranches.matches.length > 0) {
+        const startOf = (m: any): number => Math.max(m.branch?.start ?? 0, Math.min(...m.captures.map((c: any) => c.node.startIndex)));
+        matches = [...matches, ...skippedBranches.matches]
+          .map(match => ({ match, start: startOf(match) }))
+          .sort((a, b) => a.start - b.start)
+          .map(m => m.match);
+      }
+    }
 
     // Pre-partition matches so each pass only iterates its relevant subset.
     // Pass 1: definitions, heritage, and language-specific type hints.
@@ -4198,16 +4219,24 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         }
 
         const defNode = defCapture.node;
-        const lineStart = defNode.startPosition.row + 1;
-        const lineEnd = defNode.endPosition.row + 1;
-        const startByte = defNode.startIndex;
-        const endByte = defNode.endIndex;
+        // A declaration read from a skipped C# branch may run on into code the
+        // branches share. That code belongs to the declaration the file's own
+        // parse found, so this one ends with its branch.
+        const branch: SkippedBranch | undefined = match.branch;
+        const lineStart = Math.max(defNode.startPosition.row + 1, branch?.startLine ?? 0);
+        const lineEnd = Math.min(defNode.endPosition.row + 1, branch?.endLine ?? Infinity);
+        const startByte = Math.max(defNode.startIndex, branch?.start ?? 0);
+        const endByte = Math.min(defNode.endIndex, branch?.end ?? Infinity);
 
         // Containment: file CONTAINS or class CONTAINS.
         // For Go methods the receiver type IS the container — methods are defined
         // outside the struct body so findEnclosing() always returns null for them.
         // The receiver.type capture (emitted by the Go method queries) overrides this.
-        const enclosing = findEnclosing(classRanges, lineStart, name);
+        // In a skipped C# branch the tree says it: by line, `#else class B {`
+        // would sit inside the `#if class A {` it is the alternative to.
+        const enclosing = branch
+          ? enclosingCSharpType(defNode, name)
+          : findEnclosing(classRanges, lineStart, name);
         const receiverCapture = match.captures.find((c: any) => c.name === 'receiver.type');
         // heritageClassCapture is set by the Go interface method query, where @heritage.class
         // captures the interface name and serves as the container (like receiver.type for structs).
@@ -5078,7 +5107,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       // rewrite every checked-in parseFile snapshot for no behavioural reason.
       ...(phpNamespaces.blocks > 0 ? { phpNamespaceBlocks: phpNamespaces.blocks } : {}),
       // Absent unless true, for the same reason.
-      ...(tree.rootNode.hasError ? { hasParseErrors: true as const } : {}),
+      ...(tree.rootNode.hasError || skippedBranches?.clean === false ? { hasParseErrors: true as const } : {}),
       ...(receiverFacts?.factories.length ? { receiverFactories: receiverFacts.factories } : {}),
       ...(receiverFacts?.heritage.length ? { receiverHeritage: receiverFacts.heritage } : {}),
       ...(phpHeritage.length
@@ -7842,6 +7871,20 @@ function findEnclosing(
     }
   }
   return best?.name ?? null;
+}
+
+const CSHARP_TYPE_DECLARATIONS = new Set([
+  'class_declaration', 'struct_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration',
+]);
+
+/** The innermost C# type declared around `node`, other than one called `excludeName`. */
+function enclosingCSharpType(node: any, excludeName: string): string | null {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (!CSHARP_TYPE_DECLARATIONS.has(parent.type)) continue;
+    const name = parent.childForFieldName('name')?.text;
+    if (name && name !== excludeName) return name;
+  }
+  return null;
 }
 
 /**
