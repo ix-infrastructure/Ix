@@ -16,7 +16,7 @@ import type { HookOptions } from "./claude-post-edit.js";
  *
  * The same rules as the post-edit hook's default mode (removed, renamed,
  * signature and declaration changes; same file or edge confidence at least
- * `IX_HOOK_MIN_CONFIDENCE`; sites on lines the diff wrote left out), and the
+ * `IX_HOOK_MIN_CONFIDENCE`; calls the diff wrote in left out), and the
  * same silence: anything it is not sure of, any failure and a missed deadline
  * print nothing. It never blocks twice on the same unresolved set, and at
  * most {@link MAX_STOP_BLOCKS} times a session, so an agent that has seen the
