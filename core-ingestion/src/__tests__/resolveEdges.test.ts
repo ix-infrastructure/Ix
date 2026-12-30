@@ -371,6 +371,48 @@ function run(Alpha $a): void { new Alpha(); }
     expect(edges.filter((edge) => edge.dstFilePath === '/repo/Other/Alpha.php')).toEqual([]);
   });
 
+  describe('PHP qualified class names', () => {
+    const member = (namespace: string) => parseFile(
+      `/repo/app/${namespace}/Member.php`,
+      `<?php\nnamespace App\\${namespace};\nclass Member {}\n`,
+    )!;
+    const edgesFor = (name: string, use = '') => {
+      const importer = parseFile('/repo/app/Importer.php', `<?php
+namespace App;
+${use}
+class Importer extends ${name}
+{
+    public function run(${name} $m): ?${name} { return new ${name}(); }
+}
+`)!;
+      return resolveEdges([importer, member('Shop'), member('Admin')])
+        .filter(edge => edge.predicate !== 'IMPORTS')
+        .map(edge => `${edge.predicate} ${edge.srcName} ${edge.dstFilePath} ${edge.dstQualifiedKey}`)
+        .sort();
+    };
+    const shop = [
+      'CALLS Importer.run /repo/app/Shop/Member.php Member',
+      'EXTENDS Importer /repo/app/Shop/Member.php Member',
+      'REFERENCES Importer.run /repo/app/Shop/Member.php Member',
+    ];
+
+    it.each([
+      ['fully qualified', '\\App\\Shop\\Member', ''],
+      ['relative to the current namespace', 'Shop\\Member', ''],
+      ['relative to an imported namespace', 'Store\\Member', 'use App\\Shop as Store;'],
+    ])('resolves a name that is %s', (_, name, use) => {
+      expect(edgesFor(name, use)).toEqual(shop);
+    });
+
+    it.each([
+      ['\\Vendor\\Member', ''],
+      ['Missing\\Member', ''],
+      ['Shop\\Member', 'use Vendor\\Shop;'],
+    ])('leaves %s unresolved when the repository does not define it (%s)', (name, use) => {
+      expect(edgesFor(name, use)).toEqual([]);
+    });
+  });
+
   describe('PHP aliased imports (#1021)', () => {
     const account = () => parseFile(
       '/repo/app/Models/Account.php',
