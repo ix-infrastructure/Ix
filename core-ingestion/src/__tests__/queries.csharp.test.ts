@@ -428,4 +428,40 @@ describe('C# conditional compilation', () => {
     const starts = chunks.map(chunk => chunk.startByte);
     expect(starts).toEqual([...starts].sort((a, b) => a - b));
   });
+
+  it('follows a condition from an empty branch to the groups that repeat it', () => {
+    const source = `${either('', 'class Foo {')}void M() { Go(); }\n${either('class Dummy { }', '}')}`;
+    expect(names(source)).toEqual(['class Foo', 'method Foo.M', 'class Dummy']);
+  });
+
+  it('keeps what it has read when time runs out over a bad branch', () => {
+    const groups = Array.from({ length: 50 }, (_, i) => `#if A${i}\nvoid F${i}() { }\n#else\n${i === 20 ? "this isn't code (" : `void E${i}() { }`}\n#endif\n`).join('');
+    let seconds = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => ++seconds * 1000);
+    const parsed = parseFile('/repo/src/Slow.cs', `class C {\n${groups}}\n`, { budgetMs: 12_000 });
+    clock.mockRestore();
+    expect(parsed?.entities.filter(entity => /^E\d+$/.test(entity.name)).length).toBeGreaterThan(40);
+    expect(parsed?.hasParseErrors).toBe(true);
+  });
+
+  it('reports an error a branch causes in the code after it', () => {
+    expect(parseSource(`class C {\n${either('int a = 1;', 'int a =')}void Z() { Zz(); }\n}\n`).hasParseErrors).toBe(true);
+    expect(parseSource(`class C {\n${either('void F() { }', 'void G() { Gg(); } }')}}\n`).hasParseErrors).toBe(true);
+  });
+
+  it('reads a group whose #endif is not typed yet', () => {
+    const source = 'class C {\nvoid B() { }\n#if A\nvoid F() { }\n#else\nvoid G() { Two(); }\n}\nclass D { void H() { } }\n';
+    expect(names(source)).toEqual(['class C', 'method C.B', 'method C.F', 'method C.G', 'class D', 'method D.H']);
+    expect(edges(source, 'CALLS')).toEqual(['C.G -> Two']);
+    expect(names(source.replace('#else\nvoid G() { Two(); }\n', ''))).toEqual(['class C', 'method C.B', 'method C.F', 'class D', 'method D.H']);
+  });
+
+  it('survives a syntax error in a very long expression', () => {
+    const source = `class C {\nstring y = (1 @@ 2)${' + "a"'.repeat(12_000)};\n${either('void F() { }', 'void G() { }')}}\n`;
+    for (const text of [source, source.replace(/#.*/g, '')]) {
+      const parsed = parseSource(text);
+      expect(parsed?.entities.some(entity => entity.name === 'C')).toBe(true);
+      expect(parsed?.hasParseErrors).toBe(true);
+    }
+  });
 });
