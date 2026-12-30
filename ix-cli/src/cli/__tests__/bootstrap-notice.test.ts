@@ -209,10 +209,17 @@ describe("banner runtime deliverability (the inputs must ship)", () => {
 
   it("release staging carries them beside dist/cli, with a gate that refuses to publish without them", () => {
     const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "release.yml"), "utf8");
-    expect(wf).toContain("cp -rL ix-cli/scripts/render-logo.mjs");
-    expect(wf).toContain("ix-cli/scripts/render-logo.mjs");
+    expect(wf).toContain('cp -rL ix-cli/runtime/. "$STAGING/cli/runtime/"');
+    expect(wf).toContain('test -f "$STAGING/cli/runtime/render-logo.mjs"');
+    expect(wf).toContain("runtime inputs missing from staging");
     expect(wf).toContain("ix-cli/assets/logo.png");
-    expect(wf).toContain("banner inputs missing");
+    // Old-tag rebuilds have no ix-cli/runtime and stage the legacy renderer
+    // instead. The fallback must stay conditional on the directory being absent
+    // so a broken or incomplete runtime/ on a newer tag still fails the guard.
+    expect(wf).toContain("if [ -d ix-cli/runtime ]; then");
+    expect(wf).toContain('cp -rL ix-cli/scripts/render-logo.mjs "$STAGING/cli/scripts/"');
+    expect(wf).toContain("banner inputs missing from staging");
+    expect(wf).toMatch(/if \[ -d ix-cli\/runtime \]; then[\s\S]*?cp -rL ix-cli\/runtime\/\. "\$STAGING\/cli\/runtime\/"[\s\S]*?\n\s*else\n[\s\S]*?cp -rL ix-cli\/scripts\/render-logo\.mjs "\$STAGING\/cli\/scripts\/"[\s\S]*?\n\s*fi/);
   });
 });
 

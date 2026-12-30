@@ -167,13 +167,46 @@ function paxRecord(key: string, value: string): string {
 }
 
 describe("archive preflight", () => {
-  it.skip("keeps both installer verifier hashes pinned to the shipped runtime module (integration with PR A installer)", () => {
+  it("keeps both installer verifier hashes pinned to the shipped runtime module", () => {
     const verifier = readFileSync(resolve(process.cwd(), "runtime/archive-safety.mjs"));
     const hash = createHash("sha256").update(verifier).digest("hex");
     const posixInstaller = readFileSync(resolve(process.cwd(), "../scripts/install/install.sh"), "utf8");
     const windowsInstaller = readFileSync(resolve(process.cwd(), "../scripts/install/install.ps1"), "utf8");
     expect(posixInstaller).toContain(`ARCHIVE_VERIFIER_SHA256="${hash}"`);
     expect(windowsInstaller).toContain(`$ArchiveVerifierSha256 = "${hash}"`);
+  });
+
+  it("fails closed when the installer verifier is modified, unexpected, or missing", () => {
+    const verifier = readFileSync(resolve(process.cwd(), "runtime/archive-safety.mjs"));
+    const pinnedHash = createHash("sha256").update(verifier).digest("hex");
+    const modifiedHash = createHash("sha256")
+      .update(Buffer.concat([verifier, Buffer.from("\n// unexpected verifier\n")]))
+      .digest("hex");
+    expect(modifiedHash).not.toBe(pinnedHash);
+
+    const posixInstaller = readFileSync(resolve(process.cwd(), "../scripts/install/install.sh"), "utf8");
+    const windowsInstaller = readFileSync(resolve(process.cwd(), "../scripts/install/install.ps1"), "utf8");
+
+    const posixDownload = posixInstaller.indexOf('if ! _download "$GITHUB_RAW/ix-cli/runtime/archive-safety.mjs" "$ARCHIVE_VERIFIER"; then');
+    const posixCheck = posixInstaller.indexOf("ARCHIVE_VERIFIER_ACTUAL_SHA256=");
+    const posixExec = posixInstaller.indexOf('node "$ARCHIVE_VERIFIER"');
+    expect(posixInstaller).toContain('if [ "$ARCHIVE_VERIFIER_ACTUAL_SHA256" != "$ARCHIVE_VERIFIER_SHA256" ]; then');
+    expect(posixInstaller).toContain("Could not download the archive safety verifier; refusing to extract the release.");
+    expect(posixInstaller).toContain("The archive safety verifier failed its pinned SHA-256 check; refusing to execute it.");
+    expect(posixDownload).toBeGreaterThanOrEqual(0);
+    expect(posixCheck).toBeGreaterThan(posixDownload);
+    expect(posixExec).toBeGreaterThan(posixCheck);
+
+    const windowsDownload = windowsInstaller.indexOf('curl.exe -L --fail --silent --show-error -o "$ArchiveVerifier"');
+    const windowsMissing = windowsInstaller.indexOf("Could not download the archive safety verifier. Refusing to extract the release.");
+    const windowsCheck = windowsInstaller.indexOf("$ArchiveVerifierActualSha256 =");
+    const windowsExec = windowsInstaller.indexOf("& node $ArchiveVerifier extract-zip");
+    expect(windowsInstaller).toContain("if ($ArchiveVerifierActualSha256 -ne $ArchiveVerifierSha256) {");
+    expect(windowsInstaller).toContain("The archive safety verifier failed its pinned SHA-256 check. Refusing to execute it.");
+    expect(windowsDownload).toBeGreaterThanOrEqual(0);
+    expect(windowsMissing).toBeGreaterThan(windowsDownload);
+    expect(windowsCheck).toBeGreaterThan(windowsMissing);
+    expect(windowsExec).toBeGreaterThan(windowsCheck);
   });
 
   it("accepts a single-root ZIP with ordinary files and directories", () => {
