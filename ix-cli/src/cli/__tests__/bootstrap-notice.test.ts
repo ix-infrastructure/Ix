@@ -214,6 +214,35 @@ describe("banner runtime deliverability (the inputs must ship)", () => {
     expect(wf).toContain("ix-cli/assets/logo.png");
     expect(wf).toContain("banner inputs missing");
   });
+
+  it("preserves the legacy Homebrew banner fallback when the source archive lacks runtime", () => {
+    const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
+    expect(formula).toContain("if runtime_files.empty?");
+    expect(formula).toContain('(libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"');
+    expect(formula).toContain('if (libexec/"runtime/install-skill.mjs").exist?');
+    expect(formula).toContain('assert_path_exists libexec/"scripts/render-logo.mjs"');
+  });
+
+  it("does not require PR-only runtime files from the older published release in Unix installer E2E", () => {
+    const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "unix-install.yml"), "utf8");
+    expect(wf).toContain('if [[ -f "$IX_HOME/cli/cli/runtime/install-skill.mjs" && -f "$IX_HOME/cli/cli/skills/ix/SKILL.md" ]]; then');
+    expect(wf).toContain("Published release predates the bundled skill runtime");
+    expect(wf).not.toContain("cli/dist/cli/main.js");
+    expect(wf).not.toContain("cli/runtime/skill-harnesses.mjs; do");
+  });
+
+  it("normalizes Windows path separators in the Windows harness smoke assertion", () => {
+    const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "ci.yml"), "utf8");
+    const windowsJob = wf.slice(wf.indexOf("harness-install-smoke-windows:"));
+    expect(windowsJob).toContain("normalized_install_out=$(printf");
+    expect(windowsJob).toContain("tr '\\\\' '/'");
+    expect(windowsJob).toContain("grep -Eq '^would install \\[claude\\]: .*/\\.claude/skills/ix$'");
+    expect(windowsJob).toContain('const dest = join(process.env.HOME, ".claude/skills", "ix");');
+    expect(windowsJob).toContain('const normalizedDest = claude?.dest?.replaceAll("\\\\", "/");');
+    expect(windowsJob).toContain('if (!normalizedDest?.endsWith("/.claude/skills/ix"))');
+    expect(windowsJob).toContain('shell_json=$(bash scripts/install-skill.sh --dry-run --json) || json_status=$?');
+    expect(windowsJob).toContain('if [ "$json_status" -ne 0 ]; then');
+  });
 });
 
 describe("render-logo CLI contract", () => {
