@@ -242,6 +242,7 @@ describe('C# conditional compilation', () => {
 
   const names = (source: string) => parseSource(source).entities
     .filter(entity => entity.kind !== 'file')
+    .sort((a, b) => a.lineStart - b.lineStart)
     .map(entity => `${entity.kind} ${entity.container ? `${entity.container}.` : ''}${entity.name}`);
   /** `lines` under `#if` and `#else`, each directive on its own line. */
   const either = (first: string, second: string) => `#if A\n${first}\n#else\n${second}\n#endif\n`;
@@ -325,7 +326,7 @@ describe('C# conditional compilation', () => {
   it('keeps the class when a brace closes in the #else of the negated condition', () => {
     const source = `class C {\nvoid M() {\n${either('if (Aa()) {', 'Bbb();')}Body();\n#if !A\nNope();\n#else\n}\n#endif\n}\nvoid N() { }\n}\n`;
     expect(names(source)).toEqual(['class C', 'method C.M', 'method C.N']);
-    expect(edges(source, 'CALLS')).toEqual(['C.M -> Aa', 'C.M -> Bbb', 'C.M -> Body', 'C.M -> Nope']);
+    expect(edges(source, 'CALLS').sort()).toEqual(['C.M -> Aa', 'C.M -> Bbb', 'C.M -> Body', 'C.M -> Nope']);
     expect(parseSource(source).hasParseErrors).toBeUndefined();
   });
 
@@ -406,5 +407,25 @@ describe('C# conditional compilation', () => {
     const expected = ['class C', 'method C.F', 'method C.G'];
     for (const indent of ['\f', '\v', '\u00A0', '\u3000']) expect(names(source.replace(/#/g, `${indent}#`))).toEqual(expected);
     for (const end of ['\r', '\r\n', '\u2028', '\u0085']) expect(names(source.replace(/\n/g, end))).toEqual(expected);
+  });
+
+  it('reads a file with thousands of groups and a syntax error', () => {
+    const groups = Array.from({ length: 3000 }, (_, i) => either(`void F${i}() { Go(); }`, `void E${i}() { Go2(); }`)).join('');
+    const parsed = parseFile('/repo/src/Many.cs', `class C {\n${groups}void Z() { Go(; }\n}\n`);
+    expect(parsed?.entities.filter(entity => entity.container === 'C')).toHaveLength(6001);
+  }, 30_000);
+
+  it('gives members their class when only #else has its header', () => {
+    const source = `${either('', 'class Foo {')}void M() { Go(); }\n${either('', '}')}`;
+    expect(names(source)).toEqual(['class Foo', 'method Foo.M']);
+    expect(edges(source, 'CALLS')).toEqual(['Foo.M -> Go']);
+  });
+
+  it('puts the declaration that spans the shared code first', () => {
+    const source = `#if !A\nclass C : X {\n#else\nclass C : Y {\n#endif\nvoid M() { Go(); }\n#if A\n}\n#endif\n#if !A\n}\n#endif\n`;
+    const { entities, chunks } = parseSource(source);
+    expect(entities.filter(entity => entity.name === 'C').map(entity => [entity.lineStart, entity.lineEnd])[0]).toEqual([4, 8]);
+    const starts = chunks.map(chunk => chunk.startByte);
+    expect(starts).toEqual([...starts].sort((a, b) => a - b));
   });
 });

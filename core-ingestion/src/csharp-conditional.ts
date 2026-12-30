@@ -222,29 +222,37 @@ function lastAtOrBefore(starts: number[], index: number): number {
   return low;
 }
 
-/** How many syntax errors a tree has. */
-function countErrors(node: any): number {
-  if (!node.hasError) return 0;
-  return node.children.reduce((sum: number, child: any) => sum + countErrors(child), node.isError || node.isMissing ? 1 : 0);
+/** One syntax error. `beside` is the node it is a child of, for text the parser gave up on. */
+interface SyntaxError extends Span { startRow: number; endRow: number; beside?: number }
+
+/** The syntax errors of a tree, read once: walking its nodes is the slow part. */
+function errorsOf(node: any, parent?: any, found: SyntaxError[] = []): SyntaxError[] {
+  if (!node.hasError) return found;
+  if (node.isError || node.isMissing) {
+    found.push({
+      start: node.startIndex, end: node.endIndex,
+      startRow: node.startPosition.row, endRow: node.endPosition.row,
+      beside: node.isError ? parent?.id : undefined,
+    });
+  }
+  for (const child of node.children) errorsOf(child, node, found);
+  return found;
 }
 
-/** Whether a syntax error touches `span`. */
-function hasErrorIn(node: any, span: Span): boolean {
-  if (!node.hasError || node.startIndex >= span.end || node.endIndex < span.start) return false;
-  return node.isError || node.isMissing || node.children.some((child: any) => hasErrorIn(child, span));
-}
+const touches = (errors: SyntaxError[], span: Span): boolean =>
+  errors.some(error => error.start < span.end && error.end >= span.start);
 
 /**
  * Whether what `anchor` says, in a branch with errors, is likely made up by
  * error recovery: it, or something it is part of in the branch, is inside
  * unparsed text or shares a line with some.
  */
-function isGuess(anchor: any, span: Span): boolean {
+function isGuess(anchor: any, span: Span, errors: SyntaxError[]): boolean {
   for (let node = anchor; node && node.startIndex >= span.start && node.endIndex <= span.end; node = node.parent) {
     if (node.isError) return true;
-    if (node.parent?.children.some((sibling: any) => sibling.isError
-      && sibling.startPosition.row <= node.endPosition.row
-      && sibling.endPosition.row >= node.startPosition.row)) return true;
+    const parent = node.parent?.id;
+    if (errors.some(error => error.beside !== undefined && error.beside === parent
+      && error.startRow <= node.endPosition.row && error.endRow >= node.startPosition.row)) return true;
   }
   return false;
 }
@@ -293,31 +301,39 @@ export function readConditionalCode(
     return { text: blank(source, hidden), chosen };
   };
 
-  // The file's own parse takes the first branch of every group, which `#if A`
-  // next to `#if !A` makes a file nobody builds. When it has errors, prefer a
-  // real configuration that has fewer.
-  if (root.hasError && groups.length > 0) {
-    let fewest = countErrors(root);
-    let best: { text: string; chosen: Map<Group, number> } | undefined;
+  // The file's own parse takes the first branch of every group. That can be a
+  // poor choice of what to trust for the code around them, in two ways.
+  let fewest = errorsOf(root).length;
+  let best: { text: string; chosen: Map<Group, number> } | undefined;
+  const consider = (symbols: Symbols, forced: Target[], most: number): void => {
+    const build = configure(symbols, forced);
+    const candidate = parse(build.text);
+    const errors = errorsOf(candidate).length;
+    if (errors > most) return;
+    fewest = errors;
+    best = build;
+    mainRoot = candidate;
+  };
+  // An empty first branch says nothing: `#if A`, `#else`, `class C {`, `#endif`
+  // would leave the members of `C` outside any class.
+  const silent = groups
+    .map(group => ({ group, index: group.branches.findIndex(b => source.slice(b.start, b.end).trim() !== '') }))
+    .filter(({ index }) => index > 0);
+  if (silent.length > 0 && hasTime()) consider(new Map(), silent, fewest);
+  // The first branches of `#if A` and `#if !A` make a file nobody builds.
+  if (fewest > 0 && groups.length > 0) {
     const names = new Set(groups.flatMap(g => g.branches.flatMap(b => [...symbolsOf(b.condition)])));
     for (const value of [true, false]) {
-      if (fewest === 0 || !hasTime()) break;
-      const build = configure(new Map([...names].map(name => [name, value])), []);
-      const candidate = parse(build.text);
-      const errors = countErrors(candidate);
-      if (errors >= fewest) continue;
-      fewest = errors;
-      best = build;
-      mainRoot = candidate;
-    }
-    if (best) {
-      for (const [group, index] of best.chosen) group.main = index;
-      // A group inside a branch this leaves out is found again when that is read.
-      groups = groups.filter(g => around(g).every(({ group, index }) => group.main === index));
-      groups.push(...findGroups(best.text, mainRoot, everywhere));
+      if (fewest > 0 && hasTime()) consider(new Map([...names].map(name => [name, value])), [], fewest - 1);
     }
   }
-  const mainClean = !mainRoot.hasError;
+  if (best) {
+    for (const [group, index] of best.chosen) group.main = index;
+    // A group inside a branch this leaves out is found again when that is read.
+    groups = groups.filter(g => around(g).every(({ group, index }) => group.main === index));
+    groups.push(...findGroups(best.text, mainRoot, everywhere));
+  }
+  const mainClean = fewest === 0;
   const matches: ConditionalMatch[] = matchesOf(mainRoot);
 
   const lines = [0];
@@ -357,23 +373,24 @@ export function readConditionalCode(
     add(batch.filter(target => !taken.has(target)));
 
     const spans = targets.map(({ group, index }) => group.branches[index]);
-    const isBroken = (tree: any): boolean =>
-      spans.some(span => hasErrorIn(tree, span)) || (mainClean && tree.hasError);
+    const isBroken = (errors: SyntaxError[]): boolean =>
+      (mainClean && errors.length > 0) || spans.some(span => touches(errors, span));
     let { text } = configure(symbols, forced);
     let tree = parse(text);
-    let broken = isBroken(tree);
-    if (broken && hasTime()) {
+    let errors = errorsOf(tree);
+    if (isBroken(errors) && hasTime()) {
       // The configuration may have turned on a branch elsewhere that is not
       // code. Try with every other group as the main parse has it.
       const other = configure(new Map(), forced).text;
       const otherTree = other === text ? tree : parse(other);
-      if (countErrors(otherTree) < countErrors(tree)) {
+      const otherErrors = other === text ? errors : errorsOf(otherTree);
+      if (otherErrors.length < errors.length) {
         text = other;
         tree = otherTree;
-        broken = isBroken(tree);
+        errors = otherErrors;
       }
     }
-    if (broken && targets.length > 1) {
+    if (isBroken(errors) && targets.length > 1) {
       // One branch that is not code must not spoil what the others say. Halving
       // finds it without giving every other branch a parse of its own.
       add(targets.slice(0, targets.length >> 1));
@@ -383,10 +400,10 @@ export function readConditionalCode(
 
     const branches = spans
       .map(({ start, end }) => ({
-        start, end, startLine: lineOf(start), endLine: lineOf(end - 1), errors: hasErrorIn(tree, { start, end }),
+        start, end, startLine: lineOf(start), endLine: lineOf(end - 1), broken: touches(errors, { start, end }),
       }))
       .sort((a, b) => a.start - b.start);
-    if (branches.some(branch => branch.errors)) clean = false;
+    if (branches.some(branch => branch.broken)) clean = false;
     const starts = branches.map(branch => branch.start);
     for (const match of matchesOf(tree, { start: starts[0], end: branches[branches.length - 1].end })) {
       // The match belongs to the branch that says it. Its outer node does not
@@ -396,7 +413,7 @@ export function readConditionalCode(
         if (!SAYS.has(name) && !(name === 'call' && node.type === 'implicit_object_creation_expression')) continue;
         const branch = branches[lastAtOrBefore(starts, node.startIndex)];
         if (!branch || node.startIndex >= branch.end) continue;
-        if (!(branch.errors && isGuess(node, branch))) matches.push({ pattern: match.pattern, captures: match.captures, branch });
+        if (!(branch.broken && isGuess(node, branch, errors))) matches.push({ pattern: match.pattern, captures: match.captures, branch });
         break;
       }
     }

@@ -3970,14 +3970,9 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       conditional = readConditionalCode(
         parseSource, tree.rootNode, text => parse(text).rootNode,
         (root, span) => query.matches(root, span && { startIndex: span.start, endIndex: span.end }), hasTime);
-      const startOf = (m: any): number => Math.max(m.branch?.start ?? 0, Math.min(...m.captures.map((c: any) => c.node.startIndex)));
+      // The main parse comes first: where a branch declares the same thing, the
+      // graph keeps the first, and only the main one spans the shared code.
       matches = conditional.matches;
-      if (matches.some(m => m.branch)) {
-        matches = matches
-          .map(match => ({ match, start: startOf(match) }))
-          .sort((a, b) => a.start - b.start)
-          .map(m => m.match);
-      }
     }
 
     // Pre-partition matches so each pass only iterates its relevant subset.
@@ -5041,6 +5036,8 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       }
     }
 
+    // Neighbouring chunks are linked, so they have to be in file order.
+    if (conditional?.matches.some(m => m.branch)) pendingChunks.sort((a, b) => a.startByte - b.startByte);
     for (const pendingChunk of pendingChunks) {
       const chunkText = source.slice(pendingChunk.startByte, pendingChunk.endByte);
       const contentHash = crypto.createHash('sha256').update(chunkText).digest('hex').slice(0, 16);
