@@ -21,7 +21,12 @@
 interface Span { start: number; end: number }
 
 /** A branch read on its own: its offsets, and its first and last lines (1-based). */
-export interface SkippedBranch extends Span { startLine: number; endLine: number; /** For a branch that does not parse: where its group is in the main parse. */ around?: any }
+export interface SkippedBranch extends Span {
+  startLine: number;
+  endLine: number;
+  /** For a branch read with errors: the main parse's node around it. */
+  around?: any;
+}
 
 /** A query match. `branch` is set when it was read from a branch the main parse did not read. */
 export interface ConditionalMatch { pattern: number; captures: any[]; branch?: SkippedBranch }
@@ -393,18 +398,28 @@ export function readConditionalCode(
   // The file's own parse takes the first branch of every group. That can be a
   // poor choice of what to trust for the code around them.
   let fewest = errorsOf(root).length;
+  const codeIn = (text: string): number => text.replace(NOT_CODE, '').replace(/\s+/g, '').length;
+  let mainText = configure(new Map(), new Map()).text;
   let best: { text: string; chosen: Map<Group, number> } | undefined;
   const consider = (symbols: Symbols, forced: Map<Group, number>, most: number): void => {
     const build = configure(symbols, forced);
+    // Nothing has no errors: leaving the code out is not a better way to read it.
+    if (codeIn(build.text) < codeIn(mainText) / 2) return;
     const candidate = parse(build.text);
     const errors = errorsOf(candidate).length;
     if (errors > most) return;
+    mainText = build.text;
     fewest = errors;
     best = build;
     mainRoot = candidate;
   };
   // Without its `#endif`, a skipped branch takes the rest of the file with it.
   if (groups.some(group => group.unfinished && group.branches.length > 1)) consider(new Map(), new Map(), Infinity);
+  // The `#endif` that is missing can be that of a group further in: its last
+  // branch then has the rest of the file.
+  if (fewest > 0 && groups.some(group => group.unfinished)) {
+    consider(new Map(), new Map(groups.map(group => [group, group.unfinished ? 0 : group.branches.length - 1])), fewest - 1);
+  }
   // The first branches can contradict each other (`#if A` and `#if !A`), or say
   // nothing: `#if A`, `#else`, `class C {`, `#endif` would leave the members of
   // `C` outside any class. A build that can exist is the better one to trust.
@@ -518,7 +533,7 @@ export function readConditionalCode(
       .map(target => ({ target, ...target.group.branches[target.index] }))
       .map(({ target, start, end }) => ({
         target, start, end,
-        around: broken ? mainRoot.descendantForIndex(target.group.start, target.group.end) : undefined,
+        around: broken ? mainRoot.descendantForIndex(target.group.start, end) : undefined,
         startLine: lineOf(start), endLine: lineOf(end - 1),
       }))
       .sort((a, b) => a.start - b.start);

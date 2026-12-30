@@ -513,4 +513,17 @@ describe('C# conditional compilation', () => {
       expect(edges(source, 'CALLS').sort()).toEqual(['C.Hh -> Ii', 'C.Hh -> Jj']);
     }
   });
+
+  it('reads a file inside one #if when an #endif further in is missing', () => {
+    const source = '#if A\nclass C {\nvoid F() { Aa(); }\nvoid M() {\n#if B\nBb();\n#else\nCc();\n}\nvoid Last() { Dd(); }\n}\n#endif\n';
+    expect(names(source)).toEqual(['class C', 'method C.F', 'method C.M', 'method C.Last']);
+    expect(edges(source, 'CALLS').sort()).toEqual(['C.F -> Aa', 'C.Last -> Dd', 'C.M -> Bb', 'C.M -> Cc']);
+  });
+
+  it('reads a file inside one #if with an error like any other file', () => {
+    const body = 'class C {\nvoid F() { Aa(); }\nvoid M() { if (x { Bb(); }\nvoid N() { Cc(); }\n}\n';
+    const source = `#if A\n${body}#endif\n`;
+    expect(names(source)).toEqual(names(body));
+    expect(edges(source, 'CALLS')).toEqual(edges(body, 'CALLS'));
+  });
 });
