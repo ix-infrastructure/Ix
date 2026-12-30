@@ -92,7 +92,7 @@ printf '%s' "$output" | grep -Fq 'Checksum mismatch' || {
   echo 'FAIL external launcher was installed despite checksum mismatch' >&2
   exit 1
 }
-if find "$IX_HOME_DIR" -maxdepth 1 -name '.cli-staging-*' -print -quit 2>/dev/null | grep -q .; then
+if find "$IX_HOME_DIR" -maxdepth 1 -name '.cli-staging*' -print -quit 2>/dev/null | grep -q .; then
   echo 'FAIL CLI staging directory remained after checksum mismatch' >&2
   exit 1
 fi

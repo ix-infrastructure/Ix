@@ -24,7 +24,7 @@ IX_HOME="$ROOT/home/.ix"
 COMPOSE_DIR="$IX_HOME/backend"
 COMPOSE_FILE="$COMPOSE_DIR/docker-compose.yml"
 mkdir -p "$IX_HOME"
-if ix_path_has_symlink_component "$COMPOSE_DIR" || ix_path_has_symlink_component "$COMPOSE_FILE"; then
+if ix_path_has_symlink_component "$COMPOSE_DIR" "${IX_HOME%/}" || ix_path_has_symlink_component "$COMPOSE_FILE" "${IX_HOME%/}"; then
   fail 'rejected ordinary Compose paths'
 fi
 pass 'accepts ordinary Compose paths'
@@ -32,7 +32,7 @@ pass 'accepts ordinary Compose paths'
 mkdir -p "$ROOT/external"
 printf 'user-owned compose data\n' > "$ROOT/external/docker-compose.yml"
 ln -s "$ROOT/external" "$COMPOSE_DIR"
-if ! ix_path_has_symlink_component "$COMPOSE_DIR"; then
+if ! ix_path_has_symlink_component "$COMPOSE_DIR" "${IX_HOME%/}"; then
   fail 'did not detect a symlinked Compose directory'
 fi
 [ "$(cat "$ROOT/external/docker-compose.yml")" = 'user-owned compose data' ] || fail 'changed external Compose data'
@@ -42,7 +42,7 @@ pass 'rejects a symlinked Compose directory'
 mkdir -p "$COMPOSE_DIR"
 rm -f "$COMPOSE_FILE"
 ln -s "$ROOT/external/docker-compose.yml" "$COMPOSE_FILE"
-if ! ix_path_has_symlink_component "$COMPOSE_FILE"; then
+if ! ix_path_has_symlink_component "$COMPOSE_FILE" "${IX_HOME%/}"; then
   fail 'did not detect a symlinked Compose file'
 fi
 [ "$(cat "$ROOT/external/docker-compose.yml")" = 'user-owned compose data' ] || fail 'changed the external Compose file'
@@ -54,16 +54,24 @@ ln -s "$ROOT/external" "$ROOT/linked-home"
 IX_HOME="$ROOT/linked-home/.ix"
 COMPOSE_DIR="$IX_HOME/backend"
 COMPOSE_FILE="$COMPOSE_DIR/docker-compose.yml"
-if ! ix_path_has_symlink_component "$COMPOSE_DIR" || ! ix_path_has_symlink_component "$COMPOSE_FILE"; then
-  fail 'did not detect a symlinked ancestor of the Compose destination'
+if ix_path_has_symlink_component "$COMPOSE_DIR" "${IX_HOME%/}" || ix_path_has_symlink_component "$COMPOSE_FILE" "${IX_HOME%/}"; then
+  fail 'rejected a symlinked ancestor above IX_HOME'
 fi
-pass 'rejects a symlinked ancestor of the Compose destination'
+pass 'allows a symlinked ancestor above IX_HOME'
 
-dir_guard=$(grep -n 'if ix_path_has_symlink_component "\$COMPOSE_DIR"' "$INSTALLER" | head -1 | cut -d: -f1)
-file_guard=$(grep -n 'if ix_path_has_symlink_component "\$COMPOSE_DIR/docker-compose.yml"' "$INSTALLER" | head -1 | cut -d: -f1)
+mkdir -p "$IX_HOME"
+ln -s "$ROOT/external" "$COMPOSE_DIR"
+if ! ix_path_has_symlink_component "$COMPOSE_DIR" "${IX_HOME%/}"; then
+  fail 'did not detect a symlink below IX_HOME'
+fi
+rm "$COMPOSE_DIR"
+pass 'rejects a symlink below IX_HOME'
+
+dir_guard=$(grep -n 'if ix_path_has_symlink_component "\$COMPOSE_DIR" "\${IX_HOME%/}"' "$INSTALLER" | head -1 | cut -d: -f1)
+file_guard=$(grep -n 'if ix_path_has_symlink_component "\$COMPOSE_DIR/docker-compose.yml" "\${IX_HOME%/}"' "$INSTALLER" | head -1 | cut -d: -f1)
 mkdir_line=$(grep -n 'mkdir -p "\$COMPOSE_DIR"' "$INSTALLER" | head -1 | cut -d: -f1)
 [ -n "$dir_guard" ] && [ -n "$file_guard" ] && [ -n "$mkdir_line" ] || fail 'installer Compose guard or destination creation is missing'
 [ "$dir_guard" -lt "$mkdir_line" ] && [ "$file_guard" -lt "$mkdir_line" ] || fail 'Compose destination checks do not precede creation'
 pass 'installer checks Compose directory and file paths before creation or download'
 
-printf '\nCOMPOSE_DESTINATION_TESTS=5/5\n'
+printf '\nCOMPOSE_DESTINATION_TESTS=6/6\n'
