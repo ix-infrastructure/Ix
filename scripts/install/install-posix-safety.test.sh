@@ -121,4 +121,30 @@ if [ "$(id -u)" -eq 0 ] && id nobody >/dev/null 2>&1; then
   run_case foreign-owner "$TMP/foreign-owner" "IX_HOME must be owned by the current user"
 fi
 
+# Old Git Bash launchers (0.4.9-0.8.1) used an env-bash shim pointing at a
+# version-nested Windows directory. Install.sh must accept that exact shape,
+# keep accepting the current flat shape, and reject near-matches.
+eval "$(sed -n '/^is_ix_launcher() {/,/^}/p' "$INSTALLER")"
+has_symlink_parent() { return 1; }
+INSTALL_DIR="$TMP/launcher-install"
+PLATFORM=windows-amd64
+mkdir -p "$TMP/launcher-bin"
+check_installer_launcher() {
+  desc=$1
+  expected=$2
+  first=$3
+  body=$4
+  printf '%s\n%s\n' "$first" "$body" > "$TMP/launcher-bin/ix"
+  if is_ix_launcher "$TMP/launcher-bin/ix"; then actual=accept; else actual=reject; fi
+  if [ "$actual" != "$expected" ]; then
+    fail "launcher '$desc': expected $expected, got $actual"
+  fi
+  printf 'PASS: launcher %s %s\n' "$desc" "$actual"
+}
+check_installer_launcher 'env-bash 0.4.9' accept '#!/usr/bin/env bash' "exec node \"$INSTALL_DIR/ix-0.4.9-windows-amd64/cli/dist/cli/main.js\" \"\$@\""
+check_installer_launcher 'env-bash 0.8.1' accept '#!/usr/bin/env bash' "exec node \"$INSTALL_DIR/ix-0.8.1-windows-amd64/cli/dist/cli/main.js\" \"\$@\""
+check_installer_launcher 'current flat shim' accept '#!/bin/sh' "exec node \"$INSTALL_DIR/cli/dist/cli/main.js\" \"\$@\""
+check_installer_launcher 'near-match ../ version' reject '#!/usr/bin/env bash' "exec node \"$INSTALL_DIR/ix-../windows-amd64/cli/dist/cli/main.js\" \"\$@\""
+check_installer_launcher 'near-match extra line' reject '#!/usr/bin/env bash' "exec node \"$INSTALL_DIR/ix-0.8.1-windows-amd64/cli/dist/cli/main.js\" \"\$@\" --bad"
+
 printf 'INSTALL_POSIX_SAFETY_TESTS=PASS\n'

@@ -12,6 +12,8 @@ $Foreign = Join-Path $IxHome "cli\foreign-user-data.txt"
 $OwnedIxHome = Join-Path $Root "owned-ix-home"
 $MisboundIxHome = Join-Path $Root "misbound-ix-home"
 $Log = Join-Path $Root "uninstall.log"
+$PreviousUserPath = [Environment]::GetEnvironmentVariable("PATH", "User")
+$PreviousProcessPath = $env:PATH
 
 function Assert($condition, $message) {
     if (-not $condition) { throw $message }
@@ -127,9 +129,54 @@ echo   An 'ix upgrade' from a version before 0.9.0 moved the CLI and left
     Assert ($status -eq 0) "Uninstaller failed to accept the legacy generated launcher (exit $status)"
     Assert (-not (Test-Path -LiteralPath $LegacyCli)) "Uninstaller did not remove the legacy Ix-owned CLI payload"
     Write-Output "PASS accepts the legacy generated launcher ownership signature"
-    Write-Output "UNINSTALL_OWNERSHIP_TESTS=5/5"
+
+    # Missing Docker must not abort the uninstaller before CLI and PATH cleanup.
+    # A second run with a working Docker then removes the kept backend and launcher.
+    $NoDockerIxHome = Join-Path $Root "no-docker-ix-home"
+    $NoDockerCli = Join-Path $NoDockerIxHome "cli"
+    $NoDockerLauncher = Join-Path $NoDockerIxHome "bin\ix.cmd"
+    $NoDockerCompose = Join-Path $NoDockerIxHome "backend\docker-compose.yml"
+    New-SecureIxHome $NoDockerIxHome
+    New-Item -ItemType Directory -Force -Path $NoDockerCli, (Split-Path -Parent $NoDockerLauncher), (Split-Path -Parent $NoDockerCompose) | Out-Null
+    Set-Content -LiteralPath (Join-Path $NoDockerCli "ix.cmd") -Value "@echo off"
+    @'
+@echo off
+REM Ix installer-managed launcher
+if not exist "%~dp0..\cli\ix.cmd" goto :ix_missing
+"%~dp0..\cli\ix.cmd" %*
+:ix_missing
+'@ | Set-Content -LiteralPath $NoDockerLauncher
+    Set-Content -LiteralPath $NoDockerCompose -Value "# Ix-Managed-Compose: https://github.com/ix-infrastructure/Ix`nservices: {}"
+    $NoDockerBin = Split-Path -Parent $NoDockerLauncher
+    if ([string]::IsNullOrEmpty($PreviousUserPath)) { $testUserPath = $NoDockerBin } else { $testUserPath = "$PreviousUserPath;$NoDockerBin" }
+    [Environment]::SetEnvironmentVariable("PATH", $testUserPath, "User")
+    $psDir = Split-Path -Parent (Get-Command powershell.exe).Source
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$psDir"
+    $env:IX_HOME = $NoDockerIxHome
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Uninstaller *> $Log
+    $status = $LASTEXITCODE
+    Assert ($status -ne 0) "Uninstaller reported success when Docker was missing and the backend was kept"
+    Assert (Test-Path -LiteralPath $NoDockerCompose) "Uninstaller removed the Compose file while Docker was missing"
+    Assert (-not (Test-Path -LiteralPath $NoDockerCli)) "Uninstaller stopped before removing the CLI payload when Docker was missing ($((Get-Content -LiteralPath $Log -Raw)))"
+    $userPathAfter = [Environment]::GetEnvironmentVariable("PATH", "User")
+    Assert ($userPathAfter -notlike "*$NoDockerBin*") "Uninstaller stopped before removing the launcher directory from user PATH when Docker was missing"
+    Write-Output "PASS continues CLI and PATH cleanup when Docker is missing"
+
+    $fakeDockerDir = Join-Path $Root "fake-docker"
+    New-Item -ItemType Directory -Force -Path $fakeDockerDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $fakeDockerDir "docker.cmd") -Value "@echo off`r`nexit /b 0"
+    $env:PATH = "$fakeDockerDir;$PreviousProcessPath"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Uninstaller *> $Log
+    $status = $LASTEXITCODE
+    Assert ($status -eq 0) "Uninstaller retry with working Docker failed (exit $status): $((Get-Content -LiteralPath $Log -Raw))"
+    Assert (-not (Test-Path -LiteralPath $NoDockerCompose)) "Uninstaller retry kept the Compose file after Docker succeeded"
+    Assert (-not (Test-Path -LiteralPath $NoDockerLauncher)) "Uninstaller retry kept the launcher after the backend was removed"
+    Write-Output "PASS retries after Docker becomes available and removes the kept backend"
+    Write-Output "UNINSTALL_OWNERSHIP_TESTS=7/7"
 } finally {
     Remove-Item Env:\IX_HOME -ErrorAction SilentlyContinue
     Remove-Item Env:\USERPROFILE -ErrorAction SilentlyContinue
+    $env:PATH = $PreviousProcessPath
+    [Environment]::SetEnvironmentVariable("PATH", $PreviousUserPath, "User")
     if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
 }

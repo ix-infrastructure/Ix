@@ -203,6 +203,37 @@ if ! run_uninstaller "$home" "$ix_home" env; then fail 'managed-launcher uninsta
 [ ! -e "$home/.local/bin/ix" ] || fail 'Ix-managed launcher remains'
 pass 'removes the exact installer-owned launcher wrapper'
 
+# Git Bash installers 0.4.9-0.8.1 wrote an env-bash shim pointing at a version-
+# nested Windows directory. The uninstaller must accept that exact body.
+home="$ROOT/legacy-env-bash-home"
+ix_home="$home/.ix"
+mkdir -p "$home/.local/bin" "$ix_home/cli"
+printf 'cli payload\n' > "$ix_home/cli/ix"
+cat > "$home/.local/bin/ix" <<SHIM
+#!/usr/bin/env bash
+exec node "$ix_home/cli/ix-0.8.1-windows-amd64/cli/dist/cli/main.js" "\$@"
+SHIM
+chmod +x "$home/.local/bin/ix"
+if ! run_uninstaller "$home" "$ix_home" env; then fail 'old env-bash launcher uninstall exited non-zero'; fi
+[ ! -e "$home/.local/bin/ix" ] || fail 'old env-bash Ix launcher remains'
+[ ! -e "$ix_home/cli" ] || fail 'CLI payload proven by old env-bash launcher remains'
+pass 'accepts and removes the old Git Bash env-bash launcher'
+
+# A near-match nested path is not proof of ownership and must be preserved.
+home="$ROOT/legacy-near-match-home"
+ix_home="$home/.ix"
+mkdir -p "$home/.local/bin" "$ix_home/cli"
+printf 'foreign payload\n' > "$ix_home/cli/user-data.txt"
+cat > "$home/.local/bin/ix" <<SHIM
+#!/usr/bin/env bash
+exec node "$ix_home/cli/ix-../windows-amd64/cli/dist/cli/main.js" "\$@"
+SHIM
+chmod +x "$home/.local/bin/ix"
+if run_uninstaller "$home" "$ix_home" env > "$ROOT/legacy-near-match.log" 2>&1; then fail 'near-match launcher was treated as owned'; fi
+[ -f "$home/.local/bin/ix" ] || fail 'near-match launcher was removed'
+[ -f "$ix_home/cli/user-data.txt" ] || fail 'foreign CLI payload was removed for a near-match launcher'
+pass 'rejects a near-match old launcher and preserves its tree'
+
 # A managed launcher below a symlinked parent is outside the cleanup boundary.
 # Do not read or unlink it through the link; report incomplete cleanup instead.
 home="$ROOT/symlink-bin-home"
@@ -322,6 +353,14 @@ if run_uninstaller "$home" "$ix_home" env IX_DOCKER_FAIL=1; then fail 'Docker fa
 [ -f "$ix_home/backend/docker-compose.yml" ] || fail 'compose file was deleted after Docker failure'
 pass 'retains compose configuration and fails when Docker shutdown fails'
 
+# A second run after Docker recovers must finish removing the retained backend.
+if ! run_uninstaller "$home" "$ix_home" env > "$ROOT/docker-retry.log" 2>&1; then
+  cat "$ROOT/docker-retry.log" >&2
+  fail 'uninstall retry after Docker recovered exited non-zero'
+fi
+[ ! -e "$ix_home/backend/docker-compose.yml" ] || fail 'compose file remains after a successful retry'
+pass 'removes the retained backend on a second run after Docker recovers'
+
 # An IX_HOME below a symlinked ancestor is allowed because the symlink is above
 # the IX_HOME boundary. Without an ownership proof, keep the payload.
 home="$ROOT/ancestor-link-home"
@@ -383,4 +422,4 @@ if run_uninstaller "$home" "$ix_home" env > "$ROOT/unsafe-mode.log" 2>&1; then f
 grep -Fq 'Refusing to uninstall from world-writable or special-mode IX_HOME' "$ROOT/unsafe-mode.log" || fail 'uninstaller did not explain unsafe IX_HOME permissions'
 pass 'refuses cleanup from a world-writable IX_HOME and preserves its data'
 
-printf '\nPOSIX_UNINSTALL_TESTS=21/21\n'
+printf '\nPOSIX_UNINSTALL_TESTS=24/24\n'
