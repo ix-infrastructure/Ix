@@ -295,6 +295,7 @@ const OLD_FLAGS: Record<string, Old> = {
   IX_MAP_FULL_INGEST: isOne,
   IX_RECONCILE_ON_FORCE: isOne,
   IX_LOAD_ALL_COMMANDS: isOne,
+  IX_BANNER_DYNAMIC: isOne,
   IX_GRAPH_HEALTH: notZero,
   IX_MISS_PROBE: notZero,
   IX_MAP_BACKGROUND_REFRESH: (raw) => raw === undefined || raw.trim() !== "0",
