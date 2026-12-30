@@ -84,14 +84,27 @@ describe("the backend-version stamp follows IX_HOME at call time", () => {
     expect(readFileSync(join(target, "value.txt"), "utf8")).toBe("external data");
   });
 
-  it("refuses a version stamp under a symlinked IX_HOME ancestor", () => {
+  it("accepts a symlinked IX_HOME boundary and refuses a symlink below it", () => {
     const external = join(home, "external");
+    const nestedTarget = join(home, "nested-target");
     mkdirSync(external, { recursive: true });
+    mkdirSync(nestedTarget, { recursive: true });
     const linkedHome = join(home, "linked-home");
-    symlinkSync(external, linkedHome, process.platform === "win32" ? "junction" : "dir");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(external, linkedHome, linkType);
     process.env.IX_HOME = linkedHome;
 
-    expect(recordBackendRelease("1.2.3", "1.2.3", isNewer)).toBe(false);
-    expect(existsSync(join(external, ".backend-version"))).toBe(false);
+    // ~/.ix may be a symlink (for example to /data/ix); the boundary itself is
+    // trusted and the stamp must work through it.
+    expect(recordBackendRelease("1.2.3", "1.2.3", isNewer)).toBe(true);
+    expect(readFileSync(join(external, ".backend-version"), "utf8").trim()).toBe("1.2.3");
+
+    // A link below the boundary must still be refused.
+    const linkedBelow = join(linkedHome, "nested");
+    symlinkSync(nestedTarget, linkedBelow, linkType);
+    const belowStamp = join(linkedBelow, ".backend-version");
+    expect(getTrackedVersion(belowStamp)).toBe("0.0.0");
+    expect(writeVersionStamp(belowStamp, "9.9.9")).toBe(false);
+    expect(existsSync(join(nestedTarget, ".backend-version"))).toBe(false);
   });
 });
