@@ -1,14 +1,14 @@
 name: Unix install
 
 # Exercise the real POSIX installer against a published release. The release
-# workflow calls this with the exact version just published; workflow_dispatch
-# supports manual verification. PR package validation is performed against the
-# PR-built staging tree by release.yml, not against an unrelated older release.
+# workflow will call this with the exact version just published; workflow_dispatch
+# supports manual verification. PR package validation will be performed against
+# the PR-built staging tree by release.yml, not against an unrelated older release.
 # The backend is intentionally skipped, but download, checksum, extraction,
 # launcher, idempotent re-run and uninstall execute on native Linux/macOS runners.
 # On PRs this installs the latest already-published release, which may predate
-# the runtime being added here. The PR-built package is checked by release.yml;
-# this workflow checks packaged `ix install` only when the tested release has it.
+# the runtime being added here. The PR-built package will be checked by release.yml;
+# this workflow will check packaged `ix install` only when the tested release has it.
 
 on:
   pull_request:
@@ -53,7 +53,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
