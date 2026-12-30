@@ -1,14 +1,10 @@
 // Copyright 2026 Ix Infrastructure Inc.
-// Skipped when doctor.ts lacks assessPlatformInstall/detectWsl (owned by PR #1250).
 
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import * as doctorModule from "../commands/doctor.js";
-const assessPlatformInstall = (doctorModule as any).assessPlatformInstall;
-const detectWsl = (doctorModule as any).detectWsl;
-const hasDoctorExports = typeof assessPlatformInstall === "function" && typeof detectWsl === "function";
+import { assessPlatformInstall, detectWsl } from "../commands/doctor.js";
 
 /**
  * `ix doctor` names the platform and the tree it is running from. On WSL the
@@ -17,7 +13,7 @@ const hasDoctorExports = typeof assessPlatformInstall === "function" && typeof d
  * usually the other one answering.
  */
 
-describe.skipIf(!hasDoctorExports)("detectWsl", () => {
+describe("detectWsl", () => {
   it("is false on a plain Linux or Windows environment", () => {
     expect(detectWsl({ TERM: "xterm" }, () => "Linux version 6.8.0 generic")).toEqual({
       isWsl: false,
@@ -42,7 +38,7 @@ describe.skipIf(!hasDoctorExports)("detectWsl", () => {
   });
 });
 
-describe.skipIf(!hasDoctorExports)("assessPlatformInstall", () => {
+describe("assessPlatformInstall", () => {
   it("names the default install tree and never warns off WSL", () => {
     const result = assessPlatformInstall({ HOME: "/home/me" }, () => null);
     expect(result.ok).toBe(true);
