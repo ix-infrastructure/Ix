@@ -365,6 +365,10 @@ export const ENV_VARS = {
     type: "string", visibility: "internal",
     description: "Set by `ix view start` for the server script it launches: the backend token, kept out of argv",
   },
+  IX_BANNER_DYNAMIC: {
+    type: "flag", default: false, visibility: "internal",
+    description: "Developer preview of a logo edit: re-renders the setup banner from `runtime/render-logo.mjs` and `assets/logo.png`, when both are present, rather than printing the frozen art",
+  },
 } as const satisfies Record<`IX_${string}`, EnvSpec>;
 
 type Registry = typeof ENV_VARS;

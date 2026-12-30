@@ -660,7 +660,7 @@ describe("the default mode: interface changes, confident and untouched dependent
       "Ix: you changed the signature of `beta` (src/lib.js:5).",
       "  was: export function beta(y)",
       "  now: export function beta(y, z)",
-      "2 callers still use the old signature:",
+      "2 callers not edited since:",
       "  src/app.js:3 return beta(1);",
       "  src/lib.js:10 return beta(0);",
     ].join("\n"));
@@ -679,7 +679,7 @@ describe("the default mode: interface changes, confident and untouched dependent
 
   it("lowers the bar with IX_HOOK_MIN_CONFIDENCE", async () => {
     write("src/lib.js", SIGNATURE);
-    expect(context(await runIn({ IX_HOOK_MIN_CONFIDENCE: "0.4" }))).toMatch(/^3 callers still use the old signature:$/m);
+    expect(context(await runIn({ IX_HOOK_MIN_CONFIDENCE: "0.4" }))).toMatch(/^3 callers not edited since:$/m);
   });
 
   it("leaves out a call site the agent already edited, but not one in a file edited elsewhere", async () => {
@@ -687,7 +687,7 @@ describe("the default mode: interface changes, confident and untouched dependent
     write("src/app.js", APP.replace("  return beta(1);", "  return beta(1, 2);"));
     const touched = context(await runIn({}, "s1"));
     expect(touched).not.toMatch(/app\.js/);
-    expect(touched).toMatch(/^1 caller still uses the old signature:\n {2}src\/lib\.js:10/m);
+    expect(touched).toMatch(/^1 caller not edited since:\n {2}src\/lib\.js:10/m);
 
     write("src/app.js", APP.replace("import { beta } from \"./lib.js\";", "import { beta } from \"./lib.js\"; // unrelated"));
     expect(context(await runIn({}, "s2"))).toMatch(/src\/app\.js:3 return beta\(1\);/);
@@ -706,7 +706,7 @@ describe("the default mode: interface changes, confident and untouched dependent
     expect(context(await runIn({}))).toBe([
       "Ix: you changed the declarations of `Color` (src/color.ts:3).",
       "  now: Blue,",
-      "1 user not yet updated:",
+      "1 user not edited since:",
       "  src/paint.ts:2 export const c = Color.Red;",
     ].join("\n"));
     write("src/paint.ts", PAINT.replace("Color.Red", "Color.Blue"));
@@ -730,7 +730,7 @@ describe("the default mode: interface changes, confident and untouched dependent
     expect(loadState(statePath("s1", repo, { IX_HOOK_STATE_DIR: stateDir })).editedFiles).toEqual([join(repo, "src/app.js")]);
     write("src/lib.js", SIGNATURE);
     const out = context(await runPostEditHook(editOf("src/lib.js", LIB2, SIGNATURE, 5), env, noGit));
-    expect(out).toMatch(/^1 caller still uses the old signature:\n {2}src\/lib\.js:10/m);
+    expect(out).toMatch(/^1 caller not edited since:\n {2}src\/lib\.js:10/m);
     expect(out).not.toMatch(/app\.js/);
   });
 
@@ -767,7 +767,7 @@ describe("the default mode: interface changes, confident and untouched dependent
     expect(estimateTokens(text)).toBeLessThanOrEqual(300);
     expect(text).not.toMatch(/was:|now:/);
     for (const n of ["one", "two", "three"]) expect(text).toContain(`Ix: you changed the signature of \`${n}\``);
-    expect(text).toMatch(/of 5 callers still use the old signature:/);
+    expect(text).toMatch(/of 5 callers not edited since:/);
     expect(outcome.reported).toHaveLength(3);
     expect(outcome.complete).toBe(true);
     // With room to spare, was/now stays.
@@ -812,9 +812,10 @@ describe("the default mode: interface changes, confident and untouched dependent
         "Ix: you changed the signature of `beta` (src/lib.js:5).",
         "  was: export function beta(y)",
         "  now: export function beta(y, z)",
-        "2 callers still use the old signature:",
+        "2 callers not edited since:",
         "  src/app.js:3 return beta(1);",
         "  src/lib.js:10 return beta(0);",
+        "1 caller in a test file is not shown.",
         LINE,
       ].join("\n"));
       expect(lines(out)).toHaveLength(1);
@@ -856,9 +857,9 @@ describe("the default mode: interface changes, confident and untouched dependent
       expect(context(await runIn({}, "s1b", withTests(0.5, "d-beta")))).toBe(LINE);
       write("package.json", JSON.stringify({ scripts: { test: "make test" } }));
       expect(await runIn({}, "s2", withTests(0.9, "d-beta"))).toBeUndefined();
-      // And the report without a test line is the report as before.
+      // And the report without a test line ends with the count of test callers.
       write("src/lib.js", SIGNATURE);
-      expect(context(await runIn({}, "s3", withTests(0.9, "d-beta")))).toMatch(/src\/lib\.js:10 return beta\(0\);$/);
+      expect(context(await runIn({}, "s3", withTests(0.9, "d-beta")))).toMatch(/src\/lib\.js:10 return beta\(0\);\n1 caller in a test file is not shown\.$/);
     });
 
     it("ends the IX_HOOK_REPORT=all report too", async () => {
@@ -887,7 +888,7 @@ describe("the default mode: interface changes, confident and untouched dependent
       expect(estimateTokens(out)).toBeLessThanOrEqual(300);
       expect(out.split("\n").at(-1)).toBe(LINE);
       expect(lines(out)).toHaveLength(1);
-      expect(out).toMatch(/of 5 callers still use the old signature:/);
+      expect(out).toMatch(/of 5 callers not edited since:/);
     });
   });
 });

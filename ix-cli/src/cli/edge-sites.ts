@@ -306,11 +306,15 @@ function toSite(path: string, lines: string[], hits: number[]): EdgeSite | undef
   };
 }
 
+interface Scope {
+  name: string;
+  kind?: string;
+  lineStart?: number;
+  lineEnd?: number;
+}
+
 /** Uses of `name` inside the scope of an entity, the scope re-anchored to the file on disk. */
-function usesInScope(
-  lines: string[], name: string,
-  scope: { name: string; kind?: string; lineStart?: number; lineEnd?: number },
-): number[] {
+function usesInScope(lines: string[], name: string, scope: Scope): number[] {
   if ((scope.kind ?? "").toLowerCase() === "file" || scope.lineStart === undefined) {
     return findUses(lines, name, 1, lines.length);
   }
@@ -318,6 +322,68 @@ function usesInScope(
   const inside = findUses(lines, name, span.start, span.end);
   if (inside.length > 0 || span.anchored) return inside;
   return findUses(lines, name, span.start - SPAN_SLACK, span.end + SPAN_SLACK);
+}
+
+/** One use of a symbol: a single line of a caller, unlike {@link EdgeSite}, which stands for all of them. */
+export interface UseSite {
+  line: number;
+  snippet: string;
+}
+
+export function useSite(lines: string[], line: number): UseSite {
+  return { line, snippet: snippetAt(lines, line - 1) };
+}
+
+/**
+ * Every line of a caller that uses the target, where {@link findEdgeSite}
+ * gives the first: the calls, or bare uses when nothing there calls it.
+ * Undefined when the caller's file cannot be read.
+ */
+export function callerUses(row: any, target: EdgeTarget, files: SourceFiles): { path: string; lines: string[]; uses: number[] } | undefined {
+  const caller = callerScope(row, files);
+  return caller && { path: caller.path, lines: caller.lines, uses: usesInScope(caller.lines, bareName(target.name), caller.scope) };
+}
+
+/**
+ * The lines of a caller that hand the target on instead of calling it:
+ * `rows.map(parse)`, `{ parse }`. Whoever receives it decides which arguments
+ * it gets. Import statements do not count.
+ */
+export function callerValueUses(row: any, target: EdgeTarget, files: SourceFiles): number[] {
+  const caller = callerScope(row, files);
+  if (!caller) return [];
+  const { lines, scope } = caller;
+  if ((scope.kind ?? "").toLowerCase() === "file" || scope.lineStart === undefined) return valueUses(lines, bareName(target.name));
+  const span = anchorSpan(lines, bareName(scope.name), scope.lineStart, scope.lineEnd);
+  const slack = span.anchored ? 0 : SPAN_SLACK;
+  return valueUses(lines, bareName(target.name), span.start - slack, span.end + slack);
+}
+
+function callerScope(row: any, files: SourceFiles): { path: string; lines: string[]; scope: Scope } | undefined {
+  const name: string = row?.name || row?.attrs?.name || "";
+  const loc = rowLocation(row);
+  const lines = files.lines(loc.path);
+  if (!name || !lines || !loc.path) return undefined;
+  return { path: loc.path, lines, scope: { name, kind: row?.kind, lineStart: loc.lineStart, lineEnd: loc.lineEnd } };
+}
+
+/** Lines in [from, to] where `name` appears as a value: not called, declared or imported there. */
+export function valueUses(lines: string[], name: string, from = 1, to = lines.length): number[] {
+  const n = escapeRegExp(name);
+  const value = new RegExp(`(?<![\\w$])${n}(?![\\w$])(?!\\s*(?:<[^()]*>)?\\s*\\()`);
+  const def = keywordDeclRe(name);
+  const out: number[] = [];
+  let inImport = false;
+  for (let l = 1; l <= Math.min(to, lines.length); l++) {
+    const text = lines[l - 1];
+    // `import {` with its names on the lines below, up to the closing brace.
+    if (inImport) { inImport = !text.includes("}"); continue; }
+    if (/^\s*(?:import|export)\b[^'"{=(]*\{[^}]*$/.test(text)) { inImport = true; continue; }
+    if (l < from || !text.includes(name) || COMMENT_ONLY.test(text) || /^\s*export\s*\{/.test(text) || IMPORT_LINE.test(text) || def.test(text)) continue;
+    const code = text.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, "''").replace(/\s\/\/.*$/, "");
+    if (value.test(code)) out.push(l);
+  }
+  return out;
 }
 
 /**
