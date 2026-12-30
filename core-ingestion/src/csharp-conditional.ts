@@ -21,7 +21,7 @@
 interface Span { start: number; end: number }
 
 /** A branch read on its own: its offsets, and its first and last lines (1-based). */
-export interface SkippedBranch extends Span { startLine: number; endLine: number }
+export interface SkippedBranch extends Span { startLine: number; endLine: number; /** For a branch that does not parse: where its group is in the main parse. */ around?: any }
 
 /** A query match. `branch` is set when it was read from a branch the main parse did not read. */
 export interface ConditionalMatch { pattern: number; captures: any[]; branch?: SkippedBranch }
@@ -145,6 +145,11 @@ interface Target { group: Group; index: number }
 // Lines end, and directives are indented, with whatever the grammar's scanner accepts.
 const LINE_BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/g;
 const DIRECTIVE = /(?<=^|[\n\r\u0085\u2028\u2029])[^\S\n\r\u0085\u2028\u2029]*#[^\S\n\r\u0085\u2028\u2029]*(if|elif|else|endif)\b([^\n\r\u0085\u2028\u2029]*)/g;
+
+/** Comments and directives. */
+const NOT_CODE = /\/\*[^]*?\*\/|\/\/[^\n\r\u0085\u2028\u2029]*|(?<=^|[\n\r\u0085\u2028\u2029])[^\S\n\r\u0085\u2028\u2029]*#[^\n\r\u0085\u2028\u2029]*/g;
+
+const isBalanced = (text: string): boolean => text.split('{').length === text.split('}').length;
 
 const lineStart = (text: string, index: number): number => {
   let start = index;
@@ -319,10 +324,13 @@ export function readConditionalCode(
   };
   const requirementsOf = (chain: Target[]): Requirement[] => chain.flatMap(({ group, index }) =>
     group.branches.slice(0, index + 1).map(({ condition }, i) => ({ condition, value: i === index })));
-  const hasCode = (branch: Span): boolean => source.slice(branch.start, branch.end).trim() !== '';
+  const hasCode = (branch: Span): boolean => source.slice(branch.start, branch.end).replace(NOT_CODE, '').trim() !== '';
 
-  /** As many of `targets` as one configuration can have on together, and that configuration. */
-  const combine = (targets: Target[]): { taken: Target[]; symbols: Symbols; forced: Map<Group, number> } => {
+  /**
+   * As many of `targets` as one configuration can have on together, and that
+   * configuration. `real`: leave out what no build has, like `#if false`.
+   */
+  const combine = (targets: Target[], real = false): { taken: Target[]; symbols: Symbols; forced: Map<Group, number> } => {
     const taken: Target[] = [];
     const symbols = new Map<string, boolean>();
     const forced = new Map<Group, number>();
@@ -331,7 +339,7 @@ export function readConditionalCode(
       if (chain.some(({ group, index }) => (forced.get(group) ?? index) !== index)) continue;
       const solved = solve(requirementsOf(chain), symbols);
       // `#else` of `#if true`: no build has it, but it is still code to read.
-      if (!solved && taken.length > 0) continue;
+      if (!solved && (real || taken.length > 0)) continue;
       taken.push(target);
       for (const { group, index } of chain) forced.set(group, index);
       if (!solved) break;
@@ -375,20 +383,28 @@ export function readConditionalCode(
   };
   // Without its `#endif`, a skipped branch takes the rest of the file with it.
   if (groups.some(group => group.unfinished && group.branches.length > 1)) consider(new Map(), new Map(), Infinity);
-  // An empty first branch says nothing: `#if A`, `#else`, `class C {`, `#endif`
-  // would leave the members of `C` outside any class.
-  const silent = groups
+  // The first branches can contradict each other (`#if A` and `#if !A`), or say
+  // nothing: `#if A`, `#else`, `class C {`, `#endif` would leave the members of
+  // `C` outside any class. A build that can exist is the better one to trust.
+  const preferred = groups
     .map(group => ({ group, index: group.branches.findIndex(hasCode) }))
-    .filter(({ index }) => index > 0);
-  if (silent.length > 0 && hasTime()) {
-    const { symbols, forced } = combine(silent);
+    .filter(({ index }) => index !== -1)
+    .sort((a, b) => a.group.start - b.group.start);
+  const { taken: agreed, symbols, forced } = combine(preferred, true);
+  if ((agreed.length < preferred.length || preferred.some(({ index }) => index > 0)) && hasTime()) {
     consider(symbols, forced, fewest);
   }
-  // The first branches of `#if A` and `#if !A` make a file nobody builds.
   if (fewest > 0) {
-    const names = new Set(groups.flatMap(g => g.branches.flatMap(b => [...symbolsOf(b.condition)])));
-    for (const value of [true, false]) {
-      if (fewest > 0 && hasTime()) consider(new Map([...names].map(name => [name, value])), new Map(), fewest - 1);
+    const namesIn = (some: Group[]): string[] =>
+      [...new Set(some.flatMap(g => g.branches.flatMap(b => [...symbolsOf(b.condition)])))];
+    const names = namesIn(groups);
+    const builds: Symbols[] = [true, false].map(value => new Map(names.map(name => [name, value])));
+    // `#if NET48` and `#if NET8_0` can each open the same method: one at a time.
+    for (const only of namesIn(groups.filter(g => g.branches.some(b => !isBalanced(source.slice(b.start, b.end)))))) {
+      builds.push(new Map(names.map(name => [name, name === only])));
+    }
+    for (const build of builds) {
+      if (fewest > 0 && hasTime()) consider(build, new Map(), fewest - 1);
     }
   }
   if (best) {
@@ -412,6 +428,12 @@ export function readConditionalCode(
     .map((_, index) => ({ group, index }))
     .filter(({ index }) => index !== group.main && hasCode(group.branches[index]));
 
+  const allNames = new Set(groups.flatMap(g => g.branches.flatMap(b => [...symbolsOf(b.condition)])));
+
+  /** Groups whose branch in the main parse opens or closes something outside it. */
+  const lopsided = groups.filter(({ main, branches }) =>
+    main !== -1 && !isBalanced(source.slice(branches[main].start, branches[main].end)));
+
   /** Branches to read. Only those in one batch may share a parse. */
   const batches = [groups.flatMap(unreadOf)];
   const add = (batch: Target[]): void => { if (batch.length > 0) batches.push(batch); };
@@ -430,12 +452,20 @@ export function readConditionalCode(
     let { text } = configure(symbols, forced);
     let tree = parse(text);
     let errors = errorsOf(tree);
-    if (isBroken(errors) && hasTime()) {
-      // The configuration may have turned on a branch elsewhere that is not
-      // code. Try with every other group as the main parse has it.
-      const other = configure(new Map(), forced).text;
-      const otherTree = other === text ? tree : parse(other);
-      const otherErrors = other === text ? errors : errorsOf(otherTree);
+    // The configuration may have turned on a branch elsewhere that is not code
+    // or does not go with these. Try with every other group as the main parse
+    // has it. If that has one on with braces of its own to match, such as another
+    // way to open the same method, try with every other symbol off.
+    const others = [() => configure(new Map(), forced).text];
+    if (lopsided.some(group => !forced.has(group))) {
+      others.push(() => configure(new Map([...allNames].map(name => [name, symbols.get(name) ?? false])), forced).text);
+    }
+    for (const build of others) {
+      if (!isBroken(errors) || !hasTime()) break;
+      const other = build();
+      if (other === text) continue;
+      const otherTree = parse(other);
+      const otherErrors = errorsOf(otherTree);
       if (otherErrors.length < errors.length) {
         text = other;
         tree = otherTree;
@@ -450,11 +480,14 @@ export function readConditionalCode(
       continue;
     }
 
-    if (isBroken(errors)) clean = false;
+    const broken = isBroken(errors);
+    if (broken) clean = false;
     const branches = targets
       .map(target => ({ target, ...target.group.branches[target.index] }))
       .map(({ target, start, end }) => ({
-        target, start, end, startLine: lineOf(start), endLine: lineOf(end - 1), broken: touches(errors, { start, end }),
+        target, start, end,
+        around: broken ? mainRoot.descendantForIndex(target.group.start, target.group.end) : undefined,
+        startLine: lineOf(start), endLine: lineOf(end - 1), broken: touches(errors, { start, end }),
       }))
       .sort((a, b) => a.start - b.start);
     const starts = branches.map(branch => branch.start);
@@ -476,6 +509,7 @@ export function readConditionalCode(
       return branch && at < branch.end ? branch.target : null;
     });
     groups.push(...found);
+    for (const { branches: inner } of found) for (const b of inner) for (const name of symbolsOf(b.condition)) allNames.add(name);
     add(found.flatMap(unreadOf));
   }
   return { matches, clean: clean && mainClean };

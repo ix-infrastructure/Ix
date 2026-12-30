@@ -424,7 +424,7 @@ describe('C# conditional compilation', () => {
   it('puts the declaration that spans the shared code first', () => {
     const source = `#if !A\nclass C : X {\n#else\nclass C : Y {\n#endif\nvoid M() { Go(); }\n#if A\n}\n#endif\n#if !A\n}\n#endif\n`;
     const { entities, chunks } = parseSource(source);
-    expect(entities.filter(entity => entity.name === 'C').map(entity => [entity.lineStart, entity.lineEnd])[0]).toEqual([4, 8]);
+    expect(entities.filter(entity => entity.name === 'C').map(entity => [entity.lineStart, entity.lineEnd])[0]).toEqual([2, 11]);
     const starts = chunks.map(chunk => chunk.startByte);
     expect(starts).toEqual([...starts].sort((a, b) => a - b));
   });
@@ -463,5 +463,31 @@ describe('C# conditional compilation', () => {
       expect(parsed?.entities.some(entity => entity.name === 'C')).toBe(true);
       expect(parsed?.hasParseErrors).toBe(true);
     }
+  });
+
+  it('keeps the class when unrelated symbols each open the same method', () => {
+    const source = 'class C {\nvoid Z() { }\n#if NET472\nvoid F(int a) {\n#endif\n#if NET6_0\nvoid G(string a) {\n#endif\nBody();\n}\nvoid H() { Cc(); }\n}\n';
+    expect(names(source).sort()).toEqual(['class C', 'method C.F', 'method C.G', 'method C.H', 'method C.Z']);
+    expect(edges(source, 'CALLS')).toContain('C.H -> Cc');
+  });
+
+  it('does not trust first branches that contradict each other, even without errors', () => {
+    // One brace too many and one too few cancel out.
+    const source = `class T {\n${either('', 'class Shim {').replaceAll('A', 'B')}void M0() { }\n#if !B\n}\n#endif\nvoid M2() {\n#if !A\nlock (x) {\n#else\nK2();\n#endif\nQ2();\n#if A\nW2();\n#else\n}\n#endif\n}\nvoid Last() { }\n}\n`;
+    expect(names(source)).toEqual(['class T', 'class T.Shim', 'method Shim.M0', 'method T.M2', 'method T.Last']);
+    expect(edges(source, 'CALLS').sort()).toEqual(['T.M2 -> K2', 'T.M2 -> Q2', 'T.M2 -> W2']);
+  });
+
+  it('keeps the class of methods in a branch that is only half typed', () => {
+    const source = `class C {\nvoid A0() { }\n${either('void F() { Aa(); }', 'void G() { Bb(); }\nvoid G2() { Dd(); if (x) {')}void H() { Cc(); }\n}\n`;
+    expect(names(source)).toContain('method C.G');
+    expect(edges(source, 'CALLS')).toContain('C.G -> Bb');
+    expect(edges(source, 'CALLS').filter(edge => edge.endsWith('-> Dd') && !edge.startsWith('C'))).toEqual([]);
+  });
+
+  it('treats a branch with only comments and directives as empty', () => {
+    const source = `${either('// nothing here\n#pragma warning disable 1\n/* or\nhere */', 'class Foo {')}void M() { Aa(); }\n#if !A\n}\n#endif\n`;
+    expect(names(source)).toEqual(['class Foo', 'method Foo.M']);
+    expect(edges(source, 'CALLS')).toEqual(['Foo.M -> Aa']);
   });
 });

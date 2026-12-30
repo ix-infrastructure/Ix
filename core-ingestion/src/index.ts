@@ -4235,7 +4235,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // In a skipped C# branch the tree says it: by line, `#else class B {`
         // would sit inside the `#if class A {` it is the alternative to.
         const enclosing = branch
-          ? enclosingCSharpType(defNode, name)
+          ? enclosingCSharpType(defNode, name, branch.around)
           : findEnclosing(classRanges, lineStart, name);
         const receiverCapture = match.captures.find((c: any) => c.name === 'receiver.type');
         // heritageClassCapture is set by the Go interface method query, where @heritage.class
@@ -4719,7 +4719,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // (e.g. calls in val/lazy val body at class level) before falling back to file.
         const callLine = callName.node.startPosition.row + 1;
         const caller = (match.branch
-          ? enclosingCSharpDefinition(callName.node) ?? enclosingCSharpType(callName.node, '')
+          ? enclosingCSharpDefinition(callName.node, match.branch.around) ?? enclosingCSharpType(callName.node, '', match.branch.around)
           : findEnclosingDefinition(entities, callLine) ?? findEnclosing(classRanges, callLine, ''))
           ?? fileName;
 
@@ -4989,7 +4989,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // point back to the actual caller. Fall back to class, then file.
         const refLine = refType.node.startPosition.row + 1;
         const src = (match.branch
-          ? enclosingCSharpDefinition(refType.node) ?? enclosingCSharpType(refType.node, typeName)
+          ? enclosingCSharpDefinition(refType.node, match.branch.around) ?? enclosingCSharpType(refType.node, typeName, match.branch.around)
           : findEnclosingDefinition(entities, refLine) ?? findEnclosing(classRanges, refLine, typeName))
           ?? fileName;
 
@@ -7882,14 +7882,18 @@ const CSHARP_TYPE_DECLARATIONS = new Set([
   'delegate_declaration',
 ]);
 
-/** The innermost C# type declared around `node`, other than one called `excludeName`. */
-function enclosingCSharpType(node: any, excludeName: string): string | null {
+/**
+ * The innermost C# type declared around `node`, other than one called
+ * `excludeName`. Broken code can lose what is around it: `fallback` is a node of
+ * another parse, in the same place, to ask instead.
+ */
+function enclosingCSharpType(node: any, excludeName: string, fallback?: any): string | null {
   for (let parent = node.parent; parent; parent = parent.parent) {
     if (!CSHARP_TYPE_DECLARATIONS.has(parent.type)) continue;
     const name = parent.childForFieldName('name')?.text;
     if (name && name !== excludeName) return name;
   }
-  return null;
+  return fallback ? enclosingCSharpType(fallback, excludeName) : null;
 }
 
 const CSHARP_MEMBER_DECLARATIONS = new Set([
@@ -7897,15 +7901,15 @@ const CSHARP_MEMBER_DECLARATIONS = new Set([
 ]);
 
 /** The innermost C# member declared around `node`, named as findEnclosingDefinition names it. */
-function enclosingCSharpDefinition(node: any): string | null {
+function enclosingCSharpDefinition(node: any, fallback?: any): string | null {
   for (let parent = node.parent; parent; parent = parent.parent) {
     if (!CSHARP_MEMBER_DECLARATIONS.has(parent.type)) continue;
     const name = parent.childForFieldName('name')?.text;
     if (!name) continue;
-    const type = enclosingCSharpType(parent, name);
+    const type = enclosingCSharpType(parent, name, fallback);
     return type ? `${type}.${name}` : name;
   }
-  return null;
+  return fallback ? enclosingCSharpDefinition(fallback) : null;
 }
 
 /**
