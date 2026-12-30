@@ -119,6 +119,16 @@ function Test-IxHomeSecurity($path) {
     }
 }
 
+function Test-IxLegacyLauncher($content) {
+    $normalized = $content -replace "`r`n", "`n"
+    # Windows installers 0.7.0 through 0.8.x pointed at a version-nested
+    # cli\ix-<version>-windows-amd64\ix.cmd. 0.9.0 through 0.9.1 used the flat
+    # cli\ix.cmd path. Accept only those exact two-line launchers.
+    if ($normalized -match '^@echo off\n"%~dp0\.\.\\cli\\ix-[0-9][0-9A-Za-z.+-]*-windows-amd64\\ix\.cmd" %\*\n?$') { return $true }
+    if ($normalized -match '^@echo off\n"%~dp0\.\.\\cli\\ix\.cmd" %\*\n?$') { return $true }
+    return $false
+}
+
 function Test-IxLauncher($path) {
     if (Test-IxReparsePoint $path) { return $false }
     try {
@@ -126,6 +136,7 @@ function Test-IxLauncher($path) {
     } catch {
         return $false
     }
+    if (Test-IxLegacyLauncher $content) { return $true }
     # Current launchers carry an explicit marker. Accept the exact recovery
     # sentence emitted by the previous installer as a legacy ownership
     # signature so existing installations remain upgradeable/removable.
@@ -277,6 +288,8 @@ if (Test-Path -LiteralPath $ComposeFile -PathType Leaf) {
                 & docker compose -f $ComposeFile down -v 2>&1 | ForEach-Object { "$_" } | Out-Null
             }
             $dockerExit = $LASTEXITCODE
+        } catch {
+            $dockerExit = 1
         } finally {
             $ErrorActionPreference = $prevEap
         }

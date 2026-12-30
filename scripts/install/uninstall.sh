@@ -57,6 +57,20 @@ is_ix_launcher() {
       esac
     fi
   fi
+  # Git Bash installers 0.4.9 through 0.8.1 pointed at a version-nested
+  # directory. Accept that exact shape, with a version-only middle component.
+  legacy_prefix="exec node \"$INSTALL_DIR/ix-"
+  legacy_suffix="-windows-amd64/cli/dist/cli/main.js\" \"\$@\""
+  case "$body" in
+    "$legacy_prefix"*"$legacy_suffix")
+      legacy_version=${body#"$legacy_prefix"}
+      legacy_version=${legacy_version%"$legacy_suffix"}
+      case "$legacy_version" in
+        ''|*[!0-9A-Za-z.+-]*) ;;
+        [0-9]*) return 0 ;;
+      esac
+      ;;
+  esac
   return 1
 }
 
