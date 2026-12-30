@@ -526,4 +526,33 @@ describe('C# conditional compilation', () => {
     expect(names(source)).toEqual(names(body));
     expect(edges(source, 'CALLS')).toEqual(edges(body, 'CALLS'));
   });
+
+  it('chooses among groups inside a skipped branch as it does in the file', () => {
+    const opposite = '#if A\nclass C { }\n#else\nclass D2 {\n#if X\nvoid G(int a) {\n#endif\n#if !X\nvoid H(string a) {\n#endif\nK1();\n}\nvoid N() { K6(); }\n}\n#endif\n';
+    expect(names(opposite).sort()).toEqual(['class C', 'class D2', 'method D2.G', 'method D2.H', 'method D2.N']);
+    const empty = `#if A\nclass F { }\n#else\n${either('', 'class Foo {').replaceAll('A', 'B')}void M() { K1(); }\n${either('', '}').replaceAll('A', 'B')}#endif\n`;
+    expect(names(empty)).toEqual(['class F', 'class Foo', 'method Foo.M']);
+    expect(edges(empty, 'CALLS')).toEqual(['Foo.M -> K1']);
+  });
+
+  it('gives a call in nested branches to the method that is there with it', () => {
+    const source = '#if !A\n#else\nclass T1 {\n#endif\n#if !A\nclass T2 {\n#endif\n#if !B\nvoid M3(int a) {\n#endif\n#if !(!B)\nvoid M4(string a) {\n#endif\n#if !(A && D)\nK5();\n#else\n#if B\nK7();\n#endif\n#endif\n}\n}\n';
+    expect(edges(source, 'CALLS').filter(edge => edge.endsWith('-> K7'))).toEqual(['T1.M4 -> K7']);
+  });
+
+  it('keeps every #else when an error has nothing to do with the symbols', () => {
+    const groups = Array.from({ length: 200 }, (_, i) => `#if S${i}\nvoid F${i}() {\n#else\nvoid G${i}() {\n#endif\nGo();\n}\n`).join('');
+    let seconds = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => ++seconds * 1000);
+    const parsed = parseFile('/repo/src/Symbols.cs', `class C {\n${groups}void Z() { Go(; }\n}\n`, { budgetMs: 100_000 });
+    clock.mockRestore();
+    expect(parsed?.entities.filter(entity => /^G\d+$/.test(entity.name))).toHaveLength(200);
+  });
+
+  it('survives many conditions that cannot be solved', () => {
+    const never = `${Array.from({ length: 28 }, (_, i) => `(S${i} || T${i})`).join(' && ')} && !(${Array.from({ length: 28 }, (_, i) => `(S${i} || T${i})`).join(' && ')})`;
+    const groups = Array.from({ length: 600 }, (_, i) => `#if ${never}\nvoid F${i}() { }\n#else\nvoid G${i}() { }\n#endif\n`).join('');
+    const parsed = parseFile('/repo/src/Never.cs', `class C {\n${groups}}\n`);
+    expect(parsed?.entities.filter(entity => /^F\d+$/.test(entity.name))).toHaveLength(600);
+  }, 30_000);
 });

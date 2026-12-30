@@ -113,7 +113,7 @@ function* symbolsOf(condition: Condition): Generator<string> {
 interface Requirement { condition: Condition; value: boolean }
 
 /** Adds to `symbols` so that every requirement holds. When it finds no way, says so and adds nothing. */
-function solve(requirements: Requirement[], symbols: Map<string, boolean>, budget = { steps: 2000 }): boolean {
+function solve(requirements: Requirement[], symbols: Map<string, boolean>, budget: { steps: number }): boolean {
   let open: Condition | undefined;
   for (const { condition, value } of requirements) {
     const actual = evaluate(condition, symbols);
@@ -152,7 +152,7 @@ const LINE_BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/g;
 const DIRECTIVE = /(?<=^|[\n\r\u0085\u2028\u2029])[^\S\n\r\u0085\u2028\u2029]*#[^\S\n\r\u0085\u2028\u2029]*(if|elif|else|endif)\b([^\n\r\u0085\u2028\u2029]*)/g;
 
 /** Comments and directives. */
-const NOT_CODE = /\/\*[^]*?\*\/|\/\/[^\n\r\u0085\u2028\u2029]*|(?<=^|[\n\r\u0085\u2028\u2029])[^\S\n\r\u0085\u2028\u2029]*#[^\n\r\u0085\u2028\u2029]*/g;
+const NOT_CODE = /\/\*[^]*?(?:\*\/|$)|\/\/[^\n\r\u0085\u2028\u2029]*|(?<=^|[\n\r\u0085\u2028\u2029])[^\S\n\r\u0085\u2028\u2029]*#[^\n\r\u0085\u2028\u2029]*/g;
 
 const isBalanced = (text: string): boolean => text.split('{').length === text.split('}').length;
 
@@ -353,6 +353,9 @@ export function readConditionalCode(
     group.branches.slice(0, index + 1).map(({ condition }, i) => ({ condition, value: i === index })));
   const hasCode = (branch: Span): boolean => source.slice(branch.start, branch.end).replace(NOT_CODE, '').trim() !== '';
 
+  // For all conditions together; a file can have many that cannot be solved.
+  let steps = 100_000;
+
   /**
    * As many of `targets` as one configuration can have on together, and that
    * configuration. `real`: leave out what no build has, like `#if false`.
@@ -364,7 +367,10 @@ export function readConditionalCode(
     for (const target of targets) {
       const chain = chainOf(target);
       if (chain.some(({ group, index }) => (forced.get(group) ?? index) !== index)) continue;
-      const solved = solve(requirementsOf(chain), symbols);
+      const budget = { steps: Math.min(2000, steps) };
+      const allowed = budget.steps;
+      const solved = solve(requirementsOf(chain), symbols, budget);
+      steps -= allowed - Math.max(0, budget.steps);
       // `#else` of `#if true`: no build has it, but it is still code to read.
       if (!solved && (real || taken.length > 0)) continue;
       taken.push(target);
@@ -398,13 +404,10 @@ export function readConditionalCode(
   // The file's own parse takes the first branch of every group. That can be a
   // poor choice of what to trust for the code around them.
   let fewest = errorsOf(root).length;
-  const codeIn = (text: string): number => text.replace(NOT_CODE, '').replace(/\s+/g, '').length;
   let mainText = configure(new Map(), new Map()).text;
   let best: { text: string; chosen: Map<Group, number> } | undefined;
   const consider = (symbols: Symbols, forced: Map<Group, number>, most: number): void => {
     const build = configure(symbols, forced);
-    // Nothing has no errors: leaving the code out is not a better way to read it.
-    if (codeIn(build.text) < codeIn(mainText) / 2) return;
     const candidate = parse(build.text);
     const errors = errorsOf(candidate).length;
     if (errors > most) return;
@@ -414,10 +417,10 @@ export function readConditionalCode(
     mainRoot = candidate;
   };
   // Without its `#endif`, a skipped branch takes the rest of the file with it.
-  if (groups.some(group => group.unfinished && group.branches.length > 1)) consider(new Map(), new Map(), Infinity);
+  if (groups.some(group => group.unfinished && group.branches.length > 1) && hasTime()) consider(new Map(), new Map(), Infinity);
   // The `#endif` that is missing can be that of a group further in: its last
   // branch then has the rest of the file.
-  if (fewest > 0 && groups.some(group => group.unfinished)) {
+  if (fewest > 0 && groups.some(group => group.unfinished) && hasTime()) {
     consider(new Map(), new Map(groups.map(group => [group, group.unfinished ? 0 : group.branches.length - 1])), fewest - 1);
   }
   // The first branches can contradict each other (`#if A` and `#if !A`), or say
@@ -437,11 +440,17 @@ export function readConditionalCode(
     const names = namesIn(groups);
     const builds: Symbols[] = [true, false].map(value => new Map(names.map(name => [name, value])));
     // `#if NET48` and `#if NET8_0` can each open the same method: one at a time.
-    for (const only of namesIn(groups.filter(g => g.branches.some(b => !isBalanced(source.slice(b.start, b.end)))))) {
+    // Not for ever: the error can be one that no build is without.
+    const suspects = namesIn(groups.filter(g => g.branches.some(b => !isBalanced(source.slice(b.start, b.end)))));
+    for (const only of suspects.slice(0, 8)) {
       builds.push(new Map(names.map(name => [name, name === only])));
     }
+    const codeIn = (text: string): number => text.replace(NOT_CODE, '').replace(/\s+/g, '').length;
+    const enough = codeIn(mainText) / 2;
     for (const build of builds) {
-      if (fewest > 0 && hasTime()) consider(build, new Map(), fewest - 1);
+      if (fewest === 0 || !hasTime()) break;
+      // Nothing has no errors: leaving the code out is no better way to read it.
+      if (codeIn(configure(build, new Map()).text) >= enough) consider(build, new Map(), fewest - 1);
     }
   }
   if (best) {
@@ -497,12 +506,65 @@ export function readConditionalCode(
     if (lopsided.some(group => !forced.has(group))) {
       others.push(() => configure(new Map([...allNames].map(name => [name, symbols.get(name) ?? false])), forced).text);
     }
+    // Groups in these branches are not known until now, so their first branches
+    // were read together. As in the main parse, that need not be the best choice.
+    const known = groups;
+    let nested: Group[] = [];
+    const holders = targets.map(target => ({ target, ...target.group.branches[target.index] }))
+      .sort((a, b) => a.start - b.start);
+    const holderStarts = holders.map(holder => holder.start);
+    const holderOf = (at: number): Target | null => {
+      const holder = holders[lastAtOrBefore(holderStarts, at)];
+      if (!holder || at >= holder.end) return null;
+      let innermost = holder.target;
+      for (const group of nested) {
+        if (group.main === -1 || !within(group.branches[group.main], at)) continue;
+        if (innermost === holder.target || group.start > innermost.group.start) innermost = { group, index: group.main };
+      }
+      return innermost;
+    };
+    let decided = symbols;
+    const readNested = (): void => {
+      for (;;) {
+        const found = findGroups(text, tree, holderOf);
+        if (found.length === 0) return;
+        nested = nested.concat(found);
+        groups = known.concat(nested);
+        if (!hasTime()) return;
+        const preferred = nested
+          .map(group => ({ group, index: group.branches.findIndex(hasCode) }))
+          .filter(({ index }) => index !== -1)
+          .sort((a, b) => a.group.start - b.group.start);
+        const wanted = [...targets, ...preferred];
+        const build = combine(wanted);
+        // Nothing to do when they go together, and say nothing new about the rest.
+        if (build.taken.length === wanted.length && preferred.every(({ index }) => index === 0)
+          && [...build.symbols].every(([name, value]) => decided.get(name) === value)) return;
+        decided = build.symbols;
+        const { text: better, chosen } = configure(build.symbols, build.forced);
+        const betterTree = parse(better);
+        const betterErrors = errorsOf(betterTree);
+        if (betterErrors.length > errors.length) return;
+        text = better;
+        tree = betterTree;
+        errors = betterErrors;
+        for (const group of nested) group.main = chosen.get(group)!;
+        // A group inside a branch this leaves out is found again when that is read.
+        const read = new Set(nested);
+        nested = nested.filter(({ outer }) => !outer
+          || chainOf(outer).every(({ group, index }) => !read.has(group) || group.main === index));
+        groups = known.concat(nested);
+      }
+    };
+    readNested();
     // Errors that stay inside the branches that have them do no harm elsewhere.
     const isContained = (errors: SyntaxError[]): boolean => !spans.some(span => spills(errors, span))
       && errors.every(error => !mainClean || spans.some(span => touches([error], span)));
     for (const build of others) {
       if (isContained(errors) || !hasTime()) break;
+      groups = known;
       const other = build();
+      groups = known.concat(nested);
       if (other === text) continue;
       const otherTree = parse(other);
       const otherErrors = errorsOf(otherTree);
@@ -510,9 +572,13 @@ export function readConditionalCode(
         text = other;
         tree = otherTree;
         errors = otherErrors;
+        nested = [];
+        decided = new Map();
+        readNested();
       }
     }
     if (!isContained(errors) && targets.length > 1 && hasTime()) {
+      groups = known;
       // One branch that is not code must not spoil what the others say. Those
       // without errors are likely fine together; halving finds the bad ones.
       const suspects = targets.filter((_, i) => touches(errors, spans[i]));
@@ -553,14 +619,8 @@ export function readConditionalCode(
         break;
       }
     }
-    // Groups inside these branches: their first branch has now been read.
-    const found = findGroups(text, tree, at => {
-      const branch = branches[lastAtOrBefore(starts, at)];
-      return branch && at < branch.end ? branch.target : null;
-    });
-    groups.push(...found);
-    for (const { branches: inner } of found) for (const b of inner) for (const name of symbolsOf(b.condition)) allNames.add(name);
-    add(found.flatMap(unreadOf));
+    for (const name of nested.flatMap(g => g.branches.flatMap(b => [...symbolsOf(b.condition)]))) allNames.add(name);
+    add(nested.flatMap(unreadOf));
   }
   return { matches, clean: clean && mainClean };
 }
