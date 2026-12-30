@@ -642,7 +642,7 @@ function extractZipOnWindows(zipPath: string, destDir: string, expectedRoot: str
   assertNoSymlinkComponents(destDir);
   mkdirSync(destDir);
   assertNoSymlinkComponents(destDir);
-  extractZipArchive(archiveBytes, destDir, expectedRoot, expectedSha256);
+  extractZipArchive(archiveBytes, destDir, expectedRoot, expectedSha256, ixHome());
 }
 
 /**
@@ -918,7 +918,7 @@ export async function extractReleaseArchive(
   assertNoSymlinkComponents(stagingDir);
   mkdirSync(stagingDir);
   assertNoSymlinkComponents(stagingDir);
-  await extractTarArchive(archiveBytes, stagingDir, expectedRoot, expectedSha256);
+  await extractTarArchive(archiveBytes, stagingDir, expectedRoot, expectedSha256, ixHome());
 }
 
 export function tarAttempts(
