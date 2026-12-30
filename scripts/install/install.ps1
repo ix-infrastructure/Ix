@@ -22,7 +22,7 @@ if ($SourceRef -notmatch '^[A-Za-z0-9._/-]+$' -or $SourceRef.Contains("..")) {
     throw "Invalid IX_SOURCE_REF: $SourceRef"
 }
 $GithubRaw = "https://raw.githubusercontent.com/$GithubOrg/$GithubRepo/$SourceRef"
-$ArchiveVerifierSha256 = "fef2318c8388c7efedf0c0961f534062f05da0f608de761c6ffe71da86b1431d"
+$ArchiveVerifierSha256 = "db685943c94d7a38af7b51ac6c8b36fa7ba4feb633d836f139477994d0f29354"
 $ArchiveVerifier = $null
 $IxHome = if ($env:IX_HOME) { $env:IX_HOME } else { "$env:USERPROFILE\.ix" }
 $IxBin = "$IxHome\bin"
@@ -327,10 +327,21 @@ function Test-IxHomeSecurity($path) {
     }
 }
 
+function Test-IxLegacyLauncher($content) {
+    $normalized = $content -replace "`r`n", "`n"
+    # Windows installers 0.7.0 through 0.8.x pointed at a version-nested
+    # cli\ix-<version>-windows-amd64\ix.cmd. 0.9.0 through 0.9.1 used the flat
+    # cli\ix.cmd path. Accept only those exact two-line launchers.
+    if ($normalized -match '^@echo off\n"%~dp0\.\.\\cli\\ix-[0-9][0-9A-Za-z.+-]*-windows-amd64\\ix\.cmd" %\*\n?$') { return $true }
+    if ($normalized -match '^@echo off\n"%~dp0\.\.\\cli\\ix\.cmd" %\*\n?$') { return $true }
+    return $false
+}
+
 function Test-IxLauncher($path) {
     if (Test-IxReparsePoint $path) { return $false }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
     $content = [IO.File]::ReadAllText($path)
+    if (Test-IxLegacyLauncher $content) { return $true }
     # Current launchers carry an explicit marker. Accept the exact recovery
     # sentence emitted by the previous installer as a legacy ownership
     # signature so existing installations remain upgradeable/removable.

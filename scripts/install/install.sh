@@ -33,7 +33,7 @@ case "$IX_SOURCE_REF" in
     ;;
 esac
 GITHUB_RAW="https://raw.githubusercontent.com/${GITHUB_ORG}/${GITHUB_REPO}/${IX_SOURCE_REF}"
-ARCHIVE_VERIFIER_SHA256="fef2318c8388c7efedf0c0961f534062f05da0f608de761c6ffe71da86b1431d"
+ARCHIVE_VERIFIER_SHA256="db685943c94d7a38af7b51ac6c8b36fa7ba4feb633d836f139477994d0f29354"
 # Pinned to a specific commit of ix-cli/runtime/archive-safety.mjs. Both this
 # hash and IX_SOURCE_REF must change together. raw.githubusercontent.com caches
 # each file separately for a few minutes, so a verifier change can briefly fail
@@ -141,7 +141,7 @@ if [ -e "$IX_HOME" ] && [ ! -d "$IX_HOME" ]; then
   exit 1
 fi
 if [ ! -d "$IX_HOME" ]; then
-  if ! (umask 077; mkdir -p "$IX_HOME"); then
+  if ! mkdir -p "$IX_HOME"; then
     printf '  [error] Could not create IX_HOME: %s\n' "$IX_HOME" >&2
     exit 1
   fi
@@ -1210,6 +1210,20 @@ is_ix_launcher() {
         esac
       fi
     fi
+    # Git Bash installers 0.4.9 through 0.8.1 pointed at a version-nested
+    # directory. Accept that exact shape, with a version-only middle component.
+    legacy_prefix="exec node \"$INSTALL_DIR/ix-"
+    legacy_suffix="-windows-amd64/cli/dist/cli/main.js\" \"\$@\""
+    case "$body" in
+      "$legacy_prefix"*"$legacy_suffix")
+        legacy_version=${body#"$legacy_prefix"}
+        legacy_version=${legacy_version%"$legacy_suffix"}
+        case "$legacy_version" in
+          ''|*[!0-9A-Za-z.+-]*) ;;
+          [0-9]*) return 0 ;;
+        esac
+        ;;
+    esac
     return 1
   fi
   [ "$body" = "exec \"$INSTALL_DIR/ix\" \"\$@\"" ]
@@ -1485,7 +1499,7 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
     # tree reports "unknown" and gets replaced, and vice versa.
     ZIP_STAGING="$TMP_DIR/staged"
     mkdir -p "$ZIP_STAGING"
-    if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-zip "$TMP_FILE" "$ZIP_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256" "$TMP_DIR"); then
+    if ! node "$ARCHIVE_VERIFIER" extract-zip "$TMP_FILE" "$ZIP_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256" "$TMP_DIR"; then
       rm -rf "$TMP_DIR"
       err "Release ZIP failed byte-pinned verification/extraction; nothing was installed."
     fi
@@ -1508,7 +1522,13 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
       rm -rf "$CLI_STAGING" "$TMP_DIR" || true
       err "The CLI staging directory is unsafe; refusing to extract the release."
     fi
-    if ! (umask 077; node "$ARCHIVE_VERIFIER" extract-tar.gz "$TMP_FILE" "$CLI_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256" "${IX_HOME%/}") || [ ! -x "$CLI_STAGING/ix" ]; then
+    # mktemp creates 0700. This directory becomes cli/ itself, so make it
+    # traversable for other users of a shared IX_HOME (for example /opt/ix).
+    chmod 755 "$CLI_STAGING" || {
+      rm -rf "$CLI_STAGING" "$TMP_DIR" || true
+      err "Could not set permissions on the CLI staging directory."
+    }
+    if ! node "$ARCHIVE_VERIFIER" extract-tar.gz "$TMP_FILE" "$CLI_STAGING" "ix-${VERSION}-${PLATFORM}" "$VERIFIED_ARCHIVE_SHA256" "${IX_HOME%/}" || [ ! -x "$CLI_STAGING/ix" ]; then
       rm -rf "$CLI_STAGING" "$TMP_DIR" || true
       err "The CLI archive failed byte-pinned verification/extraction or did not contain an ix release. The existing install is untouched."
     fi
