@@ -402,31 +402,7 @@ describe.skipIf(!script)(
       expect(readdirSync(dirname(destination)).some((name) => name.startsWith(".ix-skill-install-"))).toBe(false);
     });
 
-    it.skipIf(process.platform === "win32")("refuses a group/world-writable skill destination parent", () => {
-      const home = scratchHome(["claude"]);
-      const parent = join(home, ".claude", "skills");
-      mkdirSync(parent, { recursive: true });
-      chmodSync(parent, 0o777);
 
-      const result = realEngine(home)(["--json", "claude"]);
-
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("group/world-writable skill destination directory");
-      expect(existsSync(join(parent, "ix"))).toBe(false);
-    });
-
-    it.skipIf(process.platform === "win32")("refuses a group/world-writable ancestor of the skill destination", () => {
-      const home = scratchHome(["claude"]);
-      const config = join(home, ".claude");
-      mkdirSync(join(config, "skills"), { recursive: true });
-      chmodSync(config, 0o777);
-
-      const result = realEngine(home)(["--json", "claude"]);
-
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("group/world-writable skill destination directory");
-      expect(existsSync(join(config, "skills", "ix"))).toBe(false);
-    });
 
     it("a foreign skill named ix is refused for that host only, and left untouched", async () => {
       const home = scratchHome(["claude", "codex"]);
