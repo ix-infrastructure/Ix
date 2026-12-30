@@ -76,6 +76,32 @@ describe("ix install runtime", () => {
     expect(JSON.parse(realRun.stdout).hosts[0].action).toBe("refused");
   });
 
+  it.skipIf(process.platform === "win32")("refuses a group/world-writable skill destination parent", () => {
+    const home = scratchHome();
+    const parent = join(home, ".claude", "skills");
+    mkdirSync(parent, { recursive: true });
+    chmodSync(parent, 0o777);
+
+    const result = runRuntime(home, ["--json", "claude"]);
+
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("group/world-writable skill destination directory");
+    expect(existsSync(join(parent, "ix"))).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a group/world-writable ancestor of the skill destination", () => {
+    const home = scratchHome();
+    const config = join(home, ".claude");
+    mkdirSync(join(config, "skills"), { recursive: true });
+    chmodSync(config, 0o777);
+
+    const result = runRuntime(home, ["--json", "claude"]);
+
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("group/world-writable skill destination directory");
+    expect(existsSync(join(config, "skills", "ix"))).toBe(false);
+  });
+
   it.skipIf(process.platform === "win32")("accepts a 775 skills directory under umask 002", () => {
     const home = scratchHome();
     chmodSync(join(home, ".claude"), 0o775);
