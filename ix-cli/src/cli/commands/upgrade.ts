@@ -22,6 +22,13 @@ import {
 import { backendComposeArgs } from "../backend-compose.js";
 import { assertNoSymlinkComponents, isPathWithin, ixHome } from "../ix-home.js";
 import { DEFAULT_ENDPOINT } from "../endpoint.js";
+import {
+  extractTarArchive,
+  extractZipArchive,
+  verifyPinnedArchiveSha256,
+  verifyTarArchive,
+  verifyZipArchive,
+} from "../../../runtime/archive-safety.mjs";
 import { envFlag } from "../env.js";
 
 // Re-exported for the existing importers of this module (tests and call sites
