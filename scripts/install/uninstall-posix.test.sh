@@ -96,8 +96,8 @@ if run_uninstaller "$home" "$ix_home" env > "$ROOT/unmarked-compose.log" 2>&1; t
 grep -Fq 'cannot prove it owns this backend' "$ROOT/unmarked-compose.log" || fail 'unmarked Compose preservation was not explained'
 pass 'preserves an unmarked Compose file and never invokes Docker through it'
 
-# A startup file reached through a symlinked HOME must not be rewritten via the
-# redirected parent, even when the file itself is a regular file.
+# A startup file under a symlinked HOME is allowed because HOME is the path
+# boundary; remove only the exact Ix block and keep the user's content.
 home="$ROOT/rc-parent-link-home/linked-home"
 ix_home="$ROOT/rc-parent-link-home/ix-home"
 external_home="$ROOT/external-rc-home"
@@ -109,11 +109,13 @@ cat > "$external_home/.bashrc" <<'RC'
 export PATH="$HOME/.local/bin:$PATH"
 # external user content
 RC
-if run_uninstaller "$home" "$ix_home" env > "$ROOT/rc-parent-link.log" 2>&1; then fail 'symlinked HOME parent was reported as fully cleaned'; fi
-grep -Fq '# Added by Ix installer' "$external_home/.bashrc" || fail 'uninstaller rewrote a startup file through a symlinked HOME'
+if ! run_uninstaller "$home" "$ix_home" env > "$ROOT/rc-parent-link.log" 2>&1; then
+  cat "$ROOT/rc-parent-link.log" >&2
+  fail 'symlinked HOME parent uninstall exited non-zero'
+fi
+! grep -Fq '# Added by Ix installer' "$external_home/.bashrc" || fail 'uninstaller kept the Ix PATH block in a symlinked HOME startup file'
 grep -Fq '# external user content' "$external_home/.bashrc" || fail 'uninstaller changed external startup-file content'
-grep -Fq 'parent path contains a symlink' "$ROOT/rc-parent-link.log" || fail 'uninstaller did not explain the symlinked startup-file parent'
-pass 'preserves startup files reached through a symlinked HOME parent'
+pass 'removes the Ix PATH block through an allowed symlinked HOME parent'
 
 # The ownership marker survives launcher relocation and is a second proof for
 # an Ix-installed payload. Without it, a same-named CLI directory is retained.
@@ -299,9 +301,8 @@ if run_uninstaller "$home" "$ix_home" env IX_DOCKER_FAIL=1; then fail 'Docker fa
 [ -f "$ix_home/backend/docker-compose.yml" ] || fail 'compose file was deleted after Docker failure'
 pass 'retains compose configuration and fails when Docker shutdown fails'
 
-# An IX_HOME whose parent is a symlink is just as unsafe as IX_HOME itself
-# being a symlink. The current leaf-only guard follows this path into the
-# external tree and removes its CLI payload.
+# An IX_HOME below a symlinked ancestor is allowed because the symlink is above
+# the IX_HOME boundary. Without an ownership proof, keep the payload.
 home="$ROOT/ancestor-link-home"
 external="$ROOT/external-home-target"
 ix_home="$home/linked/.ix"
@@ -310,14 +311,44 @@ printf 'protected cli data\n' > "$external/.ix/cli/user-data"
 printf 'services: {}\n' > "$external/.ix/backend/docker-compose.yml"
 ln -s "$external" "$home/linked"
 rm -f "$ROOT/docker.log"
-if run_uninstaller "$home" "$ix_home" env; then fail 'IX_HOME below a symlinked ancestor was accepted'; fi
+if run_uninstaller "$home" "$ix_home" env > "$ROOT/ancestor-link.log" 2>&1; then fail 'unproven CLI payload was reported as removed'; fi
 [ -L "$home/linked" ] || fail 'symlinked IX_HOME ancestor was changed'
 [ -f "$external/.ix/cli/user-data" ] || fail 'CLI data below a symlinked IX_HOME ancestor was removed'
 [ -f "$external/.ix/backend/docker-compose.yml" ] || fail 'Compose file below a symlinked IX_HOME ancestor was removed'
 [ ! -f "$ROOT/docker.log" ] || fail 'Docker was invoked through a symlinked IX_HOME ancestor'
-pass 'refuses IX_HOME below a symlinked ancestor without touching its target'
+grep -Fq 'no Ix-managed launcher proves ownership' "$ROOT/ancestor-link.log" || fail 'uninstaller did not report the missing ownership proof'
+pass 'allows a symlinked IX_HOME ancestor and preserves unproven payload'
 
-# Refuse to remove payload from an IX_HOME that other local users can modify.
+# A group-writable IX_HOME owned by the current user is tightened, not refused.
+home="$ROOT/group-writable-home"
+ix_home="$home/.ix"
+mkdir -p "$home/.local/bin" "$ix_home/cli"
+printf 'cli payload\n' > "$ix_home/cli/ix"
+cat > "$home/.local/bin/ix" <<SHIM
+#!/bin/sh
+exec "$ix_home/cli/ix" "\$@"
+SHIM
+chmod +x "$home/.local/bin/ix"
+chmod 775 "$ix_home"
+rm -f "$ROOT/docker.log"
+if ! run_uninstaller "$home" "$ix_home" env > "$ROOT/group-writable.log" 2>&1; then
+  cat "$ROOT/group-writable.log" >&2
+  fail 'group-writable IX_HOME was refused'
+fi
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) : ;;
+  *)
+    grep -Fq 'Tightened IX_HOME permissions' "$ROOT/group-writable.log" || fail 'uninstaller did not tighten a group-writable IX_HOME'
+    mode=$(stat -c '%a' "$ix_home" 2>/dev/null || stat -f '%Lp' "$ix_home" 2>/dev/null || echo gone)
+    case "$mode" in
+      755|750|700|gone) : ;;
+      *) fail "uninstaller left unsafe IX_HOME mode $mode" ;;
+    esac
+    ;;
+esac
+pass 'tightens a group-writable IX_HOME and removes the owned payload'
+
+# Refuse to remove payload from a world-writable or special-mode IX_HOME.
 # This check runs before Docker, launcher, rc-file or payload cleanup.
 home="$ROOT/unsafe-mode-home"
 ix_home="$home/.ix"
@@ -325,10 +356,10 @@ mkdir -p "$ix_home/cli"
 printf 'protected user data\n' > "$ix_home/cli/user-data"
 chmod 0777 "$ix_home"
 rm -f "$ROOT/docker.log"
-if run_uninstaller "$home" "$ix_home" env > "$ROOT/unsafe-mode.log" 2>&1; then fail 'group/world-writable IX_HOME was accepted'; fi
-[ -f "$ix_home/cli/user-data" ] || fail 'uninstaller removed payload from a group/world-writable IX_HOME'
-[ ! -f "$ROOT/docker.log" ] || fail 'Docker was invoked for a group/world-writable IX_HOME'
-grep -Fq 'group/world-writable or special-mode IX_HOME' "$ROOT/unsafe-mode.log" || fail 'uninstaller did not explain unsafe IX_HOME permissions'
-pass 'refuses cleanup from a group/world-writable IX_HOME and preserves its data'
+if run_uninstaller "$home" "$ix_home" env > "$ROOT/unsafe-mode.log" 2>&1; then fail 'world-writable IX_HOME was accepted'; fi
+[ -f "$ix_home/cli/user-data" ] || fail 'uninstaller removed payload from a world-writable IX_HOME'
+[ ! -f "$ROOT/docker.log" ] || fail 'Docker was invoked for a world-writable IX_HOME'
+grep -Fq 'Refusing to uninstall from world-writable or special-mode IX_HOME' "$ROOT/unsafe-mode.log" || fail 'uninstaller did not explain unsafe IX_HOME permissions'
+pass 'refuses cleanup from a world-writable IX_HOME and preserves its data'
 
-printf '\nPOSIX_UNINSTALL_TESTS=16/16\n'
+printf '\nPOSIX_UNINSTALL_TESTS=20/20\n'

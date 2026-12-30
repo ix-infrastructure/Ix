@@ -21,8 +21,6 @@ const uninstallScript = fileURLToPath(
 const installScript = fileURLToPath(
   new URL("../../../../scripts/install/install.ps1", import.meta.url),
 );
-import { readFileSync as _rf } from "node:fs";
-const _hasManagedMarker = _rf(installScript, "utf8").includes("Ix installer-managed launcher");
 const fixtures: string[] = [];
 const LEGACY_IX_LAUNCHER = [
   "@echo off",
@@ -121,7 +119,7 @@ function runInstaller(ixHome: string) {
   );
 }
 
-describe.skipIf(!_hasManagedMarker)("Windows launcher ownership policy", () => {
+describe("Windows launcher ownership policy", () => {
   it("requires the explicit marker or the exact legacy recovery signature in both scripts", () => {
     for (const script of [installScript, uninstallScript]) {
       const source = readFileSync(script, "utf8");
@@ -143,7 +141,7 @@ afterEach(() => {
   }
 });
 
-describe.skipIf(!_hasManagedMarker)("Windows uninstaller path handling", () => {
+describe("Windows uninstaller path handling", () => {
   it.skipIf(process.platform !== "win32")(
     "does not expand wildcard characters in IX_HOME into neighboring user directories",
     () => {
@@ -503,7 +501,7 @@ describe.skipIf(!_hasManagedMarker)("Windows uninstaller path handling", () => {
   );
 });
 
-describe.skipIf(!_hasManagedMarker)("Windows installer path safety", () => {
+describe("Windows installer path safety", () => {
   it.skipIf(process.platform !== "win32")(
     "refuses an IX_HOME junction before writing into its external target",
     () => {
