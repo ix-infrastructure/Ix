@@ -60,6 +60,7 @@ describe("the art is one copy", () => {
     expect(BANNER_WIDTH).toBe(48);
     for (const line of BANNER_ASCII.split("\n")) {
       expect(line).not.toMatch(ANSI);
+      // eslint-disable-next-line no-control-regex
       expect(line).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
     }
     // The banner must survive a pipe, a log file and `TERM=dumb` unchanged.
@@ -123,14 +124,15 @@ describe("useColor mirrors the renderer", () => {
   });
 });
 
-describe("ix install wires the frozen banner into the menu", () => {
-  it("imports renderBanner and wires it into the install menu", () => {
+describe("ix install emits the banner before it checks anything", () => {
+  it("renders the banner ahead of the runtime lookup in the command action", () => {
     const source = read(join(CLI_ROOT, "src", "cli", "commands", "install.ts"));
-    expect(source).toContain("const { renderBanner } = await import(\"../banner.js\");");
-    const passesBannerToMenu = source.includes("banner: renderBanner,");
-    const printsBannerBeforeMenu =
-      source.includes("const banner = renderBanner();") &&
-      source.includes("banner: () => null,");
-    expect(passesBannerToMenu || printsBannerBeforeMenu).toBe(true);
+    const bannerAt = source.indexOf("const banner = renderBanner()");
+    const locateAt = source.indexOf("menu.locateSkillInstaller()");
+    const errorAt = source.indexOf("could not find its bundled runtime");
+
+    expect(bannerAt).toBeGreaterThanOrEqual(0);
+    expect(locateAt).toBeGreaterThan(bannerAt);
+    expect(errorAt).toBeGreaterThan(bannerAt);
   });
 });
