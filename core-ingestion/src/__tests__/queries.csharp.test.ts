@@ -366,4 +366,45 @@ describe('C# conditional compilation', () => {
     const source = `class C {\n#if ${first}\nvoid F() { }\n#elif ${second} // why\nvoid G() { }\n#else\nvoid H() { }\n#endif\n}\n`;
     expect(names(source)).toEqual(['class C', 'method C.F', 'method C.G', 'method C.H']);
   });
+
+  it('finds the one bad branch among many without a parse for each', () => {
+    const groups = Array.from({ length: 200 }, (_, i) => either(`void F${i}() { }`, i === 120 ? "this isn't code (" : `void E${i}() { }`)).join('');
+    // Every look at the clock takes a second; one parse per branch would need over 200.
+    let seconds = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => ++seconds * 1000);
+    const parsed = parseFile('/repo/src/Many.cs', `class C {\n${groups}}\n`, { budgetMs: 100_000 });
+    clock.mockRestore();
+    expect(parsed?.entities.filter(entity => /^E\d+$/.test(entity.name))).toHaveLength(199);
+  });
+
+  it('keeps the class when branches contradict and the file has another error', () => {
+    const source = `class C {\n#if A\nvoid F1() {\n#endif\n#if !A\nvoid G1() {\n#endif\nBody(); }\nvoid Z1() { Q1(); }\nvoid Y1() { Go1(; }\n}\n`;
+    expect(names(source)).toEqual(['class C', 'method C.F1', 'method C.G1', 'method C.Z1', 'method C.Y1']);
+  });
+
+  it('gives a call in a branch to the method it is compiled in', () => {
+    const source = `class C {\n${either('void F(int a) {', 'void G(string a) {')}Shared();\n${either('OnlyF();', 'OnlyG();')}}\n}\n`;
+    expect(edges(source, 'CALLS')).toEqual(['C.F -> Shared', 'C.F -> OnlyF', 'C.G -> OnlyG']);
+  });
+
+  it('gives a type used in a branch to the field, delegate or class that uses it', () => {
+    const source = `class C {\n${either('', 'delegate void D(Alpha a);\nBeta b;')}void M() { }\n}\n`;
+    expect(edges(source, 'REFERENCES')).toEqual(['D -> Alpha', 'C -> Beta']);
+  });
+
+  it('keeps a range in order when a primary constructor shares its parameters', () => {
+    const { chunks } = parseSource(`${either('record Foo', 'record Bar')}(int x);\n`);
+    expect(chunks.filter(chunk => chunk.name === 'Bar').length).toBeGreaterThan(0);
+    for (const chunk of chunks) {
+      expect(chunk.lineEnd).toBeGreaterThanOrEqual(chunk.lineStart);
+      expect(chunk.endByte).toBeGreaterThan(chunk.startByte);
+    }
+  });
+
+  it('reads directives indented or ended in any way the grammar accepts', () => {
+    const source = `class C {\n${either('void F() { }', 'void G() { }')}}\n`;
+    const expected = ['class C', 'method C.F', 'method C.G'];
+    for (const indent of ['\f', '\v', '\u00A0', '\u3000']) expect(names(source.replace(/#/g, `${indent}#`))).toEqual(expected);
+    for (const end of ['\r', '\r\n', '\u2028', '\u0085']) expect(names(source.replace(/\n/g, end))).toEqual(expected);
+  });
 });

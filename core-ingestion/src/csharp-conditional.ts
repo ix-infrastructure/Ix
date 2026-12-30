@@ -134,12 +134,18 @@ interface Group extends Span {
 /** A branch to read. */
 interface Target { group: Group; index: number }
 
-const DIRECTIVE = /^[ \t]*#[ \t]*(if|elif|else|endif)\b(.*)$/gm;
+// Lines end, and directives are indented, with whatever the grammar's scanner accepts.
+const LINE_BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/g;
+const DIRECTIVE = /(?<=^|[\n\r\u0085\u2028\u2029])[^\S\n\r\u0085\u2028\u2029]*#[^\S\n\r\u0085\u2028\u2029]*(if|elif|else|endif)\b([^\n\r\u0085\u2028\u2029]*)/g;
 
-const lineStart = (text: string, index: number): number => text.lastIndexOf('\n', index - 1) + 1;
+const lineStart = (text: string, index: number): number => {
+  let start = index;
+  while (start > 0 && !'\n\r\u0085\u2028\u2029'.includes(text[start - 1])) start--;
+  return start;
+};
 const nextLine = (text: string, index: number): number => {
-  const end = text.indexOf('\n', index);
-  return end === -1 ? text.length : end + 1;
+  LINE_BREAK.lastIndex = index;
+  return LINE_BREAK.test(text) ? LINE_BREAK.lastIndex : text.length;
 };
 const within = (span: Span, index: number): boolean => index >= span.start && index < span.end;
 
@@ -154,7 +160,7 @@ function findGroups(text: string, root: any, spans: Span[]): Group[] {
     const start = lineStart(text, node.startIndex);
     if (node.type === 'preproc_if') {
       const body = nextLine(text, node.startIndex);
-      const condition = parseCondition(text.slice(start, body).replace(/^[ \t\uFEFF]*#[ \t]*if\b/, ''));
+      const condition = parseCondition(text.slice(start, body).replace(/^\s*#\s*if\b/, ''));
       open.push({ start, end: body, main: 0, branches: [{ start: body, end: body, condition }] });
     } else if (node.type === 'preproc_else') {
       const group = open[open.length - 1];
@@ -190,7 +196,7 @@ function blank(text: string, spans: Span[]): string {
   for (const span of [...spans].sort((a, b) => a.start - b.start)) {
     if (span.end <= at) continue;
     const start = Math.max(at, span.start);
-    out += text.slice(at, start) + text.slice(start, span.end).replace(/[^\r\n]/g, ' ');
+    out += text.slice(at, start) + text.slice(start, span.end).replace(/[^\n\r\u0085\u2028\u2029]/g, ' ');
     at = span.end;
   }
   return out + text.slice(at);
@@ -214,6 +220,12 @@ function lastAtOrBefore(starts: number[], index: number): number {
     if (starts[middle] <= index) low = middle; else high = middle;
   }
   return low;
+}
+
+/** How many syntax errors a tree has. */
+function countErrors(node: any): number {
+  if (!node.hasError) return 0;
+  return node.children.reduce((sum: number, child: any) => sum + countErrors(child), node.isError || node.isMissing ? 1 : 0);
 }
 
 /** Whether a syntax error touches `span`. */
@@ -283,20 +295,26 @@ export function readConditionalCode(
 
   // The file's own parse takes the first branch of every group, which `#if A`
   // next to `#if !A` makes a file nobody builds. When it has errors, prefer a
-  // real configuration that has none.
+  // real configuration that has fewer.
   if (root.hasError && groups.length > 0) {
+    let fewest = countErrors(root);
+    let best: { text: string; chosen: Map<Group, number> } | undefined;
     const names = new Set(groups.flatMap(g => g.branches.flatMap(b => [...symbolsOf(b.condition)])));
     for (const value of [true, false]) {
-      if (!hasTime()) break;
-      const { text, chosen } = configure(new Map([...names].map(name => [name, value])), []);
-      const candidate = parse(text);
-      if (candidate.hasError) continue;
+      if (fewest === 0 || !hasTime()) break;
+      const build = configure(new Map([...names].map(name => [name, value])), []);
+      const candidate = parse(build.text);
+      const errors = countErrors(candidate);
+      if (errors >= fewest) continue;
+      fewest = errors;
+      best = build;
       mainRoot = candidate;
-      for (const [group, index] of chosen) group.main = index;
+    }
+    if (best) {
+      for (const [group, index] of best.chosen) group.main = index;
       // A group inside a branch this leaves out is found again when that is read.
       groups = groups.filter(g => around(g).every(({ group, index }) => group.main === index));
-      groups.push(...findGroups(text, candidate, everywhere));
-      break;
+      groups.push(...findGroups(best.text, mainRoot, everywhere));
     }
   }
   const mainClean = !mainRoot.hasError;
@@ -312,19 +330,19 @@ export function readConditionalCode(
   const requirementsOf = (chain: Target[]): Requirement[] => chain.flatMap(({ group, index }) =>
     group.branches.slice(0, index + 1).map(({ condition }, i) => ({ condition, value: i === index })));
 
-  /** Branches to read; those in `alone` share no parse with others. */
-  let unread = groups.flatMap(unreadOf);
-  const alone: Target[] = [];
+  /** Branches to read. Only those in one batch may share a parse. */
+  const batches = [groups.flatMap(unreadOf)];
+  const add = (batch: Target[]): void => { if (batch.length > 0) batches.push(batch); };
 
-  while (unread.length > 0 || alone.length > 0) {
+  for (let batch = batches.shift(); batch; batch = batches.shift()) {
+    if (batch.length === 0) continue;
     if (!hasTime()) return { matches, clean: false };
 
     // As many branches as one configuration can have on together.
     let symbols: Symbols = new Map();
     const targets: Target[] = [];
     const forced: Target[] = [];
-    const single = alone.shift();
-    for (const target of single ? [single] : unread) {
+    for (const target of batch) {
       const chain = [target, ...around(target.group)];
       if (chain.some(c => forced.some(f => f.group === c.group && f.index !== c.index))) continue;
       const solved = solve(requirementsOf(chain), symbols);
@@ -335,15 +353,31 @@ export function readConditionalCode(
       forced.push(...chain);
       if (!solved) break;
     }
-    if (!single) unread = unread.filter(target => !targets.includes(target));
+    const taken = new Set(targets);
+    add(batch.filter(target => !taken.has(target)));
 
-    const { text } = configure(symbols, forced);
-    const tree = parse(text);
     const spans = targets.map(({ group, index }) => group.branches[index]);
-    const broken = spans.some(span => hasErrorIn(tree, span)) || (mainClean && tree.hasError);
+    const isBroken = (tree: any): boolean =>
+      spans.some(span => hasErrorIn(tree, span)) || (mainClean && tree.hasError);
+    let { text } = configure(symbols, forced);
+    let tree = parse(text);
+    let broken = isBroken(tree);
+    if (broken && hasTime()) {
+      // The configuration may have turned on a branch elsewhere that is not
+      // code. Try with every other group as the main parse has it.
+      const other = configure(new Map(), forced).text;
+      const otherTree = other === text ? tree : parse(other);
+      if (countErrors(otherTree) < countErrors(tree)) {
+        text = other;
+        tree = otherTree;
+        broken = isBroken(tree);
+      }
+    }
     if (broken && targets.length > 1) {
-      // One branch that is not code must not spoil what the others say.
-      alone.push(...targets);
+      // One branch that is not code must not spoil what the others say. Halving
+      // finds it without giving every other branch a parse of its own.
+      add(targets.slice(0, targets.length >> 1));
+      add(targets.slice(targets.length >> 1));
       continue;
     }
 
@@ -369,7 +403,7 @@ export function readConditionalCode(
     // Groups inside these branches: their first branch has now been read.
     const found = findGroups(text, tree, spans);
     groups.push(...found);
-    unread.push(...found.flatMap(unreadOf));
+    add(found.flatMap(unreadOf));
   }
   return { matches, clean: clean && mainClean };
 }

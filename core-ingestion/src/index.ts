@@ -4225,10 +4225,13 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // branches share. That code belongs to the declaration the file's own
         // parse found, so this one ends with its branch.
         const branch: SkippedBranch | undefined = match.branch;
-        const lineStart = Math.max(defNode.startPosition.row + 1, branch?.startLine ?? 0);
-        const lineEnd = Math.min(defNode.endPosition.row + 1, branch?.endLine ?? Infinity);
-        const startByte = Math.max(defNode.startIndex, branch?.start ?? 0);
-        const endByte = Math.min(defNode.endIndex, branch?.end ?? Infinity);
+        // A primary constructor's node is its parameter list, which can be all
+        // shared code; then the name says where it is.
+        const rangeNode = branch && defNode.startIndex >= branch.end ? nameCapture!.node : defNode;
+        const lineStart = Math.max(rangeNode.startPosition.row + 1, branch?.startLine ?? 0);
+        const lineEnd = Math.min(rangeNode.endPosition.row + 1, branch?.endLine ?? Infinity);
+        const startByte = Math.max(rangeNode.startIndex, branch?.start ?? 0);
+        const endByte = Math.min(rangeNode.endIndex, branch?.end ?? Infinity);
 
         // Containment: file CONTAINS or class CONTAINS.
         // For Go methods the receiver type IS the container — methods are defined
@@ -4720,8 +4723,9 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // Find enclosing function/method for the call; fall back to enclosing class
         // (e.g. calls in val/lazy val body at class level) before falling back to file.
         const callLine = callName.node.startPosition.row + 1;
-        const caller = findEnclosingDefinition(entities, callLine)
-          ?? findEnclosing(classRanges, callLine, '')
+        const caller = (match.branch
+          ? enclosingCSharpDefinition(callName.node) ?? enclosingCSharpType(callName.node, '')
+          : findEnclosingDefinition(entities, callLine) ?? findEnclosing(classRanges, callLine, ''))
           ?? fileName;
 
         const scope = caller;
@@ -4989,8 +4993,9 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // Prefer the enclosing function/method so parameter and return-type references
         // point back to the actual caller. Fall back to class, then file.
         const refLine = refType.node.startPosition.row + 1;
-        const src = findEnclosingDefinition(entities, refLine)
-          ?? findEnclosing(classRanges, refLine, typeName)
+        const src = (match.branch
+          ? enclosingCSharpDefinition(refType.node) ?? enclosingCSharpType(refType.node, typeName)
+          : findEnclosingDefinition(entities, refLine) ?? findEnclosing(classRanges, refLine, typeName))
           ?? fileName;
 
         recordJsTsImportUse('REFERENCES', src, typeName, refType.node, typeName, 'type');
@@ -7877,6 +7882,7 @@ function findEnclosing(
 
 const CSHARP_TYPE_DECLARATIONS = new Set([
   'class_declaration', 'struct_declaration', 'interface_declaration', 'enum_declaration', 'record_declaration',
+  'delegate_declaration',
 ]);
 
 /** The innermost C# type declared around `node`, other than one called `excludeName`. */
@@ -7885,6 +7891,22 @@ function enclosingCSharpType(node: any, excludeName: string): string | null {
     if (!CSHARP_TYPE_DECLARATIONS.has(parent.type)) continue;
     const name = parent.childForFieldName('name')?.text;
     if (name && name !== excludeName) return name;
+  }
+  return null;
+}
+
+const CSHARP_MEMBER_DECLARATIONS = new Set([
+  'method_declaration', 'local_function_statement', 'constructor_declaration', 'property_declaration',
+]);
+
+/** The innermost C# member declared around `node`, named as findEnclosingDefinition names it. */
+function enclosingCSharpDefinition(node: any): string | null {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (!CSHARP_MEMBER_DECLARATIONS.has(parent.type)) continue;
+    const name = parent.childForFieldName('name')?.text;
+    if (!name) continue;
+    const type = enclosingCSharpType(parent, name);
+    return type ? `${type}.${name}` : name;
   }
   return null;
 }
