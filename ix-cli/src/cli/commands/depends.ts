@@ -8,6 +8,7 @@ import { resolveFileOrReport, printResolved, isRawId, shownTarget } from "../res
 import { walkTree, type TreeWalkResult } from "../tree-walk.js";
 import { compactTreeNode, relativePath, printJson } from "../format.js";
 import { llmLine, llmShortId } from "../llm.js";
+import { isTestOrFixture } from "../role-filter.js";
 import { formatOption, kindOption, pathOption, pickOption, strictOption } from "../options.js";
 
 // ── Tree types ──────────────────────────────────────────────────────
@@ -66,7 +67,10 @@ function nodePriority(n: any): number {
 export async function buildDependencyTree(
   client: IxClient,
   rootId: string,
-  opts?: { maxDepth?: number; maxNodes?: number; predicates?: string[] },
+  opts?: {
+    maxDepth?: number; maxNodes?: number; predicates?: string[];
+    everyNodeWithinDepth?: boolean; testsOnly?: boolean;
+  },
 ): Promise<TreeWalkResult<DependencyNode>> {
   const activePredicates = (opts?.predicates ?? ALL_DEPENDENCY_PREDICATES).filter((p) => p in PREDICATE_META);
   return walkTree<DependencyNode>({
@@ -74,6 +78,8 @@ export async function buildDependencyTree(
     maxDepth: opts?.maxDepth ?? DEFAULT_MAX_DEPTH,
     maxNodes: opts?.maxNodes ?? MAX_NODES,
     predicates: activePredicates,
+    everyNodeWithinDepth: opts?.everyNodeWithinDepth,
+    only: opts?.testsOnly ? isTestOrFixture : undefined,
     expand: (nodeId, p) => client.expand(nodeId, { direction: "in", predicates: [p], hops: 1 }),
     expandAll: (nodeId, ps) => client.expand(nodeId, { direction: "in", predicates: ps, hops: 1 }),
     // Rank before the cap, or the cap keeps whatever the graph returned
@@ -146,10 +152,16 @@ export function traversalHint(
   return `Stopped descending at depth ${maxDepth}; there may be more below. Raise --depth to look further.`;
 }
 
+/** The answer of `--tests-only` for a target that was found and has no tests. */
+export function noTestsMessage(targetName: string): string {
+  return `No tests found for ${targetName}.`;
+}
+
 export function renderDependsLlm(
   target: { id: string; name: string; kind: string; path?: string },
   tree: DependencyNode[], truncated: boolean, nodesVisited: number, maxDepthReached: number,
   bounds?: { maxDepth: number; maxNodes: number; depthLimited?: boolean },
+  testsFound?: number,
 ): string[] {
   const lines = [llmLine("depends", [
     ["target", target.name],
@@ -160,8 +172,11 @@ export function renderDependsLlm(
     ["depth", maxDepthReached],
     ["truncated", truncated ? true : undefined],
     ["depth_limited", bounds?.depthLimited ? true : undefined],
+    ["tests_found", testsFound],
   ])];
-  if (tree.length === 0) {
+  if (testsFound === 0) {
+    lines.push(llmLine("diagnostic", [["code", "no_tests"], ["message", noTestsMessage(target.name)]]));
+  } else if (tree.length === 0) {
     lines.push(llmLine("diagnostic", [["code", "no_edges"], ["message", "No upstream dependents found."]]));
   }
   if (bounds && (truncated || bounds.depthLimited)) {
@@ -197,15 +212,16 @@ export function registerDependsCommand(program: Command): void {
     .addOption(pathOption())
     .addOption(pickOption())
     .addOption(strictOption())
-    .option("--depth <n>", "Cap traversal depth")
+    .option("--depth <n>", "List every dependent at most n steps away")
     .option("--cap <n>", "Cap number of nodes visited")
     .addOption(formatOption())
-    .option("--include-tests", "Include test and fixture entities in results")
-    .option("--tests-only", "Show only test and fixture entities")
+    .option("--include-tests", "Also match <symbol> against test and fixture entities (the tree lists them either way)")
+    .option("--tests-only", "Show only the test and fixture entities in the tree, and what leads to them")
     .addHelpText("after", `\nExamples:
   ix depends verify_token
   ix depends pickBest --format json
   ix depends AuthProvider --depth 2
+  ix depends verify_token --tests-only
   ix depends parser.py --kind file
   ix depends NodeKind --pick 1 --cap 500`)
     .action(async (symbol: string, opts: { kind?: string; path?: string; pick?: number; strict?: boolean; depth?: string; cap?: string; format: string; includeTests?: boolean; testsOnly?: boolean }) => {
@@ -217,7 +233,6 @@ export function registerDependsCommand(program: Command): void {
         pick: opts.pick,
         strict: opts.strict,
         includeTests: opts.includeTests,
-        testsOnly: opts.testsOnly,
         // A text-only name's json answer keeps this command's keys, empty.
         textAnswerJson: { semantics: "downstream_dependents", tree: [] },
       };
@@ -228,8 +243,13 @@ export function registerDependsCommand(program: Command): void {
       const maxDepth = opts.depth ? parseInt(opts.depth, 10) : DEFAULT_MAX_DEPTH;
       const maxNodes = opts.cap ? parseInt(opts.cap, 10) : MAX_NODES;
 
-      const { tree, truncated, depthLimited, nodesVisited, maxDepthReached } = await buildDependencyTree(
-        client, target.id, { maxDepth, maxNodes },
+      const { tree, truncated, depthLimited, nodesVisited, maxDepthReached, matches: testsFound } = await buildDependencyTree(
+        client, target.id, {
+          maxDepth, maxNodes, testsOnly: opts.testsOnly,
+          // The default bound keeps its output. "No tests" has to mean none
+          // within the bound, whoever chose it.
+          everyNodeWithinDepth: !!opts.depth || opts.testsOnly,
+        },
       );
 
       // ── JSON output ──────────────────────────────────────────────
@@ -252,9 +272,12 @@ export function registerDependsCommand(program: Command): void {
             // can raise.
             depthLimit: maxDepth,
             nodeCap: maxNodes,
+            ...(testsFound !== undefined ? { testsFound } : {}),
           },
         };
-        if (tree.length === 0) {
+        if (testsFound === 0) {
+          output.diagnostics = [{ code: "no_tests", message: noTestsMessage(target.name) }];
+        } else if (tree.length === 0) {
           output.diagnostics = [{ code: "no_edges", message: `No upstream dependents found for resolved entity.` }];
         }
         if (truncated || depthLimited) {
@@ -270,12 +293,18 @@ export function registerDependsCommand(program: Command): void {
 
       // ── llm output ───────────────────────────────────────────────
       if (opts.format === "llm") {
-        for (const line of renderDependsLlm(target, tree, truncated, nodesVisited, maxDepthReached, { maxDepth, maxNodes, depthLimited })) console.log(line);
+        for (const line of renderDependsLlm(target, tree, truncated, nodesVisited, maxDepthReached, { maxDepth, maxNodes, depthLimited }, testsFound)) console.log(line);
         return;
       }
 
       // ── Text output ──────────────────────────────────────────────
       printResolved(target);
+
+      if (testsFound === 0) {
+        console.log(`  ${noTestsMessage(target.name)}`);
+        if (truncated || depthLimited) console.log(chalk.dim(`  ${traversalHint(maxDepth, maxNodes, { truncated, depthLimited })}`));
+        return;
+      }
 
       if (tree.length === 0) {
         console.log(`  No upstream dependents found at current graph state.`);
@@ -296,7 +325,8 @@ export function registerDependsCommand(program: Command): void {
         console.log(chalk.dim(`  ${traversalHint(maxDepth, maxNodes, { truncated, depthLimited })}`));
       }
 
-      console.log(chalk.dim(`\n  ${nodesVisited} upstream dependents, depth ${maxDepthReached}`));
+      const testsAmong = testsFound !== undefined ? `${testsFound} test/fixture entities among ` : "";
+      console.log(chalk.dim(`\n  ${testsAmong}${nodesVisited} upstream dependents, depth ${maxDepthReached}`));
 
     });
 }
