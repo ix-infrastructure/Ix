@@ -22,35 +22,47 @@ jobs:
       - name: What is on PATH
         run: |
           uname -m; which -a node npm python3 cc git; node -p 'process.version+" "+process.arch+" "+process.execPath'; ls -ld /usr/local/lib/node_modules
-      - name: Install steps
+      - name: Write the README block
         run: |
-          set -eu
-          TAG=$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/ix-infrastructure/Ix/releases/latest)") &&
-          rm -rf ~/ix-src &&
-          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src &&
-          cd ~/ix-src/ix-cli &&
+          cat > /tmp/block.sh <<'BLOCK'
+          cd ~ &&
+          URL=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/ix-infrastructure/Ix/releases/latest) &&
+          TAG="${URL##*/}" &&
+          rm -rf ix-src.new &&
+          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ix-src.new &&
+          cd ix-src.new/ix-cli &&
           npm ci &&
           npm version "${TAG#v}" --no-git-tag-version --allow-same-version &&
           npm run build &&
           chmod +x dist/cli/main.js &&
+          cd ~ &&
+          rm -rf ix-src &&
+          mv ix-src.new ix-src &&
           sudo ln -sf ~/ix-src/ix-cli/dist/cli/main.js /usr/local/bin/ix
-          cd /tmp; ls -l /usr/local/bin/ix; ix --version | grep -Fx "${TAG#v}"
-          ix upgrade --check || echo "check failed (GitHub API)"
-          echo "root-owned files: $(find ~/.npm ~/ix-src -user root | wc -l)"
-      - name: Same steps again, as an upgrade
+          BLOCK
+      - name: Install, then fail three ways, then upgrade, all in one zsh
+        shell: zsh {0}
+        run: |
+          ok() { (cd /tmp && ix --version | grep -Fx 0.15.0 >/dev/null) && echo "RESULT $1: ix works" || { echo "RESULT $1: ix BROKEN"; exit 1; }; }
+          . /tmp/block.sh || exit 1
+          ok install
+          curl() { echo "fake: offline" >&2; return 6; }
+          . /tmp/block.sh && { echo "RESULT offline: block did not stop"; exit 1; }
+          ok "after offline upgrade"; unfunction curl
+          git() { echo "fake: clone failed" >&2; return 128; }
+          . /tmp/block.sh && { echo "RESULT clone: block did not stop"; exit 1; }
+          ok "after failed clone"; unfunction git
+          npm() { if [ "$1" = run ]; then echo "fake: build failed" >&2; return 1; fi; command npm "$@"; }
+          . /tmp/block.sh && { echo "RESULT build: block did not stop"; exit 1; }
+          pwd; ok "after failed build"; unfunction npm
+          . /tmp/block.sh || { echo "RESULT rerun failed"; exit 1; }
+          ok "after upgrade from the folder the failed build left"
+          printf 'const { parseFile } = await import(process.env.HOME + "/ix-src/core-ingestion/dist/index.js"); for (const [f, s] of [["a.ts","export const a = 1;"],["a.php","<?php class A {}"],["a.cs","class A {}"]]) { if (!parseFile(f, s)?.entities.length) throw new Error(f); } console.log("RESULT parsing after the move: ok");' > /tmp/p.mjs
+          node /tmp/p.mjs || exit 1
+          ls -d ~/ix-src*; find ~/.npm ~/ix-src -user root | wc -l
+      - name: ripgrep from its releases page
         run: |
           set -eu
-          TAG=$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/ix-infrastructure/Ix/releases/latest)") &&
-          rm -rf ~/ix-src &&
-          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src &&
-          cd ~/ix-src/ix-cli &&
-          npm ci &&
-          npm version "${TAG#v}" --no-git-tag-version --allow-same-version &&
-          npm run build &&
-          chmod +x dist/cli/main.js &&
-          sudo ln -sf ~/ix-src/ix-cli/dist/cli/main.js /usr/local/bin/ix
-          cd /tmp; ls -l /usr/local/bin/ix; ix --version | grep -Fx "${TAG#v}"
-          ix upgrade --check || echo "check failed (GitHub API)"
-          echo "root-owned files: $(find ~/.npm ~/ix-src -user root | wc -l)"
-      - name: Remove
-        run: sudo rm /usr/local/bin/ix; rm -rf ~/ix-src; if command -v ix; then exit 1; fi; echo removed
+          cd /tmp; U=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/BurntSushi/ripgrep/releases/latest); V=${U##*/}
+          curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/$V/ripgrep-$V-x86_64-apple-darwin.tar.gz" | tar xz
+          sudo cp "ripgrep-$V-x86_64-apple-darwin/rg" /usr/local/bin/; echo "RESULT $(rg --version | head -1)"
