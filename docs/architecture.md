@@ -288,12 +288,13 @@ packages lack a prebuild and fails when a dependency update changes that.
 | Markdown links | `ix-cli/scripts/check-links.mjs` | `node ix-cli/scripts/check-links.mjs` | `links` |
 | Docs site build, and links in the built site | `docs-site/` | `cd docs-site && npm run build` | `docs-site` |
 | Skill and MCP installers | `scripts/install-skill.sh`, `ix mcp install` | — | `harness-install-smoke`, `harness-install-smoke-windows` |
+| Security scans that gate the merge | `.github/workflows/secret-scan.yml`, `config-security.yml`, `dependency-review.yml` | — | `config-security`; on PRs also `secret-scan` and `dependency-review` |
 | All of the above passed | — | — | `ci-success` |
 
 Slow scale tests (`*.slow.test.ts`, `npm run test:slow`) are not run in CI.
 Other workflows run separately: `plugin-contract.yml` (every `ix` invocation in
 the editor plugins names a real command and flags; advisory and nightly),
-`windows-install.yml`, the release dry run, and the security, secret-scan,
-CodeQL, dependency-review and pull-request-title checks.
+`windows-install.yml`, the release dry run, and the advisory security scans
+(`security.yml`, CodeQL) and pull-request-title checks.
 [Before you open a PR](../CONTRIBUTING.md#before-you-open-a-pr) lists every
 command CI runs.
