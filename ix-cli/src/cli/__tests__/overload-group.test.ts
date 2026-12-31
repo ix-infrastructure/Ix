@@ -432,6 +432,37 @@ describe("one overload calling another", () => {
     expect(again.children ?? []).toEqual([]);
   });
 
+  it("trace --depth: an overload met below the root is not expanded there as itself", async () => {
+    // `far` and `deep` are first met at the limit, so the walk looks for nodes
+    // to follow a second time; `far` leads back to two overloads.
+    const [mid, far, deep] = [fn("mid", 100), fn("far", 110), fn("deep", 120)];
+    nodes.push(mid, far, deep);
+    edges.push(edge(save.id, mid.id), edge(mid.id, far.id), edge(mid.id, deep.id));
+    edges.push(edge(PUT_2, far.id), edge(far.id, PUT_3), edge(far.id, PUT_2));
+    const body = JSON.parse((await run(["trace", "put", "--downstream", "--kind", "calls", "--depth", "3", "--format", "json"])).stdout);
+    expect(names(body.tree)).toEqual(["far", "flush", "log", "save"]);
+    const again = flat(body.tree).filter((n) => n.name === "put");
+    expect(again.length).toBeGreaterThan(0);
+    for (const n of again) {
+      expect(n.cycle).toBe(true);
+      expect(n.children ?? []).toEqual([]);
+    }
+    // One expansion per overload for the root, none for an overload met again.
+    for (const p of puts) expect(expandCalls().filter((c) => c.startsWith(p.id))).toHaveLength(1);
+  });
+
+  it("trace --tests-only: an overload of the root is not a test found", async () => {
+    for (const p of puts) p.attrs.role = "test";
+    edges.push(edge(flush.id, PUT_3));
+    try {
+      const body = JSON.parse((await run(["trace", "put", "--downstream", "--kind", "calls", "--tests-only", "--include-tests", "--format", "json"])).stdout);
+      expect(body.summary).toMatchObject({ tests_found: 0 });
+      expect(body.tree).toEqual([]);
+    } finally {
+      for (const p of puts) delete p.attrs.role;
+    }
+  });
+
   it("depends: the dependents are at the root, none of them a cycle", async () => {
     const body = JSON.parse((await run(["depends", "put", "--format", "json"])).stdout);
     expect(names(body.tree)).toEqual(["alpha", "beta", "gamma", "shared"]);
