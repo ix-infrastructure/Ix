@@ -1,10 +1,9 @@
 name: Config Security
 
+# Called by ci.yml, so that `CI Passed` waits for it. The `main` ruleset requires
+# only that check: a workflow with its own triggers reports and gates nothing.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -18,9 +17,26 @@ jobs:
         with:
           persist-credentials: false
 
+      # Installed in its own step because trivy-action has one `cache` switch for
+      # the binary and the checks. Only the binary should be cached.
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.70.0
+          cache: "true"
+
       - name: Run Trivy misconfig scanner
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Use the checks built into the Trivy version installed above. By
+          # default Trivy downloads the latest ones, so a new check could turn
+          # every PR red with no change here.
+          TRIVY_SKIP_CHECK_UPDATE: "true"
         with:
+          # A restored cache could hold a downloaded bundle, which wins over the
+          # built-in checks.
+          cache: "false"
+          skip-setup-trivy: "true"
           scan-type: fs
           scanners: misconfig
           severity: HIGH,CRITICAL
