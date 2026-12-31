@@ -2,6 +2,7 @@
 
 import type { IxClient } from "../../client/api.js";
 import { relativePath } from "../format.js";
+import { degreeCounts } from "./degree-counts.js";
 import type { EntityLocation } from "./facts.js";
 
 /**
@@ -93,7 +94,7 @@ export function isTestPath(path: string): boolean {
 }
 
 export async function collectRelatedFiles(
-  client: Pick<IxClient, "expand">,
+  client: Pick<IxClient, "expand"> & Partial<Pick<IxClient, "degree" | "endpoint">>,
   target: { id: string; kind: string },
   facts: {
     path?: string;
@@ -231,18 +232,28 @@ export async function collectRelatedFiles(
   const pool = [...candidates.entries()]
     .sort((a, b) => b[1].score - a[1].score || cmp(a[0], b[0]))
     .slice(0, DEGREE_POOL);
-  const degrees = await mapLimit(pool, async ([path, c]) => {
-    // A file reached only through a call has no node of its own in the walk,
-    // and an unmeasured file escaped the penalty entirely: `format.ts`,
-    // imported by thirty commands, ranked as if nothing imported it. Its node
-    // is one CONTAINS step above whatever was reached in it.
-    if (!fileNodes.has(path) && c.best) {
-      const up = await client.expand(c.best.id, { direction: "in", predicates: ["CONTAINS"], hops: 2 }).catch(() => EMPTY);
-      const file = (up.nodes as GraphNodeLike[]).find((n) => n.kind === "file");
-      if (file) fileNodes.set(path, file);
-    }
+  // First the file node of each pooled path. A file reached only through a
+  // call has no node of its own in the walk, and an unmeasured file escaped
+  // the penalty entirely: `format.ts`, imported by thirty commands, ranked as
+  // if nothing imported it. Its node is one CONTAINS step above whatever was
+  // reached in it.
+  await mapLimit(pool, async ([path, c]) => {
+    if (fileNodes.has(path) || !c.best) return;
+    const up = await client.expand(c.best.id, { direction: "in", predicates: ["CONTAINS"], hops: 2 }).catch(() => EMPTY);
+    const file = (up.nodes as GraphNodeLike[]).find((n) => n.kind === "file");
+    if (file) fileNodes.set(path, file);
+  });
+  // Then every file's import degree in ONE request (POST /v1/degree, distinct
+  // neighbours): it was one expand per file, forty requests carrying every
+  // importer of every file. A backend without the route, or a count it does
+  // not give, falls back to that expand for the files concerned.
+  const fileIds = pool.map(([path]) => fileNodes.get(path)?.id).filter((id): id is string => !!id);
+  const counted = await degreeCounts(client, fileIds, { direction: "both", predicates: ["IMPORTS"] });
+  const degrees = await mapLimit(pool, async ([path]) => {
     const file = fileNodes.get(path);
     if (!file) return undefined;
+    const n = counted.get(file.id);
+    if (n !== undefined) return n;
     const result = await client.expand(file.id, { direction: "both", predicates: ["IMPORTS"] }).catch(() => undefined);
     return result?.nodes.length;
   });
