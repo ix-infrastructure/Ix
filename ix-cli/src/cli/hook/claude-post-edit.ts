@@ -33,7 +33,10 @@ import { selectTests, suggestTestCommand, testLine, type SelectedTest } from "..
  * declaration header, or changed a type's declarations -- and lists only the
  * dependents it is confident of (same file, or an edge whose confidence
  * clears `IX_HOOK_MIN_CONFIDENCE`, default 0.8) that the agent has not edited
- * yet. A body-only edit is silent. `IX_HOOK_REPORT=all` restores the older
+ * yet. It says that and no more: it does not check whether they still fit. A
+ * change that only adds an optional parameter or changes a default lists no
+ * plain callers, and callers in test files are counted, not listed. A
+ * body-only edit is silent. `IX_HOOK_REPORT=all` restores the older
  * report on every edited symbol.
  *
  * After an edit whose symbols a test reaches with good evidence, the output
@@ -266,6 +269,10 @@ export interface SymbolLog {
   body_only: boolean;
   /** The tier of each shown row (`same_file`, `importer`, or the edge's tier). */
   tiers: string[];
+  /** Callers not listed because the change leaves their calls valid; absent when none. */
+  compatible?: number;
+  /** Dependents in test files, counted but not listed; absent when none. */
+  tests?: number;
 }
 
 /** `interface`: report only interface changes (the default); `all`: every edited symbol, as before. */
@@ -342,7 +349,7 @@ function testSuggestion(results: AroundResult[], t: TestContext, notes: string[]
  * fitted to what the line leaves of the budget, so the whole stays inside it.
  */
 function reportWithTests(
-  results: AroundResult[], budget: number, mode: ReportMode, t: TestContext,
+  results: AroundResult[], budget: number, mode: ReportMode, t: TestContext, already: ReadonlySet<string>,
 ): HookOutcome {
   const notes: string[] = [];
   const tests = testSuggestion(results, t, notes);
@@ -350,9 +357,9 @@ function reportWithTests(
   const reserve = line ? estimateTokens(line) + 1 : 0;
   if (line && reserve > budget - 40) {
     notes.push("tests: command_over_budget");
-    return withNotes(summarize(mode === "all" ? forAllReport(results) : results, budget, mode), notes);
+    return withNotes(summarize(mode === "all" ? forAllReport(results) : results, budget, mode, already), notes);
   }
-  const outcome = withNotes(summarize(mode === "all" ? forAllReport(results) : results, budget - reserve, mode), notes);
+  const outcome = withNotes(summarize(mode === "all" ? forAllReport(results) : results, budget - reserve, mode, already), notes);
   if (!line || !tests) return outcome;
   const text = outcome.text ? `${outcome.text}\n${line}` : line;
   return { ...outcome, text, output: postToolUseOutput(text), renderedTokens: estimateTokens(text), testsSuggested: tests };
@@ -428,12 +435,18 @@ function resolveRoots(worktree: string, opts: HookOptions, deps: HookDeps): Root
   };
 }
 
-/** A worktree file as the graph spells it, or undefined when it is outside the workspace or not code. */
-function graphPath(roots: Roots, worktreeFile: string): string | undefined {
+/** A worktree file as the graph spells it, or undefined when it is outside the workspace. */
+function workspacePath(roots: Roots, worktreeFile: string): string | undefined {
   const rel = path.relative(roots.worktree, canonicalPath(worktreeFile));
   if (!isInside(rel)) return undefined;
   const relPath = path.relative(roots.workspaceRoot, path.join(roots.graphRoot, rel)).split(path.sep).join("/");
-  return isInside(relPath) && isSourcePath(relPath) ? relPath : undefined;
+  return isInside(relPath) ? relPath : undefined;
+}
+
+/** {@link workspacePath} of a file whose own symbols are worth reporting: not a test, documentation or build output. */
+function graphPath(roots: Roots, worktreeFile: string): string | undefined {
+  const relPath = workspacePath(roots, worktreeFile);
+  return relPath !== undefined && isSourcePath(relPath) ? relPath : undefined;
 }
 
 function gatherWith(deps: HookDeps, opts: HookOptions): (req: AroundRequest) => Promise<AroundResult> {
@@ -477,6 +490,27 @@ interface Block {
   /** Untouched confident sites, nearest first. */
   sites: AroundRef[];
   total: number;
+  /** Untouched confident dependents in test files: counted, not listed. */
+  tests: number;
+}
+
+/**
+ * What the session remembers instead of `path#id` once it was told of a
+ * compatible change. The symbol itself stays open: a later edit may turn the
+ * change into one its callers do have to follow.
+ */
+const compatibleKey = (key: string): string => `${key}~compatible`;
+
+/** The ids of `relPath`'s symbols this session is done with, and those it was only told of a compatible change to. */
+function toldIds(relPath: string, already: ReadonlySet<string>): Pick<AroundRequest, "exclude" | "last"> {
+  const exclude = new Set<string>();
+  const last = new Set<string>();
+  for (const key of already) {
+    if (!key.startsWith(`${relPath}#`)) continue;
+    const id = key.slice(relPath.length + 1);
+    if (id.endsWith("~compatible")) last.add(id.slice(0, -"~compatible".length)); else exclude.add(id);
+  }
+  return { exclude, ...(last.size > 0 ? { last } : {}) };
 }
 
 function span(a: number, b: number): string {
@@ -518,20 +552,44 @@ function toBlock(path: string, s: AroundSymbol): Block {
     for (const l of change.before ?? []) detail.push(`  was: ${l}`);
     for (const l of change.after ?? []) detail.push(`  now: ${l}`);
   }
-  return { key: symbolKey(path, s.id), path, symbol: s, lead, detail, sites, total };
+  return { key: symbolKey(path, s.id), path, symbol: s, lead, detail, sites, total, tests: s.filtered?.tests ?? 0 };
 }
 
-/** The line that introduces the sites: "2 of 5 callers still use the old signature:". */
+/**
+ * The line that introduces the sites: "2 of 5 callers not edited since:". It
+ * says what the diff shows and no more: whether a call still fits the new
+ * declaration is not checked.
+ */
 function countLine(b: Block, shown: number): string {
   const cut = shown > 0 && shown < b.total;
   const n = cut ? `${shown} of ${b.total}` : `${b.total}`;
-  const verb = (cut ? shown : b.total) === 1 ? "uses" : "use";
+  const one = (cut ? shown : b.total) === 1;
   const end = shown > 0 ? ":" : ".";
-  switch (b.symbol.change!.kind) {
-    case "removed": return `; ${n} call ${plural(b.total, "site", "sites")} still ${verb} it${end}`;
-    case "members": return `${n} ${plural(b.total, "user", "users")} not yet updated${end}`;
-    default: return `${n} ${plural(b.total, "caller", "callers")} still ${verb} the old signature${end}`;
-  }
+  const change = b.symbol.change!;
+  if (change.kind === "removed") return `; ${n} call ${plural(b.total, "site", "sites")} still ${one ? "uses" : "use"} it${end}`;
+  if (change.kind === "members") return `${n} ${plural(b.total, "user", "users")} not edited since${end}`;
+  const callers = `${n} ${plural(b.total, "caller", "callers")}`;
+  if (change.compatible) return `${callers} ${one ? "passes" : "pass"} it as a value and may now fill the added parameter${end}`;
+  return `${callers} not edited since${end}`;
+}
+
+/** For a compatible change: what became of the callers that are not listed. */
+function compatibleLine(s: AroundSymbol): string | undefined {
+  const change = s.change?.compatible;
+  if (!change) return undefined;
+  const n = s.filtered?.compatible ?? 0;
+  const what = [
+    ...(change.added > 0 ? [plural(change.added, "an optional parameter was added", "optional parameters were added")] : []),
+    ...(change.defaults > 0 ? [plural(change.defaults, "a default value changed", "default values changed")] : []),
+  ];
+  return `${n === 0 ? "Callers" : `${n} ${plural(n, "caller", "callers")}`} may not need a change: only ${what.join(" and ")}.`;
+}
+
+/** Dependents in test files are never listed; say how many there are. */
+function testsLine(b: Block): string | undefined {
+  if (b.tests === 0) return undefined;
+  const who = b.symbol.change!.kind === "members" ? plural(b.tests, "user", "users") : plural(b.tests, "caller", "callers");
+  return `${b.tests} ${who} in ${plural(b.tests, "a test file is", "test files are")} not shown.`;
 }
 
 function renderBlock(b: Block, rows: number, withDetail: boolean, snippet: number): string {
@@ -543,12 +601,16 @@ function renderBlock(b: Block, rows: number, withDetail: boolean, snippet: numbe
   else {
     lines.push(b.lead);
     if (withDetail) lines.push(...b.detail.map((l) => clip(l, snippet + 10)));
-    lines.push(count);
+    const compatible = compatibleLine(b.symbol);
+    if (compatible) lines.push(compatible);
+    if (b.total > 0) lines.push(count);
   }
   for (const r of shown) {
     const where = r.line !== undefined ? `${r.path}:${r.line}` : r.path;
     lines.push(r.snippet ? `  ${where} ${clip(r.snippet, snippet)}` : `  ${where}`);
   }
+  const tests = testsLine(b);
+  if (tests) lines.push(tests);
   return lines.join("\n");
 }
 
@@ -598,8 +660,15 @@ interface InterfaceBlocks {
  * Sort a set of answers into blocks to show (interface changes with
  * untouched confident dependents, at most `maxSymbols`) and symbols that
  * have nothing to show. A degraded or empty graph contributes nothing.
+ *
+ * `sitesOnly` (the Stop hook) shows only blocks that list a site: an agent is
+ * not kept going for a change its callers need not follow, or for a count of
+ * test callers alone. After an edit both are worth a line -- once: `already`
+ * holds what the session was told.
  */
-function interfaceBlocks(results: AroundResult[], maxSymbols: number): InterfaceBlocks {
+function interfaceBlocks(
+  results: AroundResult[], maxSymbols: number, opts: { sitesOnly?: boolean; already?: ReadonlySet<string> } = {},
+): InterfaceBlocks {
   const reported: string[] = [];
   const notes: string[] = [];
   const logs: SymbolLog[] = [];
@@ -614,6 +683,8 @@ function interfaceBlocks(results: AroundResult[], maxSymbols: number): Interface
       const log: SymbolLog = {
         symbol: `${r.path}#${s.name}`, change: kind, shown: 0,
         below_bar: s.filtered?.belowBar ?? 0, touched: s.filtered?.touched ?? 0, body_only: kind === "body", tiers: [],
+        ...(s.filtered?.compatible ? { compatible: s.filtered.compatible } : {}),
+        ...(s.filtered?.tests ? { tests: s.filtered.tests } : {}),
       };
       logs.push(log);
       if (kind === "body") {
@@ -621,12 +692,16 @@ function interfaceBlocks(results: AroundResult[], maxSymbols: number): Interface
         notes.push(`${r.path}#${s.name}: body_only`);
         continue;
       }
-      if (s.callers.total + s.users.total === 0) {
-        reported.push(symbolKey(r.path, s.id));
-        const why = log.below_bar + log.touched > 0 ? "no_untouched_confident_dependents" : "no_dependents";
+      const key = symbolKey(r.path, s.id);
+      const compatible = s.change?.compatible !== undefined;
+      const unlisted = opts.sitesOnly ? 0 : (log.compatible ?? 0) + (log.tests ?? 0);
+      if (s.callers.total + s.users.total + unlisted === 0) {
+        reported.push(compatible ? compatibleKey(key) : key);
+        const why = log.below_bar + log.touched + (log.compatible ?? 0) + (log.tests ?? 0) > 0 ? "no_untouched_confident_dependents" : "no_dependents";
         notes.push(`${r.path}#${s.name}: ${why}`);
         continue;
       }
+      if (compatible && opts.already?.has(compatibleKey(key))) { notes.push(`${r.path}#${s.name}: compatible_already_reported`); continue; }
       if (slots === 0) { complete = false; continue; }
       slots--;
       blocks.push(toBlock(r.path, s));
@@ -642,8 +717,8 @@ function interfaceBlocks(results: AroundResult[], maxSymbols: number): Interface
  * below the bar, counts as told. Nothing at all while the graph is degraded
  * or empty: an incomplete list would read as a complete one.
  */
-function summarizeInterface(results: AroundResult[], budget: number): HookOutcome {
-  const { blocks, reported, notes, logs, complete: allSlots } = interfaceBlocks(results, MAX_SYMBOLS);
+function summarizeInterface(results: AroundResult[], budget: number, already?: ReadonlySet<string>): HookOutcome {
+  const { blocks, reported, notes, logs, complete: allSlots } = interfaceBlocks(results, MAX_SYMBOLS, { already });
   let complete = allSlots;
   if (blocks.length === 0) return { reported, complete, notes, symbols: logs };
   const fitted = fitInterfaceBlocks(blocks, budget);
@@ -651,11 +726,11 @@ function summarizeInterface(results: AroundResult[], budget: number): HookOutcom
   blocks.forEach((b, i) => {
     const log = logs.find((l) => l.symbol === `${b.path}#${b.symbol.name}`)!;
     if (i >= fitted.shown.length) { complete = false; return; }
-    reported.push(b.key);
+    reported.push(b.symbol.change!.compatible ? compatibleKey(b.key) : b.key);
     pending.push({ key: b.key, path: b.path, name: b.symbol.name, change: b.symbol.change! });
     log.shown = fitted.shown[i];
     log.tiers = b.sites.slice(0, fitted.shown[i]).map((r) => r.tier ?? "unknown");
-    notes.push(`${b.path}#${b.symbol.name}: reported ${b.symbol.change!.kind}`);
+    notes.push(`${b.path}#${b.symbol.name}: reported ${b.symbol.change!.compatible ? "compatible " : ""}${b.symbol.change!.kind}`);
   });
   return {
     output: postToolUseOutput(fitted.text), text: fitted.text, reported, complete, notes, symbols: logs,
@@ -670,9 +745,13 @@ function summarizeInterface(results: AroundResult[], budget: number): HookOutcom
  *
  * `interface` (the hook's default) reports only interface changes; `all`
  * reports every edited symbol, as the hook did before the two modes.
+ * `already` is what the session was told; only compatible changes read it
+ * here, since the other symbols in it were never asked about.
  */
-export function summarize(results: AroundResult[], budget: number, mode: ReportMode = "all"): HookOutcome {
-  if (mode === "interface") return summarizeInterface(results, budget);
+export function summarize(
+  results: AroundResult[], budget: number, mode: ReportMode = "all", already?: ReadonlySet<string>,
+): HookOutcome {
+  if (mode === "interface") return summarizeInterface(results, budget, already);
   const reported: string[] = [];
   const notes: string[] = [];
   const shown: AroundResult[] = [];
@@ -721,7 +800,7 @@ export async function reportChangedFiles(
     const caps = mode === "interface" ? INTERFACE_CAPS : HOOK_CAPS;
     const results = await gatherChangedFiles(ctx, mode, testRequest(tests.on, caps), opts, deps);
     if (results === undefined) return NOTHING;
-    return reportWithTests(results, opts.budget ?? DEFAULT_TOKEN_BUDGET, mode, tests);
+    return reportWithTests(results, opts.budget ?? DEFAULT_TOKEN_BUDGET, mode, tests, ctx.already);
   } catch (err) {
     debug(`failed: ${err instanceof Error ? err.message : String(err)}`);
     return NOTHING;
@@ -750,17 +829,23 @@ async function gatherChangedFiles(
   const gather = gatherWith(deps, opts);
   const files = new SourceFiles(roots.sourceRoot);
 
-  // A site on a line the working tree's diff wrote (or next to one) was already updated.
+  // A call the working tree's diff wrote in, anywhere from its first line to
+  // its last, was already edited; so was one that starts next to a written line.
   const written = new Map<string, OldRange[]>();
   for (const f of ctx.files) {
     if (!f.newPath || !f.newRanges?.length) continue;
-    const rel = graphPath(roots, path.join(ctx.repoRoot, f.newPath));
+    // Any file, test files too: this asks where callers were edited, not what to report on.
+    const rel = workspacePath(roots, path.join(ctx.repoRoot, f.newPath));
     if (rel) written.set(rel, f.newRanges);
   }
   const classify: ClassifyOptions | undefined = mode === "interface"
     ? {
       minConfidence: minConfidence(opts.env ?? process.env),
-      touched: (p, line) => (written.get(p) ?? []).some((r) => line >= r.start - 1 && line <= r.end + 1),
+      // A removed name is reported as ever: an edit in a test, docs or example
+      // file does not count as an update of a caller there.
+      touched: (p, { line, end, last }, change) => (change !== "removed" || isSourcePath(p))
+        && (written.get(p) ?? []).some((r) => (line >= r.start - 1 && line <= r.end + 1)
+          || (r.insertion ? r.start >= line && r.end <= end : r.start <= last && r.end >= line)),
     }
     : undefined;
 
@@ -773,9 +858,9 @@ async function gatherChangedFiles(
     const head = showHead(ctx.repoRoot, f.oldPath);
     if (head === undefined) continue;
     const current = f.newPath ? read(path.join(ctx.repoRoot, f.newPath)) ?? "" : "";
-    const exclude = new Set([...ctx.already].filter((k) => k.startsWith(`${relPath}#`)).map((k) => k.slice(relPath.length + 1)));
     requests.push({
-      relPath, ranges: f.oldRanges, anchorLines: head.split("\n"), currentLines: current.split("\n"), files, exclude,
+      relPath, ranges: f.oldRanges, anchorLines: head.split("\n"), currentLines: current.split("\n"), files,
+      ...toldIds(relPath, ctx.already),
       ...request,
       ...(classify ? { classify } : {}),
     });
@@ -837,7 +922,7 @@ export async function checkBeforeStop(
   try {
     const results = await gatherChangedFiles({ ...ctx, already: new Set() }, "interface", { caps: STOP_CAPS }, opts, deps);
     if (results === undefined) return undefined;
-    const { blocks, notes, logs } = interfaceBlocks(results, STOP_MAX_SYMBOLS);
+    const { blocks, notes, logs } = interfaceBlocks(results, STOP_MAX_SYMBOLS, { sitesOnly: true });
     if (blocks.length === 0) { debug("nothing unresolved"); return undefined; }
     const budget = opts.budget ?? DEFAULT_TOKEN_BUDGET;
     // The lead's count is not known until the blocks are fitted: leave room for a long one.
@@ -904,7 +989,6 @@ export async function reportToolEdit(
     const where = locateEdit(input, current);
     if (!where) { debug("edit not located"); return NOTHING; }
 
-    const exclude = new Set([...already].filter((k) => k.startsWith(`${relPath}#`)).map((k) => k.slice(relPath.length + 1)));
     const mode = reportMode(opts.env ?? process.env);
     const edited = new Set(editedFiles.flatMap((f) => graphPath(roots, f) ?? []));
     const classify: ClassifyOptions | undefined = mode === "interface"
@@ -913,12 +997,12 @@ export async function reportToolEdit(
     const tests = testContext(roots, opts, suggestedTests, base);
     const result = await gatherWith(deps, opts)({
       relPath, ranges: where.ranges, anchorLines: where.anchorLines, currentLines: current.split("\n"),
-      files: new SourceFiles(roots.sourceRoot), exclude,
+      files: new SourceFiles(roots.sourceRoot), ...toldIds(relPath, already),
       ...testRequest(tests.on, classify ? INTERFACE_CAPS : HOOK_CAPS),
       ...(classify ? { classify } : {}),
     });
     if (!hasDependents(result)) debug("no dependents");
-    return reportWithTests([result], opts.budget ?? DEFAULT_TOKEN_BUDGET, mode, tests);
+    return reportWithTests([result], opts.budget ?? DEFAULT_TOKEN_BUDGET, mode, tests, already);
   } catch (err) {
     debug(`failed: ${err instanceof Error ? err.message : String(err)}`);
     return NOTHING;

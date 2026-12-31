@@ -1079,11 +1079,8 @@ export const CSHARP_QUERIES = `
 (invocation_expression function: (member_access_expression name: (identifier) @call.name)) @call
 
 ; Null-conditional method calls: user?.Save()
-; Parses as: invocation_expression → conditional_access_expression → member_binding_expression → identifier
-(invocation_expression
-  function: (conditional_access_expression
-    (member_binding_expression
-      (identifier) @call.name))) @call
+; Parses as: conditional_access_expression → invocation_expression → member_binding_expression → identifier
+(invocation_expression function: (member_binding_expression name: (identifier) @call.name)) @call
 
 ; Constructor calls: new Foo() and new Foo { Props }
 (object_creation_expression type: (identifier) @call.name) @call
@@ -1315,6 +1312,29 @@ export const PHP_QUERIES = `
 (class_declaration
   name: (name) @heritage.class
   body: (declaration_list
+    (use_declaration
+      [(name) (qualified_name)] @heritage.trait))) @heritage
+
+; ── Heritage: interfaces, traits and enums ───────────────────────────────────
+(interface_declaration
+  name: (name) @heritage.class
+  (base_clause
+    [(name) (qualified_name)] @heritage.extends)) @heritage
+
+(trait_declaration
+  name: (name) @heritage.class
+  body: (declaration_list
+    (use_declaration
+      [(name) (qualified_name)] @heritage.trait))) @heritage
+
+(enum_declaration
+  name: (name) @heritage.class
+  (class_interface_clause
+    [(name) (qualified_name)] @heritage.implements)) @heritage.impl
+
+(enum_declaration
+  name: (name) @heritage.class
+  body: (enum_declaration_list
     (use_declaration
       [(name) (qualified_name)] @heritage.trait))) @heritage
 
