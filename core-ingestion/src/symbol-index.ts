@@ -29,7 +29,7 @@ export interface FileSummary {
    */
   exportPublicNames?: Array<[string, string, string?]>;
   /** The file's IMPORTS relationships, as the import resolver reads them. */
-  imports: Array<{ dstName: string; importRaw?: string; importVia?: string; importAliased?: boolean }>;
+  imports: Array<{ dstName: string; importRaw?: string; importVia?: string; importAliased?: boolean; importLocal?: string }>;
   /** `[fqcn, typeName]` for unambiguous PHP types. */
   phpTypes?: Array<[string, string]>;
   /** Receiver inference facts needed across incremental batches. */
@@ -112,7 +112,7 @@ export function summaryBindings(s: Partial<BindingFields> | undefined): Map<stri
     for (const [name, type] of s.receiverFactories) out.set(`f\0${pkg}\0${name}\0${type}\0${imports}`, javaMember(s, name));
   }
   if (s.receiverHeritage?.length) {
-    const imports = heritageImportsKey(s.imports);
+    const imports = s.language === SupportedLanguages.PHP ? phpHeritageImportsKey(s.imports) : heritageImportsKey(s.imports);
     for (const [name, base] of s.receiverHeritage) out.set(`h\0${pkg}\0${name}\0${base}\0${imports}`, [name]);
   }
   // JS/TS `export * as ns from './a'` (key `export:ns`): what an importer's
@@ -166,6 +166,19 @@ export function heritageImportsKey(imports: Array<{ dstName: string }> | undefin
   return named ? `${key}\0\0${named}` : key;
 }
 
+/**
+ * `heritageImportsKey` for PHP, where `dstName` is only the last segment:
+ * `use App\A\Base` and `use App\B\Base` name different parents. So the full
+ * path counts, and so does the name an alias binds it to.
+ */
+function phpHeritageImportsKey(
+  imports: Array<{ dstName: string; importRaw?: string; importAliased?: boolean; importLocal?: string }> | undefined,
+): string {
+  const keys = (imports ?? []).map(i =>
+    `${i.importRaw ?? i.dstName}${i.importAliased ? ` as ${i.importLocal ?? ''}` : ''}`);
+  return [...new Set(keys)].sort().join('\0');
+}
+
 // ── Dependents (IN-11) ──────────────────────────────────────────────────
 // A file that did not change can still need re-resolving: a call it makes may
 // now resolve somewhere else, or nowhere, because a name it uses was added,
@@ -210,7 +223,7 @@ export function importsChanged(before: StoredFileSummary | undefined, after: Sto
     JSON.stringify((s.imports ?? [])
       // An aliased Python import resolves by full path only, so adding or
       // dropping `as m` changes what it names. Unaliased keys stay as they were.
-      .map(i => `${i.dstName ?? ''}\0${i.importRaw ?? ''}${i.importAliased ? '\0aliased' : ''}`).sort());
+      .map(i => `${i.dstName ?? ''}\0${i.importRaw ?? ''}${i.importAliased ? '\0aliased' : ''}${i.importLocal ? `\0${i.importLocal}` : ''}`).sort());
   return key(before) !== key(after);
 }
 

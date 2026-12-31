@@ -29,6 +29,9 @@ import { isRawId } from "./resolve.js";
  *   at the limit, and so never expanded, is fetched anyway when it also sits
  *   shallower. On `ix trace ingestFiles --upstream` that is 20 nodes fetched
  *   for the old walk's 10 — still no slower, the requests being parallel.
+ *   Such a node's neighbours were then missing from the tree although they
+ *   sit within the limit. `everyNodeWithinDepth` (an explicit `--depth`) adds
+ *   them from the lists already fetched; see `depthFirst`.
  * - **The cap cuts the walk.** The breadth-first tree is returned as it stood
  *   when the cap was reached: every node at depth d is kept before any node at
  *   depth d+1, where the depth-first walk spent the whole budget down its first
@@ -70,7 +73,12 @@ export function createLimiter(max: number): Limiter {
     });
 }
 
-export interface TreeWalkOptions<T extends { children: T[] }> {
+interface WalkedNode<T> {
+  id: string;
+  children: T[];
+}
+
+export interface TreeWalkOptions<T extends WalkedNode<T>> {
   rootId: string;
   /**
    * Other ids the root stands for (the overloads of a root that is an
@@ -96,6 +104,17 @@ export interface TreeWalkOptions<T extends { children: T[] }> {
   makeNode: (raw: any, predicate: string, seen: { name: string; resolved: boolean; cycle: boolean }) => T;
   /** Shared when several walks run at once, so the bound holds across them. */
   limiter?: Limiter;
+  /**
+   * List every node at most `maxDepth` steps away. Without it, a node the
+   * depth-first order first meets at the limit is not expanded where it turns
+   * up again nearer the root, and what only it leads to is left out.
+   */
+  everyNodeWithinDepth?: boolean;
+  /**
+   * Keep only the nodes this accepts and the nodes on the way to them. It is
+   * applied to the finished tree, so the counters still describe the walk.
+   */
+  only?: (raw: any) => boolean;
 }
 
 export interface TreeWalkResult<T> {
@@ -104,6 +123,8 @@ export interface TreeWalkResult<T> {
   depthLimited: boolean;
   nodesVisited: number;
   maxDepthReached: number;
+  /** With `only`: how many different nodes in the tree it accepted. */
+  matches?: number;
 }
 
 type Neighbours = (nodeId: string) => Promise<any[][]>;
@@ -116,7 +137,7 @@ interface WalkState {
   maxDepthReached: number;
 }
 
-export async function walkTree<T extends { children: T[] }>(opts: TreeWalkOptions<T>): Promise<TreeWalkResult<T>> {
+export async function walkTree<T extends WalkedNode<T>>(opts: TreeWalkOptions<T>): Promise<TreeWalkResult<T>> {
   const limit = opts.limiter ?? createLimiter(EXPAND_CONCURRENCY);
   const fetched = new Map<string, Promise<any[][]>>();
   // Set once the walk is decided: requests still queued behind the limiter are
@@ -139,10 +160,18 @@ export async function walkTree<T extends { children: T[] }>(opts: TreeWalkOption
     return splitByPredicate(nodeId, opts.predicates, answer) ?? onePerPredicate(nodeId);
   };
 
+  const accepted = new Set<string>();
   const neighbours: Neighbours = (nodeId) => {
     let lists = fetched.get(nodeId);
     if (!lists) {
       lists = fetchLists(nodeId).then((raw) => (opts.order ? raw.map(opts.order) : raw));
+      const only = opts.only;
+      if (only) {
+        lists = lists.then((raw) => {
+          for (const n of raw.flat()) if (only(n)) accepted.add(n.id);
+          return raw;
+        });
+      }
       // A prefetch the walk never reads must not surface as an unhandled
       // rejection; one it does read still throws where it is awaited.
       lists.catch(() => {});
@@ -151,13 +180,53 @@ export async function walkTree<T extends { children: T[] }>(opts: TreeWalkOption
     return lists;
   };
 
-  try {
-    const levels = await breadthFirst(opts, neighbours);
+  const walk = async (): Promise<TreeWalkResult<T>> => {
+    const depths = new Map<string, number>();
+    const levels = await breadthFirst(opts, neighbours, depths);
     if (levels.truncated) return levels;
-    return await depthFirst(opts, neighbours);
+    if (!opts.everyNodeWithinDepth) return depthFirst(opts, neighbours);
+    const deep = await depthFirst(opts, neighbours, depths);
+    // Expanding a node a second time lists some nodes twice. If that is what
+    // spends the cap, the breadth-first tree has every node and fits it.
+    // `depthLimited` is the breadth-first pass's too: a node stopped at the
+    // limit and expanded nearer the root hides nothing.
+    return deep.truncated ? levels : { ...deep, depthLimited: levels.depthLimited };
+  };
+
+  try {
+    const result = await walk();
+    return opts.only ? keepRoutesTo(result, new Set([opts.rootId, ...(opts.rootAliases ?? [])]), accepted) : result;
   } finally {
     done = true;
   }
+}
+
+/**
+ * The tree cut down to the nodes whose raw form `only` accepts and the nodes
+ * that lead to one. A node counts as leading there wherever it is listed, also
+ * where it is only a `cycle` mark for a subtree shown elsewhere, so the result
+ * does not depend on which occurrence was expanded. The root is what was asked
+ * about: a way back through it leads nowhere new.
+ */
+function keepRoutesTo<T extends WalkedNode<T>>(
+  result: TreeWalkResult<T>, rootIds: ReadonlySet<string>, accepted: Set<string>,
+): TreeWalkResult<T> {
+  const parents = new Map<string, Set<string>>();
+  const collect = (nodes: T[], parentId?: string): void => {
+    for (const n of nodes) {
+      if (!parents.has(n.id)) parents.set(n.id, new Set());
+      if (parentId !== undefined) parents.get(n.id)!.add(parentId);
+      collect(n.children, n.id);
+    }
+  };
+  collect(result.tree);
+  const keep = new Set([...parents.keys()].filter((id) => !rootIds.has(id) && accepted.has(id)));
+  const matches = keep.size;
+  // A Set's iterator also visits what is added while it runs.
+  for (const id of keep) for (const parent of parents.get(id)!) keep.add(parent);
+  const prune = (nodes: T[]): T[] =>
+    nodes.filter((n) => keep.has(n.id)).map((n) => ({ ...n, children: prune(n.children) }));
+  return { ...result, tree: prune(result.tree), matches };
 }
 
 /**
@@ -222,13 +291,20 @@ function newState(opts: { rootId: string; rootAliases?: readonly string[] }): Wa
   return { visited: new Set([opts.rootId, ...(opts.rootAliases ?? [])]), nodesVisited: 0, truncated: false, depthLimited: false, maxDepthReached: 0 };
 }
 
-/** Count and mark one neighbour, the way both walk orders do. */
-function admit<T extends { children: T[] }>(
-  opts: TreeWalkOptions<T>, state: WalkState, n: any, predicate: string,
-): { node: T; followed: boolean } {
+function nameOf(n: any): { name: string; resolved: boolean } {
   const name = n.name || n.attrs?.name || "";
-  const resolved = !!name && !isRawId(name);
-  const cycle = state.visited.has(n.id);
+  return { name, resolved: !!name && !isRawId(name) };
+}
+
+/**
+ * Count and mark one neighbour, the way both walk orders do. `again` follows a
+ * node that was already listed.
+ */
+function admit<T extends WalkedNode<T>>(
+  opts: TreeWalkOptions<T>, state: WalkState, n: any, predicate: string, again = false,
+): { node: T; followed: boolean } {
+  const { name, resolved } = nameOf(n);
+  const cycle = state.visited.has(n.id) && !again;
   state.nodesVisited++;
   state.visited.add(n.id);
   return { node: opts.makeNode(n, predicate, { name, resolved, cycle }), followed: resolved && !cycle };
@@ -238,18 +314,50 @@ function admit<T extends { children: T[] }>(
  * The old recursive walk, unchanged except that it reads each node's
  * neighbours from the lists the breadth-first pass already fetched — which
  * also lets it tell a spent budget from a cut.
+ *
+ * `depths` (every node's distance from the root, from the breadth-first pass)
+ * makes it list every node within the depth limit. A node already listed is
+ * then followed again where it is nearer the root than before, if
+ * - it was first met at the limit, so it was never expanded, or
+ * - it was expanded too deep to reach a node that is within the limit from
+ *   here. This is checked where the node is at its own distance from the root,
+ *   and only along shortest paths, which is enough to list everything.
+ * Everything read for this was fetched by the breadth-first pass. When nothing
+ * was stopped at the limit the tree is the old walk's.
  */
-async function depthFirst<T extends { children: T[] }>(
-  opts: TreeWalkOptions<T>, neighbours: Neighbours,
+async function depthFirst<T extends WalkedNode<T>>(
+  opts: TreeWalkOptions<T>, neighbours: Neighbours, depths?: Map<string, number>,
 ): Promise<TreeWalkResult<T>> {
   const state = newState(opts);
+  /** Nodes listed at the depth limit and not expanded anywhere yet. */
+  const stopped = new Set<string>();
+  /** Nodes `leadsToUnlisted` found nothing under. That stays true. */
+  const settled = new Set<string>();
+
+  async function leadsToUnlisted(nodeId: string, depth: number): Promise<boolean> {
+    if (depth >= opts.maxDepth || settled.has(nodeId)) return false;
+    for (const n of (await neighbours(nodeId)).flat()) {
+      if (depths!.get(n.id) !== depth + 1) continue;
+      if (!state.visited.has(n.id)) return true;
+      if (nameOf(n).resolved && await leadsToUnlisted(n.id, depth + 1)) return true;
+    }
+    settled.add(nodeId);
+    return false;
+  }
+
+  async function followAgain(n: any, depth: number): Promise<boolean> {
+    if (!depths || stopped.size === 0 || depth >= opts.maxDepth) return false;
+    if (!state.visited.has(n.id) || !nameOf(n).resolved) return false;
+    return stopped.has(n.id) || (depths.get(n.id) === depth && await leadsToUnlisted(n.id, depth));
+  }
 
   async function expand(nodeId: string, depth: number): Promise<T[]> {
     // Stopping at the depth bound is not the same as cutting something off:
     // there may have been nothing below. `truncated` stays a claim that nodes
     // were definitely lost — which only the node cap can know — and
     // `depthLimited` says the walk stopped descending.
-    if (depth > opts.maxDepth) { state.depthLimited = true; return []; }
+    if (depth > opts.maxDepth) { state.depthLimited = true; stopped.add(nodeId); return []; }
+    stopped.delete(nodeId);
     const lists = await neighbours(nodeId);
     if (state.nodesVisited >= opts.maxNodes) {
       // The budget is spent, but a node with nothing below it loses nothing.
@@ -269,7 +377,8 @@ async function depthFirst<T extends { children: T[] }>(
         if (state.nodesVisited >= opts.maxNodes) { state.truncated = true; break; }
         if (levelSeen.has(n.id)) continue;
         levelSeen.add(n.id);
-        const { node, followed } = admit(opts, state, n, opts.predicates[i]);
+        const again = await followAgain(n, depth);
+        const { node, followed } = admit(opts, state, n, opts.predicates[i], again);
         if (followed) node.children = await expand(n.id, depth + 1);
         children.push(node);
       }
@@ -284,12 +393,14 @@ async function depthFirst<T extends { children: T[] }>(
 /**
  * The same walk in breadth-first order: a FIFO queue of nodes to expand, each
  * one's neighbours requested when it is queued and read strictly in queue
- * order.
+ * order. `depths` receives each node's distance from the root.
  */
-async function breadthFirst<T extends { children: T[] }>(
-  opts: TreeWalkOptions<T>, neighbours: Neighbours,
+async function breadthFirst<T extends WalkedNode<T>>(
+  opts: TreeWalkOptions<T>, neighbours: Neighbours, depths: Map<string, number>,
 ): Promise<TreeWalkResult<T>> {
   const state = newState(opts);
+  // The root's aliases are the root: no nearer occurrence is to be expanded.
+  for (const id of state.visited) depths.set(id, 0);
   const tree: T[] = [];
   const queue: Array<{ id: string; depth: number; into: T[] }> = [];
   const enqueue = (id: string, depth: number, into: T[]): void => {
@@ -317,6 +428,7 @@ async function breadthFirst<T extends { children: T[] }>(
           if (state.nodesVisited >= opts.maxNodes) { state.truncated = true; break; }
           if (levelSeen.has(n.id)) continue;
           levelSeen.add(n.id);
+          if (!depths.has(n.id)) depths.set(n.id, depth);
           const { node, followed } = admit(opts, state, n, opts.predicates[i]);
           if (followed) enqueue(n.id, depth + 1, node.children);
           into.push(node);
