@@ -51,6 +51,33 @@ function reject(message) {
   throw new Error(`unsafe archive: ${message}`);
 }
 
+// Reject symlinked ancestors of an extraction destination, except platform
+// aliases (/var, /tmp on macOS) and components at or above the caller's trust
+// boundary (for example the user's home directory reached through /home).
+function assertNoSymlinkAncestors(destinationPath, boundary, label) {
+  const boundaries = new Set();
+  if (boundary) {
+    const resolvedBoundary = resolve(boundary);
+    boundaries.add(resolvedBoundary);
+    try {
+      boundaries.add(realpathSync(resolvedBoundary));
+    } catch {
+      // Keep the lexical boundary when it cannot be resolved.
+    }
+  }
+  let ancestor = destinationPath;
+  while (true) {
+    if (boundaries.has(ancestor)) break;
+    const info = lstatSync(ancestor);
+    if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") {
+      reject(`${label} extraction destination has a symlink component: ${ancestor}`);
+    }
+    const parent = dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+}
+
 function decodeName(buffer, encoding = "utf8") {
   try {
     if (encoding === "ascii") {
@@ -165,7 +192,7 @@ function ensureZipDirectory(base, relativePath, createdDirectories) {
   return current;
 }
 
-function inspectZipArchive(source, expectedRoot, destination) {
+function inspectZipArchive(source, expectedRoot, destination, boundary) {
   const createdFiles = [];
   const createdDirectories = [];
   try {
@@ -279,16 +306,7 @@ function inspectZipArchive(source, expectedRoot, destination) {
       const destinationInfo = lstatSync(destinationPath);
       if (!destinationInfo.isDirectory() || destinationInfo.isSymbolicLink()) reject("ZIP extraction destination must be an existing, non-symlink directory");
       if (readdirSync(destinationPath).length !== 0) reject("ZIP extraction destination must be empty");
-      let ancestor = destinationPath;
-      while (true) {
-        const info = lstatSync(ancestor);
-        // macOS reaches every TMPDIR through the system symlinks /var and /tmp,
-        // which are part of the platform rather than an attack on the destination.
-        if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") reject(`ZIP extraction destination has a symlink component: ${ancestor}`);
-        const parent = dirname(ancestor);
-        if (parent === ancestor) break;
-        ancestor = parent;
-      }
+      assertNoSymlinkAncestors(destinationPath, boundary, "ZIP");
       for (const member of members) {
         if (member.isDirectory) ensureZipDirectory(destinationPath, member.name, createdDirectories);
       }
@@ -352,10 +370,10 @@ export function verifyZipArchive(zipPathOrBytes, expectedRoot) {
 }
 
 /** Extract a ZIP from one bounded byte snapshot, never reopening its pathname. */
-export function extractZipArchive(zipPathOrBytes, destination, expectedRoot, expectedSha256) {
+export function extractZipArchive(zipPathOrBytes, destination, expectedRoot, expectedSha256, boundary) {
   const archiveBytes = Buffer.isBuffer(zipPathOrBytes) ? zipPathOrBytes : readPinnedArchiveBytes(zipPathOrBytes);
   verifyPinnedArchiveSha256(archiveBytes, expectedSha256);
-  return inspectZipArchive(archiveBytes, expectedRoot, destination);
+  return inspectZipArchive(archiveBytes, expectedRoot, destination, boundary);
 }
 
 function octalField(field, label) {
@@ -625,7 +643,11 @@ function readPinnedArchiveBytes(archivePath) {
 
 function openDirectoryNoFollow(directoryPath) {
   const descriptorRoot = process.platform === "linux" ? "/proc/self/fd" : "/dev/fd";
-  const flags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW;
+  // Linux O_PATH needs no read permission on the directory itself, so a parent
+  // that is searchable but not listable (mode 711, like /home on some hosts)
+  // can still be traversed. Fall back to O_RDONLY where O_PATH is unavailable.
+  const directoryFlags = process.platform === "linux" && typeof fsConstants.O_PATH === "number" ? fsConstants.O_PATH : fsConstants.O_RDONLY;
+  const flags = directoryFlags | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW;
   let parentFd = openSync(sep, flags);
   try {
     for (const component of directoryPath.split(sep).filter(Boolean)) {
@@ -658,7 +680,7 @@ export function verifyPinnedArchiveSha256(archiveBytes, expectedSha256) {
 }
 
 /** Verify and extract one pinned TAR.GZ byte snapshot through tar's stdin. */
-export async function extractTarArchive(archivePathOrBytes, destination, expectedRoot, expectedSha256) {
+export async function extractTarArchive(archivePathOrBytes, destination, expectedRoot, expectedSha256, boundary) {
   const requestedPath = resolve(destination);
   const requestedInfo = lstatSync(requestedPath);
   if (!requestedInfo.isDirectory() || requestedInfo.isSymbolicLink()) {
@@ -679,19 +701,9 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   }
   if (readdirSync(destinationPath).length !== 0) reject("tar extraction destination must be empty");
   // Walk the caller's path, not the realpath: realpathSync above would hide a
-  // symlinked ancestor. macOS reaches every TMPDIR through the system symlinks
-  // /var and /tmp; those are part of the platform, not an attack on the
-  // destination. Every other symlinked ancestor is still rejected.
-  let ancestor = requestedPath;
-  while (true) {
-    const info = lstatSync(ancestor);
-    if (info.isSymbolicLink() && ancestor !== "/var" && ancestor !== "/tmp") {
-      reject(`tar extraction destination has a symlink component: ${ancestor}`);
-    }
-    const parent = dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
-  }
+  // symlinked ancestor. Platform aliases /var and /tmp and the caller's trust
+  // boundary are allowed; every other symlinked ancestor is still rejected.
+  assertNoSymlinkAncestors(requestedPath, boundary, "tar");
   const archiveBytes = Buffer.isBuffer(archivePathOrBytes) ? archivePathOrBytes : readPinnedArchiveBytes(archivePathOrBytes);
   verifyPinnedArchiveSha256(archiveBytes, expectedSha256);
   const result = await verifyTarArchive(archiveBytes, expectedRoot);
@@ -704,48 +716,43 @@ export async function extractTarArchive(archivePathOrBytes, destination, expecte
   if (process.platform !== "linux" && process.platform !== "darwin") {
     reject(`descriptor-anchored tar extraction is not supported on ${process.platform}`);
   }
-  const previousUmask = process.umask(0o077);
-  try {
-    if (process.platform === "linux") {
-      const destinationFd = openDirectoryNoFollow(destinationPath);
-      try {
-        const openedInfo = fstatSync(destinationFd);
-        const currentInfo = lstatSync(destinationPath);
-        if (!openedInfo.isDirectory() || currentInfo.isSymbolicLink()
-          || openedInfo.dev !== destinationInfo.dev || openedInfo.ino !== destinationInfo.ino
-          || currentInfo.dev !== openedInfo.dev || currentInfo.ino !== openedInfo.ino) {
-          reject("tar extraction destination changed while it was being opened");
-        }
-        execFileSync(
-          "tar",
-          ["-xzf", "-", "-C", "/proc/self/fd/3", "--strip-components=1", "-o"],
-          { input: archiveBytes, stdio: ["pipe", "ignore", "pipe", destinationFd] },
-        );
-        const afterInfo = lstatSync(destinationPath);
-        const openedAfterInfo = fstatSync(destinationFd);
-        if (afterInfo.isSymbolicLink() || afterInfo.dev !== openedAfterInfo.dev || afterInfo.ino !== openedAfterInfo.ino) {
-          reject("tar extraction destination was replaced during extraction");
-        }
-      } finally {
-        closeSync(destinationFd);
+  if (process.platform === "linux") {
+    const destinationFd = openDirectoryNoFollow(destinationPath);
+    try {
+      const openedInfo = fstatSync(destinationFd);
+      const currentInfo = lstatSync(destinationPath);
+      if (!openedInfo.isDirectory() || currentInfo.isSymbolicLink()
+        || openedInfo.dev !== destinationInfo.dev || openedInfo.ino !== destinationInfo.ino
+        || currentInfo.dev !== openedInfo.dev || currentInfo.ino !== openedInfo.ino) {
+        reject("tar extraction destination changed while it was being opened");
       }
-    } else {
-      // macOS /dev/fd exposes a descriptor but not a path tar can chdir through:
-      // the walk failed with ENOENT /dev/fd/12/Users and tar through
-      // /dev/fd/3 died with EPIPE. Extract into the realpath validated above
-      // instead, and keep the same dev/ino replacement re-check afterwards.
       execFileSync(
         "tar",
-        ["-xzf", "-", "-C", destinationPath, "--strip-components=1", "-o"],
-        { input: archiveBytes, stdio: ["pipe", "ignore", "pipe"] },
+        ["-xzf", "-", "-C", "/proc/self/fd/3", "--strip-components=1", "-o"],
+        { input: archiveBytes, stdio: ["pipe", "ignore", "pipe", destinationFd] },
       );
       const afterInfo = lstatSync(destinationPath);
-      if (afterInfo.isSymbolicLink() || afterInfo.dev !== destinationInfo.dev || afterInfo.ino !== destinationInfo.ino) {
+      const openedAfterInfo = fstatSync(destinationFd);
+      if (afterInfo.isSymbolicLink() || afterInfo.dev !== openedAfterInfo.dev || afterInfo.ino !== openedAfterInfo.ino) {
         reject("tar extraction destination was replaced during extraction");
       }
+    } finally {
+      closeSync(destinationFd);
     }
-  } finally {
-    process.umask(previousUmask);
+  } else {
+    // macOS /dev/fd exposes a descriptor but not a path tar can chdir through:
+    // the walk failed with ENOENT /dev/fd/12/Users and tar through
+    // /dev/fd/3 died with EPIPE. Extract into the realpath validated above
+    // instead, and keep the same dev/ino replacement re-check afterwards.
+    execFileSync(
+      "tar",
+      ["-xzf", "-", "-C", destinationPath, "--strip-components=1", "-o"],
+      { input: archiveBytes, stdio: ["pipe", "ignore", "pipe"] },
+    );
+    const afterInfo = lstatSync(destinationPath);
+    if (afterInfo.isSymbolicLink() || afterInfo.dev !== destinationInfo.dev || afterInfo.ino !== destinationInfo.ino) {
+      reject("tar extraction destination was replaced during extraction");
+    }
   }
   return result;
 }
@@ -764,16 +771,16 @@ function invokedDirectly() {
 }
 
 if (invokedDirectly()) {
-  const [, , kind, archivePath, destinationOrRoot, expectedRoot, expectedSha256] = process.argv;
+  const [, , kind, archivePath, destinationOrRoot, expectedRoot, expectedSha256, boundary] = process.argv;
   const extractMode = kind === "extract-tar.gz" || kind === "extract-zip";
   if (!kind || !archivePath || !["zip", "tar.gz", "extract-tar.gz", "extract-zip"].includes(kind) || (extractMode && (!destinationOrRoot || !/^[0-9a-f]{64}$/i.test(expectedSha256 ?? "")))) {
-    process.stderr.write("Usage: node archive-safety.mjs <zip|tar.gz> <archive-path> [expected-root] | <extract-tar.gz|extract-zip> <archive-path> <destination> <expected-root> <expected-sha256>\n");
+    process.stderr.write("Usage: node archive-safety.mjs <zip|tar.gz> <archive-path> [expected-root] | <extract-tar.gz|extract-zip> <archive-path> <destination> <expected-root> <expected-sha256> [boundary]\n");
     process.exitCode = 2;
   } else {
     const operation = kind === "extract-tar.gz"
-      ? extractTarArchive(archivePath, destinationOrRoot, expectedRoot, expectedSha256)
+      ? extractTarArchive(archivePath, destinationOrRoot, expectedRoot, expectedSha256, boundary)
       : kind === "extract-zip"
-        ? Promise.resolve().then(() => extractZipArchive(archivePath, destinationOrRoot, expectedRoot, expectedSha256))
+        ? Promise.resolve().then(() => extractZipArchive(archivePath, destinationOrRoot, expectedRoot, expectedSha256, boundary))
       : kind === "zip"
         ? Promise.resolve().then(() => verifyZipArchive(archivePath, destinationOrRoot))
         : verifyTarArchive(archivePath, destinationOrRoot);
