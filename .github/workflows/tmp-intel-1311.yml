@@ -1,0 +1,63 @@
+# Temporary: tries the Intel Mac source install for #1311. Delete with the branch.
+name: Temp Intel source install (1311)
+on:
+  push:
+    branches: [tmp/intel-source-install-1311]
+permissions: {}
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: Node 22 from the nodejs.org .pkg, runner's own Node and brew off PATH
+        run: |
+          set -euo pipefail
+          curl -fsSLO https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt
+          F=$(awk '/\.pkg$/{print $2}' SHASUMS256.txt)
+          curl -fsSLO "https://nodejs.org/dist/latest-v22.x/$F"
+          grep " $F$" SHASUMS256.txt | shasum -a 256 -c -
+          for t in node npm npx; do sudo rm -f "/usr/local/bin/$t"; done
+          sudo installer -pkg "$F" -target /
+          echo "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" >> "$GITHUB_ENV"
+      - name: What is on PATH
+        run: |
+          uname -m; which -a node npm python3 cc git; node -p 'process.version+" "+process.arch+" "+process.execPath'; ls -ld /usr/local/lib/node_modules
+      - name: Install steps
+        run: |
+          set -eu
+          TAG=$(curl -fsSL https://api.github.com/repos/ix-infrastructure/Ix/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+          rm -rf ~/ix-src
+          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src
+          cd ~/ix-src/ix-cli
+          npm ci
+          npm version "${TAG#v}" --no-git-tag-version --allow-same-version
+          npm run build
+          sudo npm link
+      - name: Check the install
+        run: |
+          set -eux
+          cd /tmp
+          which ix; ix --version
+          V=$(node -p 'require(process.env.HOME+"/ix-src/ix-cli/package.json").version')
+          ix --version | grep -F "$V"
+          ls -l ~/ix-src/ix-cli/dist/docker-compose.standalone.yml
+          printf 'const { parseFile } = await import(process.env.HOME + "/ix-src/core-ingestion/dist/index.js");\nfor (const [f, s] of [["a.ts","export const a = 1;"],["a.py","def f():\\n  pass\\n"],["a.php","<?php class A {}"],["a.cs","class A {}"],["A.java","class A {}"],["a.go","package a\\nfunc F() {}"]]) { const p = parseFile(f, s); if (!p || !p.entities.length) throw new Error("nothing parsed: " + f); console.log("parsed", f, p.entities.length); }\n' > p.mjs
+          node p.mjs
+          du -sh ~/ix-src; ls -ld ~/.npm; find ~/.npm ~/ix-src -user root | head
+          ix upgrade --check || true
+      - name: ix upgrade without Docker
+        continue-on-error: true
+        run: |
+          cd /tmp; ix upgrade; echo "exit $?"; ls ~/.ix ~/.ix/cli/compass || true
+      - name: Same steps again, as an upgrade
+        run: |
+          set -eu
+          TAG=$(curl -fsSL https://api.github.com/repos/ix-infrastructure/Ix/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+          rm -rf ~/ix-src
+          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src
+          cd ~/ix-src/ix-cli
+          npm ci
+          npm version "${TAG#v}" --no-git-tag-version --allow-same-version
+          npm run build
+          sudo npm link
+          cd /tmp; ix --version
