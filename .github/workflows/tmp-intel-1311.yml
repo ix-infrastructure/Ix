@@ -25,32 +25,32 @@ jobs:
       - name: Install steps
         run: |
           set -eu
-          TAG=$(curl -fsSL https://api.github.com/repos/ix-infrastructure/Ix/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
-          rm -rf ~/ix-src
-          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src
-          cd ~/ix-src/ix-cli
-          npm ci
-          npm version "${TAG#v}" --no-git-tag-version --allow-same-version
-          npm run build
-          chmod +x dist/cli/main.js
+          TAG=$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/ix-infrastructure/Ix/releases/latest)") &&
+          rm -rf ~/ix-src &&
+          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src &&
+          cd ~/ix-src/ix-cli &&
+          npm ci &&
+          npm version "${TAG#v}" --no-git-tag-version --allow-same-version &&
+          npm run build &&
+          chmod +x dist/cli/main.js &&
           sudo ln -sf ~/ix-src/ix-cli/dist/cli/main.js /usr/local/bin/ix
           cd /tmp; ls -l /usr/local/bin/ix; ix --version | grep -Fx "${TAG#v}"
-          ix upgrade --check
+          ix upgrade --check || echo "check failed (GitHub API)"
           echo "root-owned files: $(find ~/.npm ~/ix-src -user root | wc -l)"
       - name: Same steps again, as an upgrade
         run: |
           set -eu
-          TAG=$(curl -fsSL https://api.github.com/repos/ix-infrastructure/Ix/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
-          rm -rf ~/ix-src
-          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src
-          cd ~/ix-src/ix-cli
-          npm ci
-          npm version "${TAG#v}" --no-git-tag-version --allow-same-version
-          npm run build
-          chmod +x dist/cli/main.js
+          TAG=$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/ix-infrastructure/Ix/releases/latest)") &&
+          rm -rf ~/ix-src &&
+          git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src &&
+          cd ~/ix-src/ix-cli &&
+          npm ci &&
+          npm version "${TAG#v}" --no-git-tag-version --allow-same-version &&
+          npm run build &&
+          chmod +x dist/cli/main.js &&
           sudo ln -sf ~/ix-src/ix-cli/dist/cli/main.js /usr/local/bin/ix
           cd /tmp; ls -l /usr/local/bin/ix; ix --version | grep -Fx "${TAG#v}"
-          ix upgrade --check
+          ix upgrade --check || echo "check failed (GitHub API)"
           echo "root-owned files: $(find ~/.npm ~/ix-src -user root | wc -l)"
       - name: Remove
         run: sudo rm /usr/local/bin/ix; rm -rf ~/ix-src; if command -v ix; then exit 1; fi; echo removed
