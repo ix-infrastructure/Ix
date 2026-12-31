@@ -86,11 +86,13 @@ class Ix < Formula
       The backend runs as two containers: ArangoDB + Memory Layer.
 
       The graph visualizer used by `ix view` (System Compass) is not part of
-      this formula. Fetch it into ~/.ix/cli/compass with:
+      this formula. Once the backend is running, fetch it into
+      ~/.ix/cli/compass with:
 
         ix upgrade
 
-      That also updates the backend. The CLI itself stays with `brew upgrade ix`.
+      That also updates the backend, so it needs Docker too. The CLI itself
+      stays with `brew upgrade ix`.
     EOS
   end
 
