@@ -31,6 +31,27 @@ HEALTH_URL="http://localhost:8090/v1/health"
 
 NODE_MIN_MAJOR=22
 
+# One banner for every first-install surface. Generated from assets/logo.png by
+# ix-cli/scripts/generate-banner-art.mjs; banner.txt holds the reference copy
+# and banner-one-art.test.ts fails when these drift.
+# >>> ix-banner (generated from assets/logo.png — do not edit) >>>
+IX_BANNER='
+                            ..
+                        ---..
+                  ==--------
+           ========= .  --
+      *****==   ...... --
+     ===**=------ ... =-     ##
+   ======***      .. ==      ##
+    ===    ***   -- ==       ##  ####  ###
+      ===    **=-- ==        ##   #######
+        ===    =-* =         **     ####
+          ==   -=*==         **    ####**
+           =====  *          **  ****  ****
+             ===
+'
+# <<< ix-banner <<<
+
 # -- Windows / POSIX docker compose wrapper --
 #
 case "$(uname -s)" in
@@ -233,11 +254,7 @@ detect_platform() {
 #  MAIN
 # ==============================================================================
 
-echo ""
-echo "╔══════════════════════════════════════════╗"
-echo "║       Ix — Install                ║"
-echo "╚══════════════════════════════════════════╝"
-echo ""
+printf '%s\n\n' "$IX_BANNER"
 
 VERSION=$(resolve_version) || err "Could not find the latest Ix release: GitHub did not answer. Set IX_VERSION=<version> to install a specific release."
 PLATFORM=$(detect_platform)

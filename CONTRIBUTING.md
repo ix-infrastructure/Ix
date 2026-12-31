@@ -131,6 +131,7 @@ npm run test:unit
 npm run smoke                                  # parser smoke test
 node scripts/check-api-parity.mjs              # docs/api matches the HTTP client
 node scripts/check-doc-parity.mjs              # registered flags match the flag reference
+node scripts/check-env-registry.mjs            # IX_* variables are registered in src/cli/env.ts and the docs table matches (--write regenerates it)
 cd ..
 
 cd core-ingestion                              # installed and built by the ix-cli build above
@@ -159,6 +160,11 @@ npm run e2e:down                # remove the containers and the volume
 Some CI steps need the CI machine and have no local command. You can read them
 in `ci.yml`:
 
+- `setup-ix-smoke` installs the latest CLI on Linux, macOS and Windows with
+  Node 22, then checks that `ix --version` matches the action's reported version.
+  It is advisory and does not gate `CI Passed`: it installs the latest published
+  release, and a broken release must not block unrelated PRs (or the release
+  that fixes it).
 - `Lint & Typecheck` also rejects raw NUL bytes in tracked JS/TS sources and
   runs `actionlint` over `.github/workflows/`.
 - `E2E (real backend)` also smokes the write→read path against

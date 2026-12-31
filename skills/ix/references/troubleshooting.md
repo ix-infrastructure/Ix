@@ -31,6 +31,7 @@ again.
 | Symptom | Fix |
 |---|---|
 | `Ix backend not reachable` | `ix docker start`, wait, then `ix doctor` |
+| `error code=backend_connection_dropped` from `ix verify` | A connection closed before a verify read completed. A large `--sample` fans out one read per file and node kind, so a busy backend can drop an in-flight response; a restarting backend or a proxy/port-forward drop looks the same. The endpoint is reachable, so this is not the `backend_unreachable` case. Reduce `--sample` (for example `ix verify --sample 200`), wait for the backend to finish, retry, then run `ix status` / `ix doctor` |
 | `error code=local_token_required` | The backend requires a token this CLI did not send. On the local backend run `ix docker start --local-token` (gives it the CLI's stored token) or set `IX_TOKEN`. No token is ever sent to a backend on another host: forward its port to this machine and point `IX_ENDPOINT` at the loopback address. `ix doctor` reports it under "Backend token" |
 | `error code=backend_contract_error` | The backend answered a lookup in a shape this CLI does not read (the message names the route and the field). The backend and the CLI are probably from different releases: run `ix doctor`, then `ix upgrade`. Retrying will not help |
 | Docker daemon not running | Start Docker Desktop / the Docker service, then re-run bootstrap |
@@ -88,7 +89,7 @@ again.
 ## Harness presence (hermetic reproduction)
 
 The skill installer reads the explicit harness table in
-`ix-cli/scripts/skill-harnesses.mjs` (claude, agents, codex, cursor — each
+`ix-cli/runtime/skill-harnesses.mjs` (claude, agents, codex, cursor — each
 entry's skills directory verified against what that harness actually reads;
 `ix mcp install` uses the separate MCP host registry in
 `ix-cli/src/mcp/hosts.ts`). The helper's `--probe` emits one row per harness
@@ -109,7 +110,7 @@ A no-write local probe is:
 
 ```bash
 HARNESS_HOME="$(mktemp -d)" \
-  node ix-cli/scripts/skill-harnesses.mjs --probe
+  node ix-cli/runtime/skill-harnesses.mjs --probe
 ```
 
 To include a local checkout or an npm-installed toolscan bundle:
@@ -117,7 +118,7 @@ To include a local checkout or an npm-installed toolscan bundle:
 ```bash
 TOOLSCAN_PATH=/path/to/toolscan/dist/toolscan.mjs \
   HARNESS_HOME="$(mktemp -d)" \
-  node ix-cli/scripts/skill-harnesses.mjs --probe
+  node ix-cli/runtime/skill-harnesses.mjs --probe
 ```
 
 To exercise the CLI surface against a fixture, restrict it with `--host` (an

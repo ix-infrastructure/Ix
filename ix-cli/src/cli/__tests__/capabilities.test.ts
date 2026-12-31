@@ -77,7 +77,7 @@ describe("collectCapabilities", () => {
       schema: "ix-capabilities/1",
       version: "1.2.3",
       pro: { available: true, state: "installed" },
-      hooks: ["claude-post-edit", "auto-map"],
+      hooks: ["claude-post-edit", "auto-map", "claude-test-output", "claude-stop"],
     });
     expect(Object.keys(caps)).toEqual(["schema", "version", "pro", "hooks"]);
     expect(CAPABILITIES_SCHEMA).toBe("ix-capabilities/1");
@@ -115,12 +115,12 @@ describe("renderCapabilities", () => {
 
   it("prints llm records", () => {
     expect(captured("llm")).toBe(
-      "capabilities schema=ix-capabilities/1 version=1.2.3 pro=absent\nhook name=claude-post-edit\nhook name=auto-map",
+      "capabilities schema=ix-capabilities/1 version=1.2.3 pro=absent\nhook name=claude-post-edit\nhook name=auto-map\nhook name=claude-test-output\nhook name=claude-stop",
     );
   });
 
   it("prints text for a person", () => {
-    expect(captured("text")).toBe("Version: 1.2.3\nIx Pro:  not installed\nHooks:   claude-post-edit, auto-map");
+    expect(captured("text")).toBe("Version: 1.2.3\nIx Pro:  not installed\nHooks:   claude-post-edit, auto-map, claude-test-output, claude-stop");
   });
 });
 
@@ -154,6 +154,23 @@ describe("the fast path's arguments", () => {
       expect(runFastCapabilities(["--format", "json"], { IX_LOAD_ALL_COMMANDS: "1" })).toBe(false);
       expect(runFastCapabilities(["--bogus"], {})).toBe(false);
       expect(log).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("reads IX_LOAD_ALL_COMMANDS as start-up does", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      for (const on of ["true", "YES", " on "]) {
+        expect(runFastCapabilities(["--format", "json"], { IX_LOAD_ALL_COMMANDS: on }), on).toBe(false);
+      }
+      expect(log).not.toHaveBeenCalled();
+      for (const off of ["off", "0", "", "2"]) {
+        log.mockClear();
+        expect(runFastCapabilities(["--format", "json"], { IX_LOAD_ALL_COMMANDS: off }), off).toBe(true);
+        expect(log, off).toHaveBeenCalledTimes(1);
+      }
     } finally {
       log.mockRestore();
     }
