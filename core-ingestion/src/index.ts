@@ -175,6 +175,7 @@ const PowerShell = await tryImportGrammar(SupportedLanguages.PowerShell, 'tree-s
 import { SupportedLanguages, languageFromPath } from './languages.js';
 import { LANGUAGE_QUERIES } from './queries.js';
 import { classifyFileRole } from './role-classifier.js';
+import { readConditionalCode, type ConditionalReading, type SkippedBranch } from './csharp-conditional.js';
 import type { RoleClassification } from './role-classifier.js';
 import { callReceiver, collectReceiverFacts } from './receiver-types.js';
 import { summarySignature, type FileSummary } from './symbol-index.js';
@@ -4009,10 +4010,27 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
     if (filePath.endsWith('.cu') || filePath.endsWith('.cuh')) {
       parseSource = blankCudaLaunchConfigs(parseSource);
     }
-    const tree = parser.parse(parseSource, undefined, { bufferSize: parseSource.length + 1 });
+    const parse = (text: string): any => parser.parse(text, undefined, { bufferSize: text.length + 1 });
+    const parseStart = performance.now();
+    const tree = parse(parseSource);
     const cacheKey = isTsx ? 'tsx' as const : language;
     const query = getCachedQuery(cacheKey, grammar, queries);
-    const matches = query.matches(tree.rootNode);
+    let matches: any[] = language === SupportedLanguages.CSharp ? [] : query.matches(tree.rootNode);
+
+    // C#: the grammar skips every `#elif` and `#else` branch.
+    let conditional: ConditionalReading | undefined;
+    if (language === SupportedLanguages.CSharp) {
+      // Each parse costs about what the first one did. Stop at half the
+      // budget: a file with some branches unread is better than no file.
+      const parseMs = performance.now() - parseStart;
+      const hasTime = (): boolean => performance.now() + parseMs < deadline - budgetMs / 2;
+      conditional = readConditionalCode(
+        parseSource, tree.rootNode, text => parse(text).rootNode,
+        (root, span) => query.matches(root, span && { startIndex: span.start, endIndex: span.end }), hasTime);
+      // The main parse comes first: where a branch declares the same thing, the
+      // graph keeps the first, and only the main one spans the shared code.
+      matches = conditional.matches;
+    }
 
     // Pre-partition matches so each pass only iterates its relevant subset.
     // Pass 1: definitions, heritage, and language-specific type hints.
@@ -4255,16 +4273,27 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         }
 
         const defNode = defCapture.node;
-        const lineStart = defNode.startPosition.row + 1;
-        const lineEnd = defNode.endPosition.row + 1;
-        const startByte = defNode.startIndex;
-        const endByte = defNode.endIndex;
+        // A declaration read from a skipped C# branch may run on into code the
+        // branches share. That code belongs to the declaration the file's own
+        // parse found, so this one ends with its branch.
+        const branch: SkippedBranch | undefined = match.branch;
+        // A primary constructor's node is its parameter list, which can be all
+        // shared code; then the name says where it is.
+        const rangeNode = branch && defNode.startIndex >= branch.end ? nameCapture!.node : defNode;
+        const lineStart = Math.max(rangeNode.startPosition.row + 1, branch?.startLine ?? 0);
+        const lineEnd = Math.min(rangeNode.endPosition.row + 1, branch?.endLine ?? Infinity);
+        const startByte = Math.max(rangeNode.startIndex, branch?.start ?? 0);
+        const endByte = Math.min(rangeNode.endIndex, branch?.end ?? Infinity);
 
         // Containment: file CONTAINS or class CONTAINS.
         // For Go methods the receiver type IS the container — methods are defined
         // outside the struct body so findEnclosing() always returns null for them.
         // The receiver.type capture (emitted by the Go method queries) overrides this.
-        const enclosing = findEnclosing(classRanges, lineStart, name);
+        // In a skipped C# branch the tree says it: by line, `#else class B {`
+        // would sit inside the `#if class A {` it is the alternative to.
+        const enclosing = branch
+          ? branch.typeAround(defNode, name)
+          : findEnclosing(classRanges, lineStart, name);
         const receiverCapture = match.captures.find((c: any) => c.name === 'receiver.type');
         // heritageClassCapture is set by the Go interface method query, where @heritage.class
         // captures the interface name and serves as the container (like receiver.type for structs).
@@ -4752,8 +4781,9 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // Find enclosing function/method for the call; fall back to enclosing class
         // (e.g. calls in val/lazy val body at class level) before falling back to file.
         const callLine = callName.node.startPosition.row + 1;
-        const caller = findEnclosingDefinition(entities, callLine)
-          ?? findEnclosing(classRanges, callLine, '')
+        const caller = (match.branch
+          ? match.branch.memberAround(callName.node) ?? match.branch.typeAround(callName.node, '')
+          : findEnclosingDefinition(entities, callLine) ?? findEnclosing(classRanges, callLine, ''))
           ?? fileName;
 
         const scope = caller;
@@ -5021,8 +5051,9 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // Prefer the enclosing function/method so parameter and return-type references
         // point back to the actual caller. Fall back to class, then file.
         const refLine = refType.node.startPosition.row + 1;
-        const src = findEnclosingDefinition(entities, refLine)
-          ?? findEnclosing(classRanges, refLine, typeName)
+        const src = (match.branch
+          ? match.branch.memberAround(refType.node) ?? match.branch.typeAround(refType.node, typeName)
+          : findEnclosingDefinition(entities, refLine) ?? findEnclosing(classRanges, refLine, typeName))
           ?? fileName;
 
         recordJsTsImportUse('REFERENCES', src, typeName, refType.node, typeName, 'type');
@@ -5068,6 +5099,8 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       }
     }
 
+    // Neighbouring chunks are linked, so they have to be in file order.
+    if (conditional?.matches.some(m => m.branch)) pendingChunks.sort((a, b) => a.startByte - b.startByte);
     for (const pendingChunk of pendingChunks) {
       const chunkText = source.slice(pendingChunk.startByte, pendingChunk.endByte);
       const contentHash = crypto.createHash('sha256').update(chunkText).digest('hex').slice(0, 16);
@@ -5141,7 +5174,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       // rewrite every checked-in parseFile snapshot for no behavioural reason.
       ...(phpNamespaces.blocks > 0 ? { phpNamespaceBlocks: phpNamespaces.blocks } : {}),
       // Absent unless true, for the same reason.
-      ...(tree.rootNode.hasError ? { hasParseErrors: true as const } : {}),
+      ...((conditional ? !conditional.clean : tree.rootNode.hasError) ? { hasParseErrors: true as const } : {}),
       ...(receiverFacts?.factories.length ? { receiverFactories: receiverFacts.factories } : {}),
       ...(receiverFacts?.heritage.length ? { receiverHeritage: receiverFacts.heritage } : {}),
       ...(phpHeritage.length
@@ -5282,6 +5315,7 @@ export function summarizeParseResult(r: FileParseResult): FileSummary {
         ...(typeof rel.importRaw === 'string' ? { importRaw: rel.importRaw } : {}),
         ...(rel.importVia ? { importVia: rel.importVia } : {}),
         ...(rel.importAliased ? { importAliased: true } : {}),
+        ...(rel.importLocal ? { importLocal: rel.importLocal } : {}),
       });
     } else if (rel.predicate === 'CALLS' || rel.predicate === 'REFERENCES' || rel.predicate === 'EXTENDS') {
       refs.add(rel.dstName);
@@ -6720,8 +6754,8 @@ export function resolveEdges(
    * namespace. `\App\Base` names itself. A name the repo does not define (a
    * framework base class) has no provider. Neither does a name this cannot
    * place, which is a relative `Models\Base`, any name in a file with several
-   * namespaces, or an unbound name in a file with a `use ... as` alias, since
-   * it may be that alias.
+   * namespaces, or an unbound name in a file whose summary has an alias but not
+   * the name it binds (written before importLocal), since it may be that alias.
    */
   function phpReceiverProviders(context: string, summary: FileSummary | undefined, rawType: string): Array<{ fp: string; type: string }> {
     const typesOf = (fqcn: string) => (phpFqcnToTypes.get(fqcn.toLowerCase()) ?? []).map(entry => ({ fp: entry.filePath, type: entry.typeName }));
@@ -6734,11 +6768,12 @@ export function resolveEdges(
     // A file that declares no type is only ever the calling file.
     const namespace = namespaces.size === 1 ? [...namespaces][0] : namespaces.size === 0 ? phpCallerNamespace.get(context) : undefined;
     if (namespace === undefined) return [];
-    const imported = summary.imports.filter(i => !i.importAliased && typeof i.importRaw === 'string')
-      .map(i => trimPhpNamespace(i.importRaw).toLowerCase())
-      .filter(fqcn => fqcn.split('\\').pop() === local);
+    const imported = summary.imports.filter(i => typeof i.importRaw === 'string')
+      .map(i => ({ fqcn: trimPhpNamespace(i.importRaw).toLowerCase(), alias: i.importLocal?.toLowerCase(), aliased: i.importAliased }))
+      .filter(i => (i.aliased ? i.alias : i.fqcn.split('\\').pop()) === local)
+      .map(i => i.fqcn);
     if (imported.length) return new Set(imported).size === 1 ? typesOf(imported[0]) : [];
-    if (summary.imports.some(i => i.importAliased)) return [];
+    if (summary.imports.some(i => i.importAliased && !i.importLocal)) return [];
     return typesOf(namespace ? `${namespace}\\${local}` : local);
   }
 

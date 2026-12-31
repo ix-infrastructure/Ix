@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { buildGlobalResolutionIndex, parseFile, resolveEdges, summarizeParseResult } from '../index.js';
 import { SupportedLanguages } from '../languages.js';
 import {
   changedNames, definedNames, findDependents, importsChanged, summaryBindings, summarySignature,
@@ -208,6 +209,42 @@ describe('dependents (IN-11)', () => {
     const before = signed(summary('child.scala', { receiverHeritage: [['Child', 'Parent']], imports: [{ dstName: 'p1.Parent' }] }));
     const after = signed(summary('child.scala', { receiverHeritage: [['Child', 'Parent']], imports: [{ dstName: 'p2.Parent' }] }));
     expect(changedNames(before, after)).toEqual(new Set(['Child']));
+  });
+
+  it('re-resolves a PHP subclass when its parent file imports a same-named class from another namespace (#1288)', () => {
+    const parse = (filePath: string, body: string) => parseFile(filePath, `<?php\n${body}\n`)!;
+    const a = parse('app/A/Base.php', 'namespace App\\A;\nclass Base { public function save(): void {} }');
+    const b = parse('app/B/Base.php', 'namespace App\\B;\nclass Base { public function save(): void {} }');
+    const mid = (ns: string) => parse('app/Mid.php', `namespace App;\nuse App\\${ns}\\Base;\nclass Mid extends Base {}`);
+    const leaf = parse('app/Leaf.php', 'namespace App;\nclass Leaf extends Mid { public function run(): void { $this->save(); } }');
+    const before = summarizeParseResult(mid('A'));
+    const after = summarizeParseResult(mid('B'));
+
+    expect(changedNames(before, after)).toEqual(new Set(['Mid']));
+    const table = new Map([a, b, mid('B'), leaf].map(r => [r.filePath, entry(summarizeParseResult(r))] as const));
+    expect(findDependents(table, changedNames(before, after), [], new Set(['app/Mid.php']))).toEqual(['app/Leaf.php']);
+
+    // What re-resolving it changes.
+    const saveTargets = (parent: ReturnType<typeof mid>) => {
+      const summaries = new Map([a, b, parent, leaf].map(r => [r.filePath, summarizeParseResult(r)] as const));
+      return resolveEdges([leaf], undefined, buildGlobalResolutionIndex([...summaries.keys()], summaries))
+        .filter(e => e.predicate === 'CALLS').map(e => e.dstFilePath);
+    };
+    expect(saveTargets(mid('A'))).toEqual(['app/A/Base.php']);
+    expect(saveTargets(mid('B'))).toEqual(['app/B/Base.php']);
+  });
+
+  it('names a PHP subclass whose file swaps two import aliases, or adds one', () => {
+    const mid = (imports: Array<{ dstName: string; importRaw: string; importAliased?: boolean; importLocal?: string }>) =>
+      signed(summary('app/Mid.php', { language: SupportedLanguages.PHP, receiverHeritage: [['Mid', 'X']], imports }));
+    const use = (ns: string, importLocal: string) =>
+      ({ dstName: 'Base', importRaw: `App\\${ns}\\Base`, importAliased: true, importLocal });
+    const before = mid([use('A', 'X'), use('B', 'Y')]);
+    expect(changedNames(before, mid([use('A', 'Y'), use('B', 'X')]))).toEqual(new Set(['Mid']));
+    // The order of the clauses does not matter.
+    expect(changedNames(before, mid([use('B', 'Y'), use('A', 'X')]))).toEqual(new Set());
+    const plain = { dstName: 'X', importRaw: 'App\\X' };
+    expect(changedNames(mid([plain]), mid([{ ...plain, importAliased: true }]))).toEqual(new Set(['Mid']));
   });
 
   it('changes no names when the signature is the same, and the symmetric difference otherwise', () => {

@@ -272,3 +272,100 @@ describe("testRunner", () => {
     expect(shellWords(`a 'b c' "d \\"e\\"" f\\ g&&h|i;j # note`)).toEqual(["a", "b c", "d \"e\"", "f g", "&&", "h", "|", "i", ";", "j"]);
   });
 });
+
+describe("a failure's cause outside the usual failure block", () => {
+  const run = (lines: string[], runner: TestRunner) => compactTestOutput(lines.join("\n"), runner, { logPath: LOG, root: "/work" });
+
+  it("keeps the compiler errors of a Go package that did not build", () => {
+    const out = run([
+      "=== RUN   TestAdd", "--- PASS: TestAdd (0.00s)", "PASS", "ok  \texample.com/demo/a\t0.226s",
+      "FAIL\texample.com/demo/b [build failed]", "FAIL",
+      "# example.com/demo/b [example.com/demo/b.test]", "b/x_test.go:6:5: undefined: Mull",
+    ], "go");
+    expect(out).toContain("b/x_test.go:6:5: undefined: Mull");
+    expect(out).toContain("FAIL\texample.com/demo/b [build failed]");
+    expect(out).not.toContain("TestAdd");
+  });
+
+  it("keeps a vitest error raised outside a test", () => {
+    const out = run([
+      " ✓ test/a.test.js > passes 1ms", "",
+      "⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯", "", "Vitest caught 1 unhandled error during the test run.", "",
+      "⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯", "Error: config value missing: retries", " ❯ src/config.js:3:9", "",
+      " Test Files  1 passed (1)", "      Tests  1 passed (1)", "     Errors  1 error",
+    ], "vitest");
+    expect(out).toContain("Error: config value missing: retries");
+    expect(out).toContain(" ❯ src/config.js:3:9");
+    expect(out).not.toContain("✓");
+  });
+
+  it("keeps the exception of a `pytest --tb=native` traceback", () => {
+    const out = run([
+      "=================================== FAILURES ===================================",
+      "__________________________________ test_parse __________________________________",
+      "Traceback (most recent call last):",
+      '  File "/work/tests/test_parse.py", line 5, in test_parse', '    assert parse("x") == 1',
+      '  File "/usr/lib/python3.12/json/decoder.py", line 9, in decode', "    raise err",
+      "ValueError: invalid literal for int() with base 10: 'x'",
+      "=========================== short test summary info ============================",
+      "FAILED tests/test_parse.py::test_parse - ValueError: invalid liter...",
+      "========================= 1 failed, 1 passed in 0.02s ==========================",
+    ], "pytest");
+    expect(out).toContain('  File "/work/tests/test_parse.py", line 5, in test_parse');
+    expect(out).toContain("ValueError: invalid literal for int() with base 10: 'x'");
+    expect(out).not.toContain("decoder.py");
+  });
+
+  it("keeps the exception below the marked and multi-line source of Python 3.11+", () => {
+    // Real `pytest --tb=native` output on Python 3.13.
+    const out = compact("pytest-native.txt", "pytest").out;
+    expect(out).toContain("\njson.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n");
+    expect(out).toContain('  File "/work/tests/test_parse.py", line 19, in test_parse');
+    expect(out).toContain('    assert settings("x") == 1');
+    // Neither the library's frames nor what they print under their source line.
+    expect(out).not.toContain("site-packages");
+    expect(out).not.toContain("self._hookimpls.copy()");
+  });
+
+  it("keeps the import cycle of a Go package whose setup failed", () => {
+    const out = run([
+      "# example.com/demo/d", "package example.com/demo/d",
+      "\timports example.com/demo/c from d_test.go",
+      "\timports example.com/demo/d from c.go: import cycle not allowed in test",
+      "FAIL\texample.com/demo/d [setup failed]", "ok  \texample.com/demo/a\t0.007s", "FAIL",
+    ], "go");
+    expect(out).toContain([
+      "# example.com/demo/d", "package example.com/demo/d",
+      "\timports example.com/demo/c from d_test.go",
+      "\timports example.com/demo/d from c.go: import cycle not allowed in test",
+    ].join("\n"));
+    expect(out).toContain("FAIL\texample.com/demo/d [setup failed]");
+  });
+
+  it("keeps numbered message lines, and still drops the frames of a Rust backtrace", () => {
+    const js = run([
+      "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯", "", " FAIL  test/y.test.js > validates",
+      "Error: validation failed:", "  1: name is required", "  2: age must be a number", " ❯ test/y.test.js:4:9", "",
+      " Test Files  1 failed (1)",
+    ], "vitest");
+    expect(js).toContain("  1: name is required\n  2: age must be a number");
+
+    const rust = run([
+      "---- tests::parses stdout ----", "thread 'tests::parses' panicked at src/lib.rs:9:5:", "boom", "stack backtrace:",
+      "   0: std::panicking::begin_panic", "   1: demo::parse", "             at ./src/lib.rs:9:5", "   2: core::ops::call_once", "",
+      "test result: FAILED. 0 passed; 1 failed; 0 ignored",
+    ], "cargo");
+    expect(rust).toContain("   1: demo::parse");
+    expect(rust).not.toContain("begin_panic");
+    expect(rust).not.toContain("call_once");
+  });
+});
+
+describe("a runner that lists tests or prints help", () => {
+  it.each([
+    "pytest --collect-only -q", "python -m pytest --co", "pytest --help", "npx vitest list", "npx jest --listTests",
+    "go test -list . ./...", "go test -list=. ./...", "cargo test -- --list", "cargo nextest list", "gradle --version test",
+  ])("is not a test run: %s", (command) => {
+    expect(testRunner(command)).toBeUndefined();
+  });
+});
