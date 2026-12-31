@@ -22,13 +22,32 @@ The installer sets up the `ix` CLI and everything it needs. All you need beforeh
     irm https://ix-infra.com/install.ps1 | iex
     ```
   </TabItem>
-  <TabItem label="Intel Mac (Homebrew)">
-    No pre-built package is published for Intel Macs. Homebrew builds Ix from source:
+  <TabItem label="Intel Mac">
+    No pre-built package is published for Intel Macs, and Homebrew no longer supports them. Build Ix from source
+    instead. First install Node.js 22 with the macOS installer from [nodejs.org](https://nodejs.org/en/download),
+    [Docker Desktop](https://www.docker.com/products/docker-desktop/), and the Xcode Command Line Tools
+    (`xcode-select --install`). With Docker running:
 
     ```bash
-    brew tap ix-infrastructure/ix https://github.com/ix-infrastructure/Ix
-    brew install ix
+    TAG=$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/ix-infrastructure/Ix/releases/latest)") &&
+    rm -rf ~/ix-src &&
+    git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src &&
+    cd ~/ix-src/ix-cli &&
+    npm ci &&
+    npm version "${TAG#v}" --no-git-tag-version --allow-same-version &&
+    npm run build &&
+    chmod +x dist/cli/main.js &&
+    sudo ln -sf ~/ix-src/ix-cli/dist/cli/main.js /usr/local/bin/ix
+
+    ix docker start
+    ix upgrade
     ```
+
+    `ix docker start` starts the backend. `ix upgrade` is needed once, to fetch the graph
+    visualizer that `ix view` opens.
+
+    Keep `~/ix-src`, because `ix` runs from it. For a new release, run the same steps again: `ix upgrade` can't
+    update the CLI on an Intel Mac.
   </TabItem>
 </Tabs>
 
