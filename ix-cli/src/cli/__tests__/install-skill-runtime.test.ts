@@ -90,18 +90,38 @@ describe("ix install runtime", () => {
     expect(existsSync(join(home, ".claude", "skills", "ix", "SKILL.md"))).toBe(true);
   });
 
-  it.skipIf(process.platform === "win32")("installs through a symlinked ~/.claude", () => {
-    const home = scratchHome(false);
-    const target = mkdtempSync(join(tmpdir(), "ix-skill-runtime-target-"));
-    scratch.push(target);
-    symlinkSync(target, join(home, ".claude"), "dir");
+  it.skipIf(process.platform === "win32")(
+    "installs through a symlinked ~/.claude that resolves inside home",
+    () => {
+      const home = scratchHome(false);
+      const target = join(home, "claude-target");
+      mkdirSync(target, { recursive: true });
+      symlinkSync(target, join(home, ".claude"), "dir");
 
-    const result = runRuntime(home, ["--json", "claude"]);
+      const result = runRuntime(home, ["--json", "claude"]);
 
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).hosts[0].action).toBe("installed");
-    expect(existsSync(join(target, "skills", "ix", "SKILL.md"))).toBe(true);
-  });
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).hosts[0].action).toBe("installed");
+      expect(existsSync(join(target, "skills", "ix", "SKILL.md"))).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a symlinked ~/.claude that resolves outside home",
+    () => {
+      const home = scratchHome(false);
+      const outside = mkdtempSync(join(tmpdir(), "ix-skill-runtime-outside-home-"));
+      scratch.push(outside);
+      symlinkSync(outside, join(home, ".claude"), "dir");
+
+      const result = runRuntime(home, ["--json", "claude"]);
+
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain("refusing to write through a symlinked destination component");
+      expect(JSON.parse(result.stdout).hosts[0].action).toBe("failed");
+      expect(existsSync(join(outside, "skills"))).toBe(false);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "refuses a symlinked destination without writing outside",

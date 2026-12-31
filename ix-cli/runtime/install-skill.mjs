@@ -80,10 +80,10 @@ function assertNotSymlink(path) {
   }
 }
 
-// A harness may legitimately manage its skills directory through a symlink that
-// stays inside the user's home (for example a relocated skills root). Refuse
-// only when a symlinked component resolves outside the home root, so a link
-// cannot redirect the install into an unrelated directory.
+// Allow a symlinked harness directory such as ~/.claude only when the link
+// resolves to a directory inside the user's home. Refuse when a symlinked
+// component resolves outside the home root, or when its target cannot be
+// resolved, so a link cannot redirect the install into an unrelated directory.
 function assertDestinationSymlinkStaysInsideRoot(parent, homeRoot) {
   const homePath = resolve(homeRoot);
   const parentPath = resolve(parent);
@@ -93,27 +93,22 @@ function assertDestinationSymlinkStaysInsideRoot(parent, homeRoot) {
   }
   const components = relativePath.split(sep).filter(Boolean);
   let cursor = homePath;
-  let symlinkComponent = null;
   for (const component of components) {
     cursor = join(cursor, component);
     const entry = pathEntry(cursor);
-    if (entry?.isSymbolicLink()) {
-      symlinkComponent = cursor;
-      break;
+    if (!entry?.isSymbolicLink()) continue;
+    let realHome;
+    let resolved;
+    try {
+      realHome = realpathSync(homePath);
+      resolved = realpathSync(cursor);
+    } catch {
+      throw new Error(`refusing to write through a symlinked destination component: ${cursor}`);
     }
-  }
-  if (!symlinkComponent) return;
-  let realHome;
-  let realParent;
-  try {
-    realHome = realpathSync(homePath);
-    realParent = realpathSync(parentPath);
-  } catch {
-    return;
-  }
-  const realRelative = relative(realHome, realParent);
-  if (realRelative === "" || realRelative === ".." || realRelative.startsWith(`..${sep}`) || isAbsolute(realRelative)) {
-    throw new Error(`refusing to write through a symlinked destination component: ${symlinkComponent}`);
+    const realRelative = relative(realHome, resolved);
+    if (realRelative === ".." || realRelative.startsWith(`..${sep}`) || isAbsolute(realRelative)) {
+      throw new Error(`refusing to write through a symlinked destination component: ${cursor}`);
+    }
   }
 }
 
@@ -223,8 +218,8 @@ function installSkill(source, destination) {
   // A symlinked harness skills directory (for example ~/.claude/skills that the
   // harness itself manages) is a valid existing configuration. The owner check
   // follows the link and checks the directory it resolves to.
-  mkdirSync(parent, { recursive: true });
   assertDestinationSymlinkStaysInsideRoot(parent, home);
+  mkdirSync(parent, { recursive: true });
   assertOwnedDirectoryChain(parent, home);
 
   // Stage beside the destination so the final rename stays on one filesystem.
@@ -372,15 +367,14 @@ function main(argv = process.argv.slice(2)) {
       // never promises an install that would be refused. A missing parent is
       // allowed here because the real install creates it as the current user.
       const parent = dirname(destination);
-      if (pathEntry(parent)) {
-        try {
-          assertOwnedDirectoryChain(parent, home);
-        } catch (error) {
-          process.stderr.write(`error: could not install the Ix skill for ${row.id} at ${posixPath(destination)}: ${error.message}\n`);
-          decisions.push({ id: row.id, action: "failed", dest: posixPath(destination), detectedVia: probe.via });
-          conflicts += 1;
-          continue;
-        }
+      try {
+        assertDestinationSymlinkStaysInsideRoot(parent, home);
+        if (pathEntry(parent)) assertOwnedDirectoryChain(parent, home);
+      } catch (error) {
+        process.stderr.write(`error: could not install the Ix skill for ${row.id} at ${posixPath(destination)}: ${error.message}\n`);
+        decisions.push({ id: row.id, action: "failed", dest: posixPath(destination), detectedVia: probe.via });
+        conflicts += 1;
+        continue;
       }
       writeHuman(`would install [${row.id}]: ${posixPath(destination)}`, options.json);
       decisions.push({ id: row.id, action: "would-install", dest: posixPath(destination), detectedVia: probe.via });
