@@ -121,6 +121,9 @@ python  .github/scripts/copyright-headers.py   # Windows, where python3 is not o
 python .github/scripts/test_copyright_headers.py   # Windows regression tests
 python3 .github/scripts/test_copyright_headers.py  # scanner regression tests
 node ix-cli/scripts/check-links.mjs            # dead links in markdown (--offline skips the URL probes)
+sudo unshare -m sh scripts/install/uninstall-mount-boundary.test.sh --inner # Linux: mount-boundary guard
+./scripts/install/windows-path-safety.test.ps1  # Windows: path-safety fixture
+./scripts/install/version-stamp-reparse.test.ps1 # Windows: reparse-point fixture
 
 cd ix-cli
 npm run lint

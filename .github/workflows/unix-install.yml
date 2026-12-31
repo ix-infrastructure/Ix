@@ -1,0 +1,179 @@
+name: Unix install
+
+# Exercise the real POSIX installer against a published release. The release
+# workflow calls this with the exact version just published; workflow_dispatch
+# supports manual verification. PR package validation is performed against the
+# PR-built staging tree by release.yml, not against an unrelated older release.
+# The backend is intentionally skipped, but download, checksum, extraction,
+# launcher, idempotent re-run and uninstall execute on native Linux/macOS runners.
+# On PRs this installs the latest already-published release, which may predate
+# the runtime being added here. The PR-built package is checked by release.yml;
+# this workflow checks packaged `ix install` only when the tested release has it.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/unix-install.yml"
+      - ".github/workflows/release.yml"
+      - "scripts/install/**"
+      - "scripts/install-skill.sh"
+  workflow_call:
+    inputs:
+      version:
+        description: "Version to install, with or without a leading v. Blank resolves latest stable."
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to install (e.g. 0.13.0). Blank resolves latest stable."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unix-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: install.sh on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-15
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Resolve release under test
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version || '' }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version="${INPUT_VERSION#v}"
+          else
+            tag="$(gh release view --repo ix-infrastructure/Ix --json tagName --jq '.tagName')"
+            version="${tag#v}"
+          fi
+          [[ -n "$version" ]] || { echo "::error::Could not resolve a stable Ix release"; exit 1; }
+          echo "Testing Ix release $version on $RUNNER_OS / $RUNNER_ARCH"
+          echo "IX_TEST_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Checksum failure injection
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}/ix-checksum-tmp
+        run: |
+          set -euo pipefail
+          mkdir -p "$TMPDIR"
+          sh scripts/install/checksum-failure.test.sh
+
+      - name: Installer path and ownership safety tests
+        shell: bash
+        run: sh scripts/install/install-posix-safety.test.sh
+
+      - name: Version stamp symlink and hardlink safety tests
+        shell: bash
+        run: sh scripts/install/stamp-guard.test.sh
+
+      - name: Install published CLI
+        shell: bash
+        env:
+          HOME: ${{ runner.temp }}/ix test home
+          IX_HOME: ${{ runner.temp }}/ix install home
+          IX_SKIP_BACKEND: "1"
+          IX_SOURCE_REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          export IX_VERSION="$IX_TEST_VERSION"
+          mkdir -p "$HOME"
+          log="$RUNNER_TEMP/ix-install.log"
+          sh scripts/install/install.sh 2>&1 | tee "$log"
+
+          launcher="$(sed -n 's/.*Installed: //p' "$log" | tail -n 1)"
+          if [[ -z "$launcher" ]]; then
+            for candidate in "$HOME/.local/bin/ix" /usr/local/bin/ix; do
+              if [[ -x "$candidate" ]]; then launcher="$candidate"; break; fi
+            done
+          fi
+          [[ -n "$launcher" && -x "$launcher" ]] || {
+            echo "::error::Installer did not leave an executable ix launcher"; exit 1;
+          }
+          echo "IX_LAUNCHER=$launcher" >> "$GITHUB_ENV"
+
+          [[ -x "$IX_HOME/cli/ix" ]] || { echo "::error::IX_HOME/cli/ix is not executable"; exit 1; }
+
+      - name: Launcher and bundled skill installer work when present
+        shell: bash
+        env:
+          HOME: ${{ runner.temp }}/ix test home
+          IX_HOME: ${{ runner.temp }}/ix install home
+        run: |
+          set -euo pipefail
+          export IX_VERSION="$IX_TEST_VERSION"
+          installed_version="$("$IX_LAUNCHER" --version 2>/dev/null)"
+          [[ "$installed_version" == "$IX_VERSION" ]] || {
+            echo "::error::Expected ix $IX_VERSION, launcher reports $installed_version"; exit 1;
+          }
+
+          if [[ -f "$IX_HOME/cli/runtime/install-skill.mjs" && -f "$IX_HOME/cli/skills/ix/SKILL.md" ]]; then
+            report="$RUNNER_TEMP/ix-install-report.json"
+            "$IX_LAUNCHER" install --dry-run --json > "$report" 2> "$RUNNER_TEMP/ix-install-stderr.log"
+            node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));if(r.dryRun!==true||!Array.isArray(r.hosts))throw Error("invalid packaged ix install report")' "$report"
+            echo "Verified ix $installed_version and the bundled skill installer from the installed release tree."
+          else
+            echo "::notice::Published release predates the bundled skill runtime; PR package acceptance is covered by release staging."
+          fi
+
+      - name: Re-run installer is idempotent
+        shell: bash
+        env:
+          HOME: ${{ runner.temp }}/ix test home
+          IX_HOME: ${{ runner.temp }}/ix install home
+          IX_SKIP_BACKEND: "1"
+          IX_SOURCE_REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          export IX_VERSION="$IX_TEST_VERSION"
+          sh scripts/install/install.sh
+          installed_version="$("$IX_LAUNCHER" --version 2>/dev/null)"
+          [[ "$installed_version" == "$IX_VERSION" ]] || {
+            echo "::error::Second install changed the CLI version to $installed_version"; exit 1;
+          }
+          [[ -x "$IX_HOME/cli/ix" ]] || {
+            echo "::error::Second install removed or damaged the CLI launcher"; exit 1;
+          }
+
+      - name: Uninstall preserves the isolated home and removes Ix-owned files
+        shell: bash
+        env:
+          HOME: ${{ runner.temp }}/ix test home
+          IX_HOME: ${{ runner.temp }}/ix install home
+          IX_KEEP_DATA: "1"
+        run: |
+          set -euo pipefail
+          sh scripts/install/uninstall.sh
+          [[ ! -e "$IX_HOME" ]] || {
+            echo "::error::IX_HOME remains after uninstall: $IX_HOME"; find "$IX_HOME" -maxdepth 2 -print; exit 1;
+          }
+          [[ ! -e "$IX_LAUNCHER" ]] || {
+            echo "::error::Launcher remains after uninstall: $IX_LAUNCHER"; exit 1;
+          }
+          if grep -Fq '# Added by Ix installer' "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile" 2>/dev/null; then
+            echo "::error::Ix-owned PATH block remains in a shell startup file"; exit 1;
+          fi

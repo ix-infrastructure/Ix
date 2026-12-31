@@ -207,12 +207,52 @@ describe("banner runtime deliverability (the inputs must ship)", () => {
     expect(packed).toContain("assets/logo.png");
   }, 60_000); // npm pack is slow under full-suite load
 
-  it("release staging carries them beside dist/cli, with a gate that refuses to publish without them", () => {
+  it("release and Homebrew staging carry the runtime tree beside dist/cli", () => {
     const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "release.yml"), "utf8");
     expect(wf).toContain("cp -rL ix-cli/scripts/render-logo.mjs");
     expect(wf).toContain("ix-cli/scripts/render-logo.mjs");
     expect(wf).toContain("ix-cli/assets/logo.png");
-    expect(wf).toContain("banner inputs missing");
+    expect(wf).toContain("runtime inputs missing");
+    expect(wf).not.toContain("ix-cli/scripts/render-logo.mjs");
+    expect(wf).not.toContain("ix-cli/scripts/skill-harnesses.mjs");
+
+    const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
+    expect(formula).toContain('Dir["runtime/*"]');
+    expect(formula).toContain('runtime_files = Dir["runtime/*"]');
+    expect(formula).toContain('(libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"');
+
+    const banner = readFileSync(join(PKG_ROOT, "src", "cli", "banner.ts"), "utf8");
+    expect(banner).toContain('join(pkgDir, "runtime", "render-logo.mjs")');
+    expect(banner).not.toContain('join(pkgDir, "scripts", "render-logo.mjs")');
+  });
+
+  it("preserves the legacy Homebrew banner while the formula still builds v0.14.0", () => {
+    const formula = readFileSync(join(PKG_ROOT, "..", "Formula", "ix.rb"), "utf8");
+    expect(formula).toContain("if runtime_files.empty?");
+    expect(formula).toContain('(libexec/"scripts").install "scripts/render-logo.mjs", "scripts/render-logo.d.mts"');
+    expect(formula).toContain('if (libexec/"runtime/install-skill.mjs").exist?');
+    expect(formula).toContain('assert_path_exists libexec/"scripts/render-logo.mjs"');
+  });
+
+  it("does not require PR-only runtime files from the older published release in Unix installer E2E", () => {
+    const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "unix-install.yml"), "utf8");
+    expect(wf).toContain('if [[ -f "$IX_HOME/cli/runtime/install-skill.mjs" && -f "$IX_HOME/cli/skills/ix/SKILL.md" ]]; then');
+    expect(wf).toContain("Published release predates the bundled skill runtime");
+    expect(wf).not.toContain("cli/dist/cli/main.js");
+    expect(wf).not.toContain("cli/runtime/skill-harnesses.mjs; do");
+  });
+
+  it("normalizes Windows path separators in the Windows harness smoke assertion", () => {
+    const wf = readFileSync(join(PKG_ROOT, "..", ".github", "workflows", "ci.yml"), "utf8");
+    const windowsJob = wf.slice(wf.indexOf("harness-install-smoke-windows:"));
+    expect(windowsJob).toContain("normalized_install_out=$(printf");
+    expect(windowsJob).toContain("tr '\\\\' '/'");
+    expect(windowsJob).toContain("grep -Eq '^would install \\[claude\\]: .*/\\.claude/skills/ix$'");
+    expect(windowsJob).toContain('const dest = join(process.env.HOME, ".claude/skills", "ix");');
+    expect(windowsJob).toContain('const normalizedDest = claude?.dest?.replaceAll("\\\\", "/");');
+    expect(windowsJob).toContain('if (!normalizedDest?.endsWith("/.claude/skills/ix"))');
+    expect(windowsJob).toContain('shell_json=$(bash scripts/install-skill.sh --dry-run --json) || json_status=$?');
+    expect(windowsJob).toContain('if [ "$json_status" -ne 0 ]; then');
   });
 });
 

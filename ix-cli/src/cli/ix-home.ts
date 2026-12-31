@@ -1,7 +1,8 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { lstatSync } from "node:fs";
+import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 /**
  * The directory Ix keeps its state in: `$IX_HOME` when set, else `~/.ix`.
@@ -30,4 +31,49 @@ import { join } from "node:path";
  */
 export function ixHome(): string {
   return process.env.IX_HOME || join(homedir(), ".ix");
+}
+
+/**
+ * Resolve a path and reject every existing symbolic-link/reparse component.
+ * Missing components are allowed so callers can safely create a new IX_HOME.
+ * This is a pre-use check, not an openat-style race-free capability: callers
+ * must still treat concurrent replacement by another process as a residual
+ * TOCTOU risk and revalidate immediately before destructive operations.
+ */
+export function assertNoSymlinkComponents(path: string): string {
+  if (typeof path !== "string" || path.trim() === "") throw new Error("path must be a non-empty string");
+  const absolute = resolve(path);
+  const root = parse(absolute).root;
+  const components = absolute.slice(root.length).split(sep).filter(Boolean);
+  let current = root;
+
+  for (let index = 0; index < components.length; index += 1) {
+    current = join(current, components[index]);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      throw new Error(`cannot inspect path component ${current}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    // macOS reaches every TMPDIR through the system symlinks /var and /tmp.
+    // They are part of the platform, not an attacker-controlled ancestor, so
+    // they are allowed and the directory check is skipped for them (lstat of a
+    // symlink is not a directory); every other symlinked ancestor is refused.
+    const allowedSystemSymlink = stat.isSymbolicLink() && (current === "/var" || current === "/tmp");
+    if (stat.isSymbolicLink() && !allowedSystemSymlink) {
+      throw new Error(`refusing path with a symbolic-link/reparse component: ${current}`);
+    }
+    if (index < components.length - 1 && !stat.isDirectory() && !allowedSystemSymlink) {
+      throw new Error(`path component is not a directory: ${current}`);
+    }
+  }
+  return absolute;
+}
+
+/** Return true only when child is a strict descendant of parent. */
+export function isPathWithin(parent: string, child: string): boolean {
+  const relativePath = relative(resolve(parent), resolve(child));
+  return relativePath !== "" && relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath);
 }

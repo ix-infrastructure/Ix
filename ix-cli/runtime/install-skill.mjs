@@ -20,12 +20,13 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { probePresent, readHarnesses, runToolscanOnce } from "./skill-harnesses.mjs";
@@ -79,6 +80,38 @@ function assertNotSymlink(path) {
   }
 }
 
+// Allow a symlinked harness directory such as ~/.claude only when the link
+// resolves to a directory inside the user's home. Refuse when a symlinked
+// component resolves outside the home root, or when its target cannot be
+// resolved, so a link cannot redirect the install into an unrelated directory.
+function assertDestinationSymlinkStaysInsideRoot(parent, homeRoot) {
+  const homePath = resolve(homeRoot);
+  const parentPath = resolve(parent);
+  const relativePath = relative(homePath, parentPath);
+  if (relativePath === "" || relativePath.startsWith(`..${sep}`) || relativePath === ".." || isAbsolute(relativePath)) {
+    return;
+  }
+  const components = relativePath.split(sep).filter(Boolean);
+  let cursor = homePath;
+  for (const component of components) {
+    cursor = join(cursor, component);
+    const entry = pathEntry(cursor);
+    if (!entry?.isSymbolicLink()) continue;
+    let realHome;
+    let resolved;
+    try {
+      realHome = realpathSync(homePath);
+      resolved = realpathSync(cursor);
+    } catch {
+      throw new Error(`refusing to write through a symlinked destination component: ${cursor}`);
+    }
+    const realRelative = relative(realHome, resolved);
+    if (realRelative === ".." || realRelative.startsWith(`..${sep}`) || isAbsolute(realRelative)) {
+      throw new Error(`refusing to write through a symlinked destination component: ${cursor}`);
+    }
+  }
+}
+
 function assertNoSymlinkTree(path) {
   const entry = pathEntry(path);
   if (!entry || entry.isSymbolicLink()) {
@@ -97,8 +130,8 @@ function assertOwnedDirectory(path) {
   if (entry.uid !== process.getuid()) {
     throw new Error(`refusing to write to a skill destination directory not owned by the current user: ${path}`);
   }
-  if ((entry.mode & 0o002) !== 0) {
-    throw new Error(`refusing to write to a world-writable skill destination directory: ${path}`);
+  if ((entry.mode & 0o022) !== 0) {
+    throw new Error(`refusing to write to a group/world-writable skill destination directory: ${path}`);
   }
 }
 
@@ -185,6 +218,7 @@ function installSkill(source, destination) {
   // A symlinked harness skills directory (for example ~/.claude/skills that the
   // harness itself manages) is a valid existing configuration. The owner check
   // follows the link and checks the directory it resolves to.
+  assertDestinationSymlinkStaysInsideRoot(parent, home);
   mkdirSync(parent, { recursive: true });
   assertOwnedDirectoryChain(parent, home);
 
@@ -333,15 +367,14 @@ function main(argv = process.argv.slice(2)) {
       // never promises an install that would be refused. A missing parent is
       // allowed here because the real install creates it as the current user.
       const parent = dirname(destination);
-      if (pathEntry(parent)) {
-        try {
-          assertOwnedDirectoryChain(parent, home);
-        } catch (error) {
-          process.stderr.write(`error: could not install the Ix skill for ${row.id} at ${posixPath(destination)}: ${error.message}\n`);
-          decisions.push({ id: row.id, action: "failed", dest: posixPath(destination), detectedVia: probe.via });
-          conflicts += 1;
-          continue;
-        }
+      try {
+        assertDestinationSymlinkStaysInsideRoot(parent, home);
+        if (pathEntry(parent)) assertOwnedDirectoryChain(parent, home);
+      } catch (error) {
+        process.stderr.write(`error: could not install the Ix skill for ${row.id} at ${posixPath(destination)}: ${error.message}\n`);
+        decisions.push({ id: row.id, action: "failed", dest: posixPath(destination), detectedVia: probe.via });
+        conflicts += 1;
+        continue;
       }
       writeHuman(`would install [${row.id}]: ${posixPath(destination)}`, options.json);
       decisions.push({ id: row.id, action: "would-install", dest: posixPath(destination), detectedVia: probe.via });

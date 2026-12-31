@@ -92,10 +92,10 @@ jobs:
       # reusable-workflow permission restriction; that is an org setting no
       # linter reaches.
       #
-      # shellcheck and pyflakes are off deliberately: actionlint shells out to
-      # them for `run:` blocks when they are on PATH, which they are on
-      # ubuntu-latest, so leaving them on makes a required check's verdict
-      # depend on the runner image's shellcheck version rather than on the repo.
+      # actionlint's implicit shellcheck/pyflakes hooks stay off: actionlint
+      # shells out to whatever version happens to be on PATH. The installer
+      # scripts below get an explicit, checksum-pinned ShellCheck version so
+      # the required static verdict does not depend on the runner image.
       #
       # Pinned by version and checksum, like every action here is pinned by SHA,
       # because this runs a downloaded binary. Dependabot's github-actions
@@ -492,7 +492,7 @@ jobs:
           chmod +x "$HOME/.local/bin/claude"
           export TOOLSCAN_PATH="$FIXTURE/toolscan.mjs"
 
-          rows=$(node ix-cli/scripts/skill-harnesses.mjs --probe)
+          rows=$(node ix-cli/runtime/skill-harnesses.mjs --probe)
           printf '%s\n' "$rows"
           grep -Fq 'claude|Claude Code|claude|~/.claude|~/.claude/skills|1|toolscan' <<<"$rows"
           grep -Fq 'codex|Codex CLI|codex|~/.codex|~/.codex/skills|0|none' <<<"$rows"
@@ -517,7 +517,8 @@ jobs:
             const claude = byId.get("claude");
             if (claude?.action !== "would-install") throw new Error("claude not would-install in shell report");
             if (claude?.detectedVia !== "toolscan") throw new Error("claude detection source not toolscan in shell report");
-            if (!claude?.dest.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
+            const normalizedDest = claude?.dest?.replaceAll("\\", "/");
+            if (!normalizedDest?.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
             for (const id of ["codex", "agents", "cursor"]) {
               const h = byId.get(id);
               if (h?.action !== "skip") throw new Error(id + " not skipped in shell report");
@@ -599,7 +600,7 @@ jobs:
           cp "$FIXTURE/claude.cmd" "$HOME/.local/bin/claude.cmd"
           export TOOLSCAN_PATH="$FIXTURE/toolscan.mjs"
 
-          rows=$(node ix-cli/scripts/skill-harnesses.mjs --probe)
+          rows=$(node ix-cli/runtime/skill-harnesses.mjs --probe)
           printf '%s\n' "$rows"
           grep -Fq 'claude|Claude Code|claude|~/.claude|~/.claude/skills|1|toolscan' <<<"$rows"
           grep -Fq 'codex|Codex CLI|codex|~/.codex|~/.codex/skills|0|none' <<<"$rows"
@@ -615,17 +616,28 @@ jobs:
           grep -Eq 'would install \[claude\]: .*/\.claude/skills/ix$' <<<"$install_out"
           grep -Fq 'Add --json for a machine-readable report' <<<"$install_out"
           bash scripts/install-skill.sh --help | grep -Fq 'Valid harness ids:'
-          test ! -e "$dest"
+          node -e '
+            const { existsSync } = require("node:fs");
+            const { join } = require("node:path");
+            const dest = join(process.env.HOME, ".claude/skills", "ix");
+            if (existsSync(dest)) throw new Error("dry-run created destination: " + dest);
+          '
 
-          shell_json=$(bash scripts/install-skill.sh --dry-run --json)
+          json_status=0
+          shell_json=$(bash scripts/install-skill.sh --dry-run --json) || json_status=$?
           printf '%s\n' "$shell_json"
+          if [ "$json_status" -ne 0 ]; then
+            echo "::error::skill installer JSON dry-run exited with status $json_status"
+            exit "$json_status"
+          fi
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
             const byId = new Map(r.hosts.map((h) => [h.id, h]));
             const claude = byId.get("claude");
             if (claude?.action !== "would-install") throw new Error("claude not would-install in shell report");
             if (claude?.detectedVia !== "toolscan") throw new Error("claude detection source not toolscan in shell report");
-            if (!claude?.dest.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
+            const normalizedDest = claude?.dest?.replaceAll("\\", "/");
+            if (!normalizedDest?.endsWith("/.claude/skills/ix")) throw new Error("claude dest wrong: " + claude?.dest);
             for (const id of ["codex", "agents", "cursor"]) {
               const h = byId.get(id);
               if (h?.action !== "skip") throw new Error(id + " not skipped in shell report");

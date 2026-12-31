@@ -236,16 +236,18 @@ There are three ways the CLI reaches a machine, and each has its own layout:
 | Path | Layout |
 |---|---|
 | Source checkout | `ix-cli/dist/` beside `core-ingestion/dist/` in the repository |
-| Release archive (used by `scripts/install/install.sh` and `install.ps1`, extracted to `~/.ix/cli`) | `cli/` (the CLI's `dist/`, `node_modules/`, `package.json`, `scripts/`, `assets/`), `core-ingestion/`, `compass/` |
-| Homebrew (`Formula/ix.rb`) | the CLI under `libexec/`, `core-ingestion/` under the formula prefix |
+| Release archive (used by `scripts/install/install.sh` and `install.ps1`, extracted to `~/.ix/cli`) | `cli/` (`dist/`, `node_modules/`, `package.json`, `runtime/`, `assets/`, `skills/ix/`), `core-ingestion/`, `compass/` |
+| Homebrew (`Formula/ix.rb`) | `libexec/` (`dist/`, `node_modules/`, `package.json`, `runtime/`, `assets/`, `skills/ix/`), plus `core-ingestion/` under the formula prefix |
 
 **Rule:** a file the CLI reads at run time from outside `dist/` must be
 packaged in all three. Examples are `docker-compose.standalone.yml` (copied
-into `dist/` by the `build` script in `ix-cli/package.json`) and the banner
-inputs `ix-cli/scripts/render-logo.mjs` and `ix-cli/assets/logo.png`. Add a new
-one to the `build` script or to the staging step in
-`.github/workflows/release.yml`, and to `Formula/ix.rb`, which runs `tsc`
-directly rather than `npm run build`. Missing from one path, it fails only on
+into `dist/` by the `build` script in `ix-cli/package.json`), the shared
+`ix-cli/runtime/` modules (`install-skill.mjs`, `skill-harnesses.mjs` and
+`render-logo.mjs`), `ix-cli/assets/logo.png`, and `skills/ix/`. The release
+workflow stages the runtime, asset and skill directories; `Formula/ix.rb`
+installs the same directories under `libexec/`. The formula currently runs
+`tsc` directly rather than `npm run build`, so its build recipe remains a
+separate concern. Missing an input from either installed layout breaks only
 that kind of install.
 
 The release (`.github/workflows/release.yml`) runs when a `v*` tag is pushed.
