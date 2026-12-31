@@ -980,9 +980,8 @@ if [ "$PLATFORM" = "darwin-amd64" ] && [ -z "${IX_VERSION:-}" ]; then
   echo ""
   warn "Ix does not publish a pre-built CLI for Intel Macs (darwin-amd64)."
   echo ""
-  echo "  Install the CLI with Homebrew instead — it builds from source:"
-  echo "    brew tap ${GITHUB_ORG}/ix https://github.com/${GITHUB_ORG}/${GITHUB_REPO}"
-  echo "    brew install ix"
+  echo "  Build it from source instead. The steps are under 'Platform notes' in:"
+  echo "    https://github.com/${GITHUB_ORG}/${GITHUB_REPO}#install"
   echo ""
   if [ -x "$IX_BIN/ix" ]; then
     # A CLI is already here (Homebrew, or a pre-#259 release). Leave it exactly
@@ -994,7 +993,7 @@ if [ "$PLATFORM" = "darwin-amd64" ] && [ -z "${IX_VERSION:-}" ]; then
   else
     echo "  Apple Silicon Macs are supported by this installer directly."
     echo ""
-    err "No darwin-amd64 release asset. Install the CLI with Homebrew (above), then re-run this script to set up the backend."
+    err "No darwin-amd64 release asset. Build the CLI from source (above), then run 'ix docker start' to set up the backend."
   fi
 fi
 
@@ -1082,9 +1081,13 @@ if [ "$SKIP_CLI_INSTALL" = "0" ] && { [ ! -x "$IX_BIN/ix" ] || [ "$(check_instal
     echo "    https://github.com/${GITHUB_ORG}/${GITHUB_REPO}/releases"
     echo ""
     # This branch is reached on every platform, so the advice has to work on
-    # every platform. Homebrew is the right answer on macOS specifically; it is
-    # no help at all to the Linux and Windows users who also land here.
+    # every platform. Homebrew is the right answer on Apple Silicon only: it no
+    # longer supports Intel Macs, and is no help to Linux and Windows users.
     case "$PLATFORM" in
+      darwin-amd64)
+        echo "  Or build from source. The steps are under 'Platform notes' in:"
+        echo "    https://github.com/${GITHUB_ORG}/${GITHUB_REPO}#install"
+        ;;
       darwin-*)
         echo "  Or install with Homebrew, which builds from source:"
         echo "    brew tap ${GITHUB_ORG}/ix https://github.com/${GITHUB_ORG}/${GITHUB_REPO}"
