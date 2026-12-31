@@ -1,6 +1,6 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { resolveEdges, type FileParseResult, type ParsedEntity } from '../index.js';
@@ -20,7 +20,7 @@ function makeEntity(name: string, language: SupportedLanguages): ParsedEntity {
 }
 
 describe('resolveEdges property invariants', () => {
-  it('never crosses language boundaries and only emits supported confidences without self-loops', () => {
+  it('never crosses language boundaries and only emits supported confidences without self-loops', async () => {
     const arb = fc.array(
       fc.record({
         language: fc.constantFrom(...languages),
@@ -30,7 +30,8 @@ describe('resolveEdges property invariants', () => {
       { minLength: 2, maxLength: 8 },
     );
 
-    fc.assert(
+    // fast-check 5 returns a promise here even for a sync property.
+    await fc.assert(
       fc.property(arb, defs => {
         const results: FileParseResult[] = defs.map((def, index) => ({
           filePath: filePathFor(def.language, index),

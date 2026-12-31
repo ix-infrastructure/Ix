@@ -12,6 +12,7 @@
 // `ix capabilities --format <fmt>` from here before `run-cli.ts` loads.
 
 import { readCliVersion } from "./cli-version.js";
+import { envFlag } from "./env.js";
 import { HOOK_SUBCOMMANDS as HOOK_RUNNERS } from "./hook/subcommands.js";
 import { printJson, setPrettyJson } from "./format.js";
 import { llmLine } from "./llm.js";
@@ -121,11 +122,11 @@ export function parseFastCapabilitiesArgs(rest: readonly string[]): { format: st
 /**
  * Answer `ix capabilities <rest>` before the command tree loads. False, having
  * printed nothing, when `rest` is not one {@link parseFastCapabilitiesArgs}
- * accepts, or when IX_LOAD_ALL_COMMANDS=1 (`register/oss-table.ts`, not
+ * accepts, or when the IX_LOAD_ALL_COMMANDS flag is on (`register/oss-table.ts`, not
  * imported here to keep this path small) asks for the full CLI.
  */
 export function runFastCapabilities(rest: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.IX_LOAD_ALL_COMMANDS === "1") return false;
+  if (envFlag("IX_LOAD_ALL_COMMANDS", env)) return false;
   const args = parseFastCapabilitiesArgs(rest);
   if (args === undefined) return false;
   setPrettyJson(args.pretty);

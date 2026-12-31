@@ -601,6 +601,12 @@ subclass and an implementer: an `implements` clause is stored as an `EXTENDS`
 edge, and there is no separate `implemented_by`. `ix trace` with no `--kind`
 walks the same edges plus `CONTAINS`.
 
+With `--tests-only` both list only test and fixture entities and the entities
+on the way to them, and the header adds `tests_found=<n>` (`up_tests_found=`
+and `down_tests_found=` when `ix trace` walks both ways). When there are none:
+`diagnostic code=no_tests message="No tests found for verify_token."`, exit 0.
+`nodes=` still counts what the walk visited.
+
 `ix around <path>[:<line>]` — the dependents of the code at a location, sized
 for an agent's context (`--budget`, default 300 tokens):
 
