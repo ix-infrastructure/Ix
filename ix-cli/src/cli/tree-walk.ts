@@ -80,6 +80,11 @@ interface WalkedNode<T> {
 
 export interface TreeWalkOptions<T extends WalkedNode<T>> {
   rootId: string;
+  /**
+   * Other ids the root stands for (the overloads of a root that is an
+   * overloaded method): reaching one of them is reaching the root again.
+   */
+  rootAliases?: readonly string[];
   maxDepth: number;
   maxNodes: number;
   /** A node's children are merged in this order. */
@@ -190,7 +195,7 @@ export async function walkTree<T extends WalkedNode<T>>(opts: TreeWalkOptions<T>
 
   try {
     const result = await walk();
-    return opts.only ? keepRoutesTo(result, opts.rootId, accepted) : result;
+    return opts.only ? keepRoutesTo(result, new Set([opts.rootId, ...(opts.rootAliases ?? [])]), accepted) : result;
   } finally {
     done = true;
   }
@@ -204,7 +209,7 @@ export async function walkTree<T extends WalkedNode<T>>(opts: TreeWalkOptions<T>
  * about: a way back through it leads nowhere new.
  */
 function keepRoutesTo<T extends WalkedNode<T>>(
-  result: TreeWalkResult<T>, rootId: string, accepted: Set<string>,
+  result: TreeWalkResult<T>, rootIds: ReadonlySet<string>, accepted: Set<string>,
 ): TreeWalkResult<T> {
   const parents = new Map<string, Set<string>>();
   const collect = (nodes: T[], parentId?: string): void => {
@@ -215,7 +220,7 @@ function keepRoutesTo<T extends WalkedNode<T>>(
     }
   };
   collect(result.tree);
-  const keep = new Set([...parents.keys()].filter((id) => id !== rootId && accepted.has(id)));
+  const keep = new Set([...parents.keys()].filter((id) => !rootIds.has(id) && accepted.has(id)));
   const matches = keep.size;
   // A Set's iterator also visits what is added while it runs.
   for (const id of keep) for (const parent of parents.get(id)!) keep.add(parent);
@@ -282,8 +287,8 @@ export function splitByPredicate(
   return predicates.map((_, i) => ids.filter((id) => listed[i].has(id)).map((id) => byId.get(id)));
 }
 
-function newState(rootId: string): WalkState {
-  return { visited: new Set([rootId]), nodesVisited: 0, truncated: false, depthLimited: false, maxDepthReached: 0 };
+function newState(opts: { rootId: string; rootAliases?: readonly string[] }): WalkState {
+  return { visited: new Set([opts.rootId, ...(opts.rootAliases ?? [])]), nodesVisited: 0, truncated: false, depthLimited: false, maxDepthReached: 0 };
 }
 
 function nameOf(n: any): { name: string; resolved: boolean } {
@@ -323,7 +328,7 @@ function admit<T extends WalkedNode<T>>(
 async function depthFirst<T extends WalkedNode<T>>(
   opts: TreeWalkOptions<T>, neighbours: Neighbours, depths?: Map<string, number>,
 ): Promise<TreeWalkResult<T>> {
-  const state = newState(opts.rootId);
+  const state = newState(opts);
   /** Nodes listed at the depth limit and not expanded anywhere yet. */
   const stopped = new Set<string>();
   /** Nodes `leadsToUnlisted` found nothing under. That stays true. */
@@ -393,8 +398,9 @@ async function depthFirst<T extends WalkedNode<T>>(
 async function breadthFirst<T extends WalkedNode<T>>(
   opts: TreeWalkOptions<T>, neighbours: Neighbours, depths: Map<string, number>,
 ): Promise<TreeWalkResult<T>> {
-  const state = newState(opts.rootId);
-  depths.set(opts.rootId, 0);
+  const state = newState(opts);
+  // The root's aliases are the root: no nearer occurrence is to be expanded.
+  for (const id of state.visited) depths.set(id, 0);
   const tree: T[] = [];
   const queue: Array<{ id: string; depth: number; into: T[] }> = [];
   const enqueue = (id: string, depth: number, into: T[]): void => {
