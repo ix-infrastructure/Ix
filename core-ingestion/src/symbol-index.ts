@@ -35,6 +35,8 @@ export interface FileSummary {
   /** Receiver inference facts needed across incremental batches. */
   receiverFactories?: Array<[string, string]>;
   receiverHeritage?: Array<[string, string]>;
+  /** PHP: keys of abstract methods, as `FileParseResult.phpAbstractMembers`. */
+  phpAbstractMembers?: string[];
   receiverPackage?: string;
   importAliases?: Record<string, string>;
   /** TypeScript: the type names this file puts in the global scope. */
@@ -70,7 +72,7 @@ export interface FileSummary {
 /** The fields of a summary other files bind to: what `summaryBindings` reads. */
 type BindingFields = Pick<FileSummary,
   'language' | 'qkeys' | 'exportPublicNames' | 'imports' | 'phpTypes' | 'receiverFactories' |
-  'receiverHeritage' | 'receiverPackage' | 'importAliases' | 'tsGlobalTypes' | 'overloads' |
+  'receiverHeritage' | 'phpAbstractMembers' | 'receiverPackage' | 'importAliases' | 'tsGlobalTypes' | 'overloads' |
   'bareMembers' | 'propertyReferences'>;
 
 /**
@@ -115,6 +117,8 @@ export function summaryBindings(s: Partial<BindingFields> | undefined): Map<stri
     const imports = s.language === SupportedLanguages.PHP ? phpHeritageImportsKey(s.imports) : heritageImportsKey(s.imports);
     for (const [name, base] of s.receiverHeritage) out.set(`h\0${pkg}\0${name}\0${base}\0${imports}`, [name]);
   }
+  // PHP: whether a subclass's call takes this abstract method or a later parent's.
+  for (const qkey of s.phpAbstractMembers ?? []) out.set(`a\0${qkey}`, [qkey, qkey.slice(qkey.lastIndexOf('.') + 1)]);
   // JS/TS `export * as ns from './a'` (key `export:ns`): what an importer's
   // `import { ns }` resolves `ns.Base` through. A file's own namespace import
   // is not something an importer binds to.
