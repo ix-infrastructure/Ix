@@ -396,6 +396,35 @@ function run(Alpha $a): void { new Alpha(); }
     ]);
   });
 
+  it.each([
+    ['used directly', { Runner: 'class Runner extends Base { use Contract; public function run(): void { $this->handle(); } }' }],
+    ['used through another trait', {
+      Outer: 'trait Outer { use Contract; }',
+      Runner: 'class Runner extends Base { use Outer; public function run(): void { $this->handle(); } }',
+    }],
+  ])('resolves a PHP call to the inherited method over an abstract trait method %s', (_, rest) => {
+    const files = Object.entries({
+      Contract: 'trait Contract { abstract public function handle(): void; }',
+      Base: 'class Base { public function handle(): void {} }',
+      ...rest,
+    }).map(([name, code]) => parseFile(`/repo/app/${name}.php`, `<?php\nnamespace App;\n${code}\n`)!);
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS')).toEqual([
+      expect.objectContaining({ srcName: 'Runner.run', dstFilePath: '/repo/app/Base.php', dstQualifiedKey: 'Base.handle' }),
+    ]);
+  });
+
+  it('resolves a PHP call to an abstract trait method when nothing implements it', () => {
+    const files = Object.entries({
+      Contract: 'trait Contract { abstract public function handle(): void; }',
+      Runner: 'abstract class Runner { use Contract; public function run(): void { $this->handle(); } }',
+    }).map(([name, code]) => parseFile(`/repo/app/${name}.php`, `<?php\nnamespace App;\n${code}\n`)!);
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS')).toEqual([
+      expect.objectContaining({ srcName: 'Runner.run', dstFilePath: '/repo/app/Contract.php', dstQualifiedKey: 'Contract.handle' }),
+    ]);
+  });
+
   describe('PHP aliased imports (#1021)', () => {
     const account = () => parseFile(
       '/repo/app/Models/Account.php',
