@@ -1,5 +1,6 @@
-# Fingerprints of reviewed false positives. CI scans every fetched branch, so a
-# finding on one unmerged branch fails main and every other PR.
+# Fingerprints of reviewed false positives. The scan on a
+# push to main covers every fetched branch, so a finding on an unmerged branch
+# fails it there. A PR is scanned for its own commits only.
 #
 # Made-up test fixture (`const SECRET = "SECRET..."`) on the branch of #1213,
 # not a credential.

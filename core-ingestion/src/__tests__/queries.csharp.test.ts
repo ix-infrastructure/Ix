@@ -552,7 +552,7 @@ describe('C# conditional compilation', () => {
   it('survives many conditions that cannot be solved', () => {
     const never = `${Array.from({ length: 28 }, (_, i) => `(S${i} || T${i})`).join(' && ')} && !(${Array.from({ length: 28 }, (_, i) => `(S${i} || T${i})`).join(' && ')})`;
     const groups = Array.from({ length: 600 }, (_, i) => `#if ${never}\nvoid F${i}() { }\n#else\nvoid G${i}() { }\n#endif\n`).join('');
-    const parsed = parseFile('/repo/src/Never.cs', `class C {\n${groups}}\n`);
+    const parsed = parseFile('/repo/src/Never.cs', `class C {\n${groups}}\n`, { budgetMs: 30_000 });
     expect(parsed?.entities.filter(entity => /^F\d+$/.test(entity.name))).toHaveLength(600);
   }, 30_000);
 

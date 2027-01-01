@@ -28,6 +28,10 @@
     "form-data": "^4.0.6",
     "postcss-nested": {
       "postcss-selector-parser": "^7.1.6"
+    },
+    "svgo": {
+      "css-select": "^7.0.0",
+      "css-what": "^8.1.0"
     }
   }
 }

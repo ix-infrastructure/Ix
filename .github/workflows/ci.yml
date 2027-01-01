@@ -720,6 +720,24 @@ jobs:
       - name: Crawl the built site (every built href must resolve)
         run: node ../ix-cli/scripts/check-links.mjs --dist dist --dist-only
 
+  # ── Security scans that gate the merge (#980) ───────────────────────────
+  # Only scans whose verdict comes from the PR itself. Trivy's vulnerability
+  # scan (security.yml) and CodeQL stay outside: an advisory published
+  # overnight would turn every open PR red. CONTRIBUTING lists which is which.
+  secret-scan:
+    name: Secret scan
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/secret-scan.yml
+
+  config-security:
+    name: Config security
+    uses: ./.github/workflows/config-security.yml
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/dependency-review.yml
+
   # One stable required-status-check context. Branch protection requires only
   # this job, so the matrix can be reshaped without orphaning required checks.
   # Fails if any upstream job failed OR was skipped/cancelled.
@@ -759,7 +777,7 @@ jobs:
   ci-success:
     name: CI Passed
     if: always()
-    needs: [static, test, e2e, api-parity, doc-parity, links, docs-site, harness-install-smoke, harness-install-smoke-windows]
+    needs: [static, test, e2e, api-parity, doc-parity, links, docs-site, harness-install-smoke, harness-install-smoke-windows, secret-scan, config-security, dependency-review]
     runs-on: ubuntu-latest
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
@@ -776,6 +794,11 @@ jobs:
           echo "docs-site=${{ needs.docs-site.result }}"
           echo "harness-install-smoke=${{ needs.harness-install-smoke.result }}"
           echo "harness-install-smoke-windows=${{ needs.harness-install-smoke-windows.result }}"
+          echo "secret-scan=${{ needs.secret-scan.result }}"
+          echo "config-security=${{ needs.config-security.result }}"
+          echo "dependency-review=${{ needs.dependency-review.result }}"
+          # These two judge what a PR adds, and are skipped on a push.
+          PR_ONLY=${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}
           [ "${{ needs.static.result }}" = "success" ] \
             && [ "${{ needs.test.result }}" = "success" ] \
             && [ "${{ needs.e2e.result }}" = "success" ] \
@@ -784,4 +807,7 @@ jobs:
             && [ "${{ needs.links.result }}" = "success" ] \
             && [ "${{ needs.docs-site.result }}" = "success" ] \
             && [ "${{ needs.harness-install-smoke.result }}" = "success" ] \
-            && [ "${{ needs.harness-install-smoke-windows.result }}" = "success" ]
+            && [ "${{ needs.harness-install-smoke-windows.result }}" = "success" ] \
+            && [ "${{ needs.secret-scan.result }}" = "$PR_ONLY" ] \
+            && [ "${{ needs.config-security.result }}" = "success" ] \
+            && [ "${{ needs.dependency-review.result }}" = "$PR_ONLY" ]

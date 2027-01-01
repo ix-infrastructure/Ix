@@ -174,7 +174,8 @@ in `ci.yml`:
   `ix mcp install --dry-run` against a fixture.
 
 Other workflows report on the PR as well. The PR title must be a conventional
-commit (`pr-title.yml`). The [security checks](#security-checks) also run.
+commit (`pr-title.yml`). Some of the [security checks](#security-checks) gate
+`CI Passed`; the rest are advisory.
 A change under `ix-cli/src/cli/` runs the advisory plugin contract check
 (`plugin-contract.yml`): the commands, flags, json fields and MCP tool names
 the editor plugins use. Its scope and its ignore list are described at the top
@@ -359,13 +360,24 @@ The standard-library regression suite is already listed in
 
 ## Security Checks
 
-PRs and pushes to `main` run automated security checks:
+PRs and pushes to `main` run automated security checks. These gate `CI Passed`,
+so a PR cannot merge while one fails:
 
-- **Dependency review** — flags new dependencies with known vulnerabilities (PRs only)
-- **Trivy scanning** — scans the repository's files for vulnerable dependencies (`security.yml`) and for misconfigurations (`config-security.yml`). No workflow in this repository scans a container image. The backend image is scanned where it is built.
-- **Config security** — scans Docker Compose and deployment configs for unsafe exposure (e.g., auth disabled with public port bindings, `0.0.0.0` bindings). Local-only configs that bind to `127.0.0.1` are allowed.
+- **Secret scan** — gitleaks over the commits a PR adds (`secret-scan.yml`, PRs only)
+- **Dependency review** — flags new dependencies with known vulnerabilities (`dependency-review.yml`, PRs only)
+- **Trivy config scan** — scans the repository's files for misconfigurations (`config-security.yml`)
+- **Deployment policy checks** — scans Docker Compose and deployment configs for unsafe exposure (e.g., auth disabled with public port bindings, `0.0.0.0` bindings). Local-only configs that bind to `127.0.0.1` are allowed.
 
-All checks fail on CRITICAL or HIGH severity findings. If a check fails on your PR, inspect the output and either fix the vulnerability or document why it's a false positive.
+These report on the PR but do not block it. Most can fail for reasons the
+PR did not cause, such as an advisory published for a dependency already on
+`main`:
+
+- **Trivy vulnerability scan** — scans the repository's files for vulnerable dependencies (`security.yml`). No workflow in this repository scans a container image. The backend image is scanned where it is built.
+- **CodeQL** — static analysis (`codeql.yml`)
+- **zizmor** — audits workflow files when a PR changes them (`actions-lint.yml`)
+- **Secret scan of every branch** — runs on pushes to `main` only (`secret-scan.yml`)
+
+Dependency review and the Trivy scans fail on CRITICAL or HIGH severity findings. Any secret or policy finding fails its check. If a check fails on your PR, inspect the output and either fix the vulnerability or document why it's a false positive.
 
 ## Backend Development
 
