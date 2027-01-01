@@ -3098,7 +3098,8 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
       : source.length;
 
     if (keyword === 'FROM') {
-      const fromMatch = /^([^\s]+)(?:\s+AS\s+([A-Za-z0-9._-]+))?/i.exec(argument);
+      // `FROM [--platform=<platform>] <image> [AS <name>]`: a flag is not the image.
+      const fromMatch = /^(?:--\S+\s+)*([^\s]+)(?:\s+AS\s+([A-Za-z0-9._-]+))?/i.exec(argument);
       const baseImage = fromMatch?.[1] ?? argument;
       const stageName = fromMatch?.[2] ?? `stage-${stageNames.length}`;
       stageNames.push(stageName);
