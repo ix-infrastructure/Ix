@@ -3,8 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Command } from "commander";
 import {
-  DEGREE_CHECK_MIN, DEGREE_MAX_IDS, DEGREE_TIMEOUT_MS, DEGREE_UNUSABLE_TTL_MS, RANK_LIST_LIMIT, registerRankCommand, scoreViaDegree,
+  DEGREE_CHECK_MIN, DEGREE_MAX_IDS, DEGREE_UNUSABLE_TTL_MS, RANK_LIST_LIMIT, registerRankCommand, scoreViaDegree,
 } from "../commands/rank.js";
+import { DEGREE_TIMEOUT_MS } from "../explain/degree-counts.js";
 import { IxHttpError } from "../../client/http-error.js";
 
 const { listByKind, expand, degree } = vi.hoisted(() => ({ listByKind: vi.fn(), expand: vi.fn(), degree: vi.fn() }));
