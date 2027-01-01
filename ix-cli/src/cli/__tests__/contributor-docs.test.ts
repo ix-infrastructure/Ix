@@ -145,9 +145,29 @@ describe("CONTRIBUTING lists what CI gates on (#988)", () => {
     expect(read("docs/architecture.md")).toContain("advisory, not required by `CI Passed`");
   });
 
+  it("gates CI Passed on the security scans CONTRIBUTING says gate it (#980)", () => {
+    const wf = parse(read(".github/workflows/ci.yml")) as {
+      jobs: Record<string, { uses?: string; needs?: string[]; steps?: CiStep[] }>;
+    };
+    const gate = wf.jobs["ci-success"];
+    const gateScript = (gate.steps ?? []).map((s) => s.run ?? "").join("\n");
+    const security = read("CONTRIBUTING.md").split("## Security Checks")[1].split("\n## ")[0];
+    const [gating, advisory] = security.split("do not block it");
+    expect(advisory).toBeDefined();
+    for (const job of ["secret-scan", "config-security", "dependency-review"]) {
+      expect(wf.jobs[job]?.uses).toBe(`./.github/workflows/${job}.yml`);
+      expect(gate.needs).toContain(job);
+      expect(gateScript).toContain(`[ "\${{ needs.${job}.result }}" = `);
+      expect(gating).toContain(`${job}.yml`);
+    }
+    for (const file of ["security.yml", "codeql.yml", "actions-lint.yml"]) {
+      expect(advisory).toContain(file);
+    }
+  });
+
   it("does not claim Trivy scans a Docker image no workflow scans", () => {
     const doc = read("CONTRIBUTING.md");
-    const trivy = doc.split("\n").find((l) => l.includes("**Trivy"));
+    const trivy = doc.split("\n").find((l) => l.includes("**Trivy vulnerability"));
     expect(trivy).toBeDefined();
     expect(trivy).not.toMatch(/docker image/i);
     for (const wf of [".github/workflows/security.yml", ".github/workflows/config-security.yml"]) {

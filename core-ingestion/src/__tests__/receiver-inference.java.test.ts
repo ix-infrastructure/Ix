@@ -102,9 +102,13 @@ describe('Java typed receivers (fixture)', () => {
     }));
   });
 
-  it('writes one edge per caller to a method with several overloads', () => {
+  it('writes one edge per overload a caller calls, however many sites call it', () => {
+    // Five sites: three pass (String, String), one a String default, one an int default (#1139).
     const toUrl = callEdges(results, edges).filter(e => e.src === 'com/acme/rpc/TimeoutFilter.java::invoke' && e.dst === 'com/acme/common/URL.java::getMethodParameter');
-    expect(toUrl).toEqual([{ src: 'com/acme/rpc/TimeoutFilter.java::invoke', dst: 'com/acme/common/URL.java::getMethodParameter', tier: 'type' }]);
+    expect(toUrl).toEqual(Array(3).fill({ src: 'com/acme/rpc/TimeoutFilter.java::invoke', dst: 'com/acme/common/URL.java::getMethodParameter', tier: 'type' }));
+    expect(edges.filter(e => e.srcName === 'TimeoutFilter.invoke' && e.dstName === 'URL.getMethodParameter').map(e => e.dstIdentityKey)).toEqual([
+      undefined, 'URL.getMethodParameter(String,String,String)', 'URL.getMethodParameter(String,String,int)',
+    ]);
   });
 
   it('no longer lets the same-file method claim calls typed as another class', () => {
@@ -310,18 +314,18 @@ public class Evaluator {
 
   it('links the caller to a same-package class with no import, and writes the edge', () => {
     const files = [gate(), evaluator()];
-    expect(staticRefs(files[1])).toEqual([
-      { srcName: 'Evaluator.evaluate', dstName: 'Gate', predicate: 'REFERENCES', receiverType: 'Gate', receiverOnly: true },
-    ]);
+    // One from each overload of `evaluate`, which are two nodes (#1139).
+    const ref = { srcName: 'Evaluator.evaluate', dstName: 'Gate', predicate: 'REFERENCES', receiverType: 'Gate', receiverOnly: true };
+    expect(staticRefs(files[1])).toEqual([ref, { ...ref, srcIdentityKey: 'Evaluator.evaluate(Integer)' }]);
     const edges = resolveEdges(files);
-    expect(references(edges)).toEqual([expect.objectContaining({
+    const resolved = expect.objectContaining({
       srcFilePath: '/repo/demo/a/Evaluator.java', srcName: 'Evaluator.evaluate', dstName: 'Gate',
       dstFilePath: '/repo/demo/a/Gate.java', dstQualifiedKey: 'Gate', tier: 'type', confidence: 0.95,
-    })]);
+    });
+    expect(references(edges)).toEqual([resolved, resolved]);
     // The class node, not its same-named constructor.
-    expect(referenceEdges(files, edges)).toEqual([
-      { src: 'demo/a/Evaluator.java::method:evaluate', dst: 'demo/a/Gate.java::class:Gate', tier: 'type', confidence: 0.95 },
-    ]);
+    const written = { src: 'demo/a/Evaluator.java::method:evaluate', dst: 'demo/a/Gate.java::class:Gate', tier: 'type', confidence: 0.95 };
+    expect(referenceEdges(files, edges)).toEqual([written, written]);
     // The method-to-method call is still there.
     expect(callEdges(files, edges)).toContainEqual(expect.objectContaining({ src: 'demo/a/Evaluator.java::evaluate', dst: 'demo/a/Gate.java::matches' }));
   });
@@ -331,9 +335,8 @@ public class Evaluator {
     const summaries = new Map(results.map(r => [r.filePath, summarizeParseResult(r)]));
     const index = buildGlobalResolutionIndex([...summaries.keys()], summaries);
     expect(summaries.get('/repo/demo/a/Evaluator.java')!.refs).toContain('Gate');
-    expect(references(resolveEdges([results[1]], undefined, index))).toEqual([expect.objectContaining({
-      dstFilePath: '/repo/demo/a/Gate.java', dstQualifiedKey: 'Gate', tier: 'type',
-    })]);
+    const resolved = expect.objectContaining({ dstFilePath: '/repo/demo/a/Gate.java', dstQualifiedKey: 'Gate', tier: 'type' });
+    expect(references(resolveEdges([results[1]], undefined, index))).toEqual([resolved, resolved]);
   });
 
   it('resolves to the class key, for a top-level and a nested class with explicit constructors', () => {

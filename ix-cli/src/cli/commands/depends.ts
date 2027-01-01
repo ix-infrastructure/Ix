@@ -5,6 +5,7 @@ import chalk from "chalk";
 import { IxClient } from "../../client/api.js";
 import { createClient } from "../../client/factory.js";
 import { resolveFileOrReport, printResolved, isRawId, shownTarget } from "../resolve.js";
+import { answeredIds, overloadGraph } from "../overload-group.js";
 import { walkTree, type TreeWalkResult } from "../tree-walk.js";
 import { compactTreeNode, relativePath, printJson } from "../format.js";
 import { llmLine, llmShortId } from "../llm.js";
@@ -75,6 +76,7 @@ export async function buildDependencyTree(
   const activePredicates = (opts?.predicates ?? ALL_DEPENDENCY_PREDICATES).filter((p) => p in PREDICATE_META);
   return walkTree<DependencyNode>({
     rootId,
+    rootAliases: answeredIds(client, rootId),
     maxDepth: opts?.maxDepth ?? DEFAULT_MAX_DEPTH,
     maxNodes: opts?.maxNodes ?? MAX_NODES,
     predicates: activePredicates,
@@ -235,6 +237,7 @@ export function registerDependsCommand(program: Command): void {
         includeTests: opts.includeTests,
         // A text-only name's json answer keeps this command's keys, empty.
         textAnswerJson: { semantics: "downstream_dependents", tree: [] },
+        overloads: "all" as const,
       };
       const found = await resolveFileOrReport(client, symbol, resolveOpts, opts.format);
       if (!found) return;
@@ -243,8 +246,11 @@ export function registerDependsCommand(program: Command): void {
       const maxDepth = opts.depth ? parseInt(opts.depth, 10) : DEFAULT_MAX_DEPTH;
       const maxNodes = opts.cap ? parseInt(opts.cap, 10) : MAX_NODES;
 
+      // A name that is an overloaded method: the dependents of every overload
+      // at the root (#1139). Below it each node is walked as itself, and an
+      // overload of the root met again is the root again.
       const { tree, truncated, depthLimited, nodesVisited, maxDepthReached, matches: testsFound } = await buildDependencyTree(
-        client, target.id, {
+        overloadGraph(client, [found]), target.id, {
           maxDepth, maxNodes, testsOnly: opts.testsOnly,
           // The default bound keeps its output. "No tests" has to mean none
           // within the bound, whoever chose it.

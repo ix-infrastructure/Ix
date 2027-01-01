@@ -131,4 +131,22 @@ describe('YAML parsing', () => {
       lineEnd: 5,
     }));
   });
+
+  it('reads the image and the stage name of a FROM with --platform', () => {
+    const result = parseFile(
+      '/repo/Dockerfile',
+      [
+        'FROM --platform=$BUILDPLATFORM golang:1.24 AS build',
+        'RUN go build -o /app',
+        'FROM --platform=linux/amd64 alpine:3.20',
+        'COPY --from=build /app /app',
+      ].join('\n'),
+    );
+
+    const named = (kind: string) => result!.entities.filter((e) => e.kind === kind).map((e) => e.name);
+    expect(named('config')).toEqual(['build', 'stage-1']);
+    expect(named('module')).toEqual(['golang:1.24', 'alpine:3.20']);
+    expect(result!.relationships).toContainEqual({ srcName: 'build', dstName: 'golang:1.24', predicate: 'IMPORTS' });
+    expect(result!.relationships).toContainEqual({ srcName: 'stage-1', dstName: 'build', predicate: 'IMPORTS' });
+  });
 });
