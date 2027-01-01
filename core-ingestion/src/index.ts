@@ -3155,7 +3155,8 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
       : source.length;
 
     if (keyword === 'FROM') {
-      const fromMatch = /^([^\s]+)(?:\s+AS\s+([A-Za-z0-9._-]+))?/i.exec(argument);
+      // `FROM [--platform=<platform>] <image> [AS <name>]`: a flag is not the image.
+      const fromMatch = /^(?:--\S+\s+)*([^\s]+)(?:\s+AS\s+([A-Za-z0-9._-]+))?/i.exec(argument);
       const baseImage = fromMatch?.[1] ?? argument;
       const stageName = fromMatch?.[2] ?? `stage-${stageNames.length}`;
       stageNames.push(stageName);
@@ -6311,6 +6312,11 @@ export function resolveEdges(
         for (const suffix of suffixes) candidatePaths.push(`${base}${suffix}`);
       } else {
         candidatePaths.push(target);
+        // A dot in the last segment is not always an extension: `./account.store`
+        // names `account.store.ts`, as `./accountStore` names `accountStore.ts`.
+        // Tried after the literal path, so a tracked file of that exact name wins.
+        addSourceVariants(target);
+        addSourceVariants(nodePath.posix.join(target, 'index'));
       }
       // A path into build output (`../pkg/dist/x.js`, typical of a dynamic
       // import of a sibling package's compiled module) names a file that is

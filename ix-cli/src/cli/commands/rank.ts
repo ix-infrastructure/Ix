@@ -11,6 +11,7 @@ import { printJson } from "../format.js";
 import { mapLimit } from "../../client/request-memo.js";
 import { featureOff, markFeatureOff, routeMissing } from "../../client/features.js";
 import { formatOption } from "../options.js";
+import { DEGREE_TIMEOUT_MS } from "../explain/degree-counts.js";
 
 type Metric = "dependents" | "callers" | "importers" | "members";
 
@@ -166,13 +167,6 @@ async function scoreAllCandidates(
 
 /** The most ids `POST /v1/degree` takes in one request. */
 export const DEGREE_MAX_IDS = 5000;
-
-/**
- * How long one `POST /v1/degree` may take before rank scores by expanding
- * instead. Well under the client's 60 s read deadline, which the fallback's
- * expands share: a slow degree call must leave them the time to finish.
- */
-export const DEGREE_TIMEOUT_MS = 15_000;
 
 /**
  * At least this many candidates beyond the ones that can be shown are
