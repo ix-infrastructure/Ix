@@ -3148,6 +3148,16 @@ function parseLatexFile(filePath: string, source: string): FileParseResult {
   return { filePath, language, entities, chunks, relationships, fileRole };
 }
 
+/** The heredocs a RUN, COPY or ADD opens, in order: `<<EOF`, `<<-EOF` (closing line may be tab-indented), `<<'EOF'`. */
+function dockerfileHeredocs(instruction: string): Array<{ name: string; stripTabs: boolean }> {
+  if (!/^\s*(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s/i.test(instruction)) return [];
+  const words = instruction.match(/(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\])+/g) ?? [];
+  return words.flatMap(word => {
+    const match = /^\d*<<(-?)([^<]+)$/.exec(word);
+    return match ? [{ name: match[2].replace(/['"\\]/g, ''), stripTabs: match[1] === '-' }] : [];
+  });
+}
+
 function parseDockerfileFile(filePath: string, source: string): FileParseResult {
   const language = SupportedLanguages.Dockerfile;
   const fileName = nodePath.basename(filePath);
@@ -3187,7 +3197,7 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
     });
   };
 
-  const addInstruction = (instructionLine: string, lineStart: number, lineEnd: number) => {
+  const addInstruction = (instructionLine: string, lineStart: number, lineEnd: number, heredocBody = '') => {
     const trimmed = instructionLine.trim();
     if (!trimmed || trimmed.startsWith('#')) return;
 
@@ -3259,7 +3269,7 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
       dstName: entityName,
       predicate: 'CONTAINS',
     });
-    pushChunk(entityName, 'docker_instruction', lineStart, lineEnd, startByte, endByte, instructionLine, scope);
+    pushChunk(entityName, 'docker_instruction', lineStart, lineEnd, startByte, endByte, instructionLine + heredocBody, scope);
 
     if (keyword === 'COPY') {
       const fromFlag = /--from=([^\s]+)/i.exec(argument)?.[1];
@@ -3275,6 +3285,8 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    // Docker drops comment lines, and blank lines in a continuation, before it joins the lines.
+    if (line.trimStart().startsWith('#') || (pending && !line.trim())) continue;
     const trimmedEnd = line.trimEnd();
     const lineContent = pending ? `${pending}\n${line}` : line;
     if (!pending) logicalStartLine = index + 1;
@@ -3284,7 +3296,17 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
       continue;
     }
 
-    addInstruction(lineContent, logicalStartLine, index + 1);
+    // A heredoc body belongs to the instruction that opens it, up to the closing line.
+    let last = index;
+    for (const { name, stripTabs } of dockerfileHeredocs(lineContent)) {
+      const close = lines.findIndex((text, at) => at > last && (stripTabs ? text.replace(/^\t+/, '') : text) === name);
+      if (close === -1) break;
+      last = close;
+    }
+
+    const heredocBody = lines.slice(index + 1, last + 1).map(text => `\n${text}`).join('');
+    addInstruction(lineContent, logicalStartLine, last + 1, heredocBody);
+    index = last;
     pending = '';
   }
 

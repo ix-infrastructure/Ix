@@ -149,4 +149,60 @@ describe('YAML parsing', () => {
     expect(result!.relationships).toContainEqual({ srcName: 'build', dstName: 'golang:1.24', predicate: 'IMPORTS' });
     expect(result!.relationships).toContainEqual({ srcName: 'stage-1', dstName: 'build', predicate: 'IMPORTS' });
   });
+
+  it('keeps a heredoc body inside the Dockerfile instruction that opens it', () => {
+    const result = parseFile(
+      '/repo/Dockerfile',
+      [
+        'FROM python:3.13 AS app',
+        "RUN python3 <<'PY'",
+        'from pathlib import Path',
+        'print(Path.cwd())',
+        'PY',
+        'COPY <<-ONE <<TWO /etc/app/',
+        'user nobody;',
+        '\tONE',
+        '--from=web',
+        'TWO',
+        'RUN cat <<MISSING',
+        'EXPOSE 80',
+      ].join('\n'),
+    );
+
+    const placed = result!.entities
+      .filter((e) => e.kind !== 'file')
+      .map((e) => [e.kind, e.name, e.container, e.lineStart, e.lineEnd]);
+    expect(placed).toEqual([
+      ['config', 'app', undefined, 1, 1],
+      ['module', 'python:3.13', 'app', 1, 1],
+      ['config_entry', 'run', 'app', 2, 5],
+      ['config_entry', 'copy:<<-ONE', 'app', 6, 10],
+      ['config_entry', 'run', 'app', 11, 11],
+      ['config_entry', 'expose', 'app', 12, 12],
+    ]);
+    expect(result!.relationships.filter((r) => r.predicate === 'IMPORTS')).toEqual([
+      { srcName: 'app', dstName: 'python:3.13', predicate: 'IMPORTS' },
+    ]);
+  });
+
+  it('skips comments and blank lines inside a continued Dockerfile instruction', () => {
+    const result = parseFile(
+      '/repo/Dockerfile',
+      [
+        '# a comment does not continue \\',
+        'FROM debian AS base',
+        'RUN apt-get install -y \\',
+        '    # needed for the build',
+        '    curl git \\',
+        '',
+        '    make',
+        'USER app',
+      ].join('\n'),
+    );
+
+    const placed = result!.entities
+      .filter((e) => e.kind.startsWith('config'))
+      .map((e) => [e.name, e.lineStart, e.lineEnd]);
+    expect(placed).toEqual([['base', 2, 2], ['run', 3, 7], ['user', 8, 8]]);
+  });
 });
