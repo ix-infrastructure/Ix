@@ -105,7 +105,7 @@ export function summaryBindings(s: Partial<BindingFields> | undefined): Map<stri
     for (const [name, type] of s.receiverFactories) out.set(`f\0${pkg}\0${name}\0${type}\0${imports}`, javaMember(s, name));
   }
   if (s.receiverHeritage?.length) {
-    const imports = heritageImportsKey(s.imports);
+    const imports = s.language === SupportedLanguages.PHP ? phpHeritageImportsKey(s.imports) : heritageImportsKey(s.imports);
     for (const [name, base] of s.receiverHeritage) out.set(`h\0${pkg}\0${name}\0${base}\0${imports}`, [name]);
   }
   // JS/TS `export * as ns from './a'` (key `export:ns`): what an importer's
@@ -149,6 +149,19 @@ export function heritageImportsKey(imports: Array<{ dstName: string }> | undefin
   const key = [...new Set((imports ?? []).map(i => i.dstName))].sort().join('\0');
   const named = Object.entries(aliases ?? {}).map(([a, m]) => `${a}=${m}`).sort().join('\0');
   return named ? `${key}\0\0${named}` : key;
+}
+
+/**
+ * `heritageImportsKey` for PHP, where `dstName` is only the last segment:
+ * `use App\A\Base` and `use App\B\Base` name different parents. So the full
+ * path counts, and so does the name an alias binds it to.
+ */
+function phpHeritageImportsKey(
+  imports: Array<{ dstName: string; importRaw?: string; importAliased?: boolean; importLocal?: string }> | undefined,
+): string {
+  const keys = (imports ?? []).map(i =>
+    `${i.importRaw ?? i.dstName}${i.importAliased ? ` as ${i.importLocal ?? ''}` : ''}`);
+  return [...new Set(keys)].sort().join('\0');
 }
 
 // ── Dependents (IN-11) ──────────────────────────────────────────────────
