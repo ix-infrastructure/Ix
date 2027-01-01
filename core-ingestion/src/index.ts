@@ -4721,9 +4721,26 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       const phpGroupPrefix = match.captures.find((c: any) => c.name === 'import.prefix')?.node.text;
       const phpGroupClauses = match.captures.filter((c: any) => c.name === 'import.clause');
       if (language === SupportedLanguages.PHP && phpGroupClauses.length > 0) {
+        const importNode = match.captures.find((c: any) => c.name === 'import')?.node;
+        const groupImportText = importNode?.text ?? '';
+        const groupImportKind = /^use\s+function\b/i.test(groupImportText)
+          ? 'function' as const
+          : /^use\s+const\b/i.test(groupImportText)
+            ? 'const' as const
+            : undefined;
         for (const clause of phpGroupClauses) {
-          const firstName = clause.node.namedChildren.find((c: any) => c.type === 'name');
+          const aliasNode = clause.node.childForFieldName?.('alias');
+          const firstName = clause.node.namedChildren.find((c: any) =>
+            (c.type === 'qualified_name' || c.type === 'name') && c.startIndex !== aliasNode?.startIndex,
+          );
           if (!firstName) continue;
+          const clauseText = clause.node.text ?? '';
+          const importKind = groupImportKind
+            ?? (/^function\b/i.test(clauseText)
+              ? 'function' as const
+              : /^const\b/i.test(clauseText)
+                ? 'const' as const
+                : undefined);
           const fqcn = phpGroupPrefix ? `${phpGroupPrefix}\\${firstName.text}` : firstName.text;
           const modName = normalizeCapturedImport(fqcn, language);
           const importRaw = unwrapImportSpecifier(fqcn);
@@ -4734,6 +4751,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
             dstName: modName,
             predicate: 'IMPORTS',
             importRaw,
+            ...(importKind ? { importKind } : {}),
             ...(importLocal ? { importAliased: true, importLocal } : {}),
           });
         }
@@ -5500,6 +5518,7 @@ export function summarizeParseResult(r: FileParseResult): FileSummary {
       imports.push({
         dstName: rel.dstName,
         ...(typeof rel.importRaw === 'string' ? { importRaw: rel.importRaw } : {}),
+        ...(rel.importKind ? { importKind: rel.importKind } : {}),
         ...(rel.importVia ? { importVia: rel.importVia } : {}),
         ...(rel.importAliased ? { importAliased: true } : {}),
         ...(rel.importLocal ? { importLocal: rel.importLocal } : {}),
@@ -5518,6 +5537,7 @@ export function summarizeParseResult(r: FileParseResult): FileSummary {
     ...(exportPublicNames ? { exportPublicNames } : {}),
     imports,
     ...(phpTypes ? { phpTypes } : {}),
+    ...(r.phpNamespaceBlocks && r.phpNamespaceBlocks > 1 ? { phpNamespaceBlocks: r.phpNamespaceBlocks } : {}),
     ...(r.receiverFactories ? { receiverFactories: r.receiverFactories } : {}),
     ...(r.receiverHeritage ? { receiverHeritage: r.receiverHeritage } : {}),
     ...(r.phpAbstractMembers ? { phpAbstractMembers: r.phpAbstractMembers } : {}),
@@ -6958,16 +6978,18 @@ export function resolveEdges(
     const local = rawType.toLowerCase();
     const declared = (summary.phpTypes ?? []).filter(([, name]) => name.toLowerCase() === local);
     if (declared.length) return [{ fp: context, type: declared[0][1] }];
+    if ((summary.phpNamespaceBlocks ?? 0) > 1) return [];
     const namespaces = new Set((summary.phpTypes ?? []).map(([fqcn]) => fqcn.slice(0, Math.max(0, fqcn.lastIndexOf('\\')))));
     // A file that declares no type is only ever the calling file.
     const namespace = namespaces.size === 1 ? [...namespaces][0] : namespaces.size === 0 ? phpCallerNamespace.get(context) : undefined;
     if (namespace === undefined) return [];
-    const imported = summary.imports.filter(i => typeof i.importRaw === 'string')
+    const classImports = summary.imports.filter(i => i.importKind !== 'function' && i.importKind !== 'const');
+    const imported = classImports.filter(i => typeof i.importRaw === 'string')
       .map(i => ({ fqcn: trimPhpNamespace(i.importRaw).toLowerCase(), alias: i.importLocal?.toLowerCase(), aliased: i.importAliased }))
       .filter(i => (i.aliased ? i.alias : i.fqcn.split('\\').pop()) === local)
       .map(i => i.fqcn);
     if (imported.length) return new Set(imported).size === 1 ? typesOf(imported[0]) : [];
-    if (summary.imports.some(i => i.importAliased && !i.importLocal)) return [];
+    if (classImports.some(i => i.importAliased && !i.importLocal)) return [];
     return typesOf(namespace ? `${namespace}\\${local}` : local);
   }
 

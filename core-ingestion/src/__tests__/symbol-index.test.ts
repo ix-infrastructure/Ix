@@ -235,7 +235,7 @@ describe('dependents (IN-11)', () => {
   });
 
   it('names a PHP subclass whose file swaps two import aliases, or adds one', () => {
-    const mid = (imports: Array<{ dstName: string; importRaw: string; importAliased?: boolean; importLocal?: string }>) =>
+    const mid = (imports: Array<{ dstName: string; importRaw: string; importKind?: 'type' | 'function' | 'const'; importAliased?: boolean; importLocal?: string }>) =>
       signed(summary('app/Mid.php', { language: SupportedLanguages.PHP, receiverHeritage: [['Mid', 'X']], imports }));
     const use = (ns: string, importLocal: string) =>
       ({ dstName: 'Base', importRaw: `App\\${ns}\\Base`, importAliased: true, importLocal });
@@ -245,6 +245,10 @@ describe('dependents (IN-11)', () => {
     expect(changedNames(before, mid([use('B', 'Y'), use('A', 'X')]))).toEqual(new Set());
     const plain = { dstName: 'X', importRaw: 'App\\X' };
     expect(changedNames(mid([plain]), mid([{ ...plain, importAliased: true }]))).toEqual(new Set(['Mid']));
+    expect(changedNames(mid([plain]), mid([{ ...plain, importKind: 'function' }]))).toEqual(new Set(['Mid']));
+    const singleNs = summary('Mid.php', { language: SupportedLanguages.PHP, receiverHeritage: [['Mid', 'Base']], imports: [plain] });
+    const multiNs = summary('Mid.php', { language: SupportedLanguages.PHP, receiverHeritage: [['Mid', 'Base']], imports: [plain], phpNamespaceBlocks: 2 });
+    expect(changedNames(singleNs, multiNs)).toEqual(new Set(['Mid']));
   });
 
   it('changes no names when the signature is the same, and the symmetric difference otherwise', () => {

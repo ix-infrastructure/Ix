@@ -177,6 +177,99 @@ use Vendor\\Contracts\\{DomainService as DS, Repo};
     expect(result!.relationships.filter((r) => r.predicate === 'IMPORTS' && r.dstName === 'DS')).toEqual([]);
   });
 
+  it('captures grouped use members with sub-namespaces and aliases', () => {
+    const result = parseFile(
+      '/repo/UseCase.php',
+      [
+        '<?php',
+        'namespace App\\Admin;',
+        '',
+        'use App\\{Models\\Base as Root, Models\\Other};',
+      ].join('\n'),
+    );
+
+    expect(result).not.toBeNull();
+    expect(result!.relationships.filter(r => r.predicate === 'IMPORTS')).toEqual([
+      {
+        srcName: 'UseCase.php',
+        dstName: 'Base',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\Models\\Base',
+        importAliased: true,
+        importLocal: 'Root',
+      },
+      {
+        srcName: 'UseCase.php',
+        dstName: 'Other',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\Models\\Other',
+      },
+    ]);
+  });
+
+  it('records importKind on grouped use function and use const declarations', () => {
+    const result = parseFile(
+      '/repo/Imports.php',
+      [
+        '<?php',
+        'namespace App\\Admin;',
+        '',
+        'use function App\\{other as Base, helper};',
+        'use const App\\{FLAG as F};',
+        'use App\\{function inlineFn, const INLINE_CONST, Models\\RealClass};',
+      ].join('\n'),
+    );
+
+    expect(result).not.toBeNull();
+    expect(result!.relationships.filter(r => r.predicate === 'IMPORTS')).toEqual([
+      {
+        srcName: 'Imports.php',
+        dstName: 'other',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\other',
+        importKind: 'function',
+        importAliased: true,
+        importLocal: 'Base',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'helper',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\helper',
+        importKind: 'function',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'FLAG',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\FLAG',
+        importKind: 'const',
+        importAliased: true,
+        importLocal: 'F',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'inlineFn',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\inlineFn',
+        importKind: 'function',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'INLINE_CONST',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\INLINE_CONST',
+        importKind: 'const',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'RealClass',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\Models\\RealClass',
+      },
+    ]);
+  });
+
   it('resolves calls through typed properties and method parameters', () => {
     const result = parseFile(
       '/repo/UseCase.php',
