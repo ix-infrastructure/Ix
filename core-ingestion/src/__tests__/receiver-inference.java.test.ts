@@ -557,6 +557,25 @@ public class Use {
       expect(staticRefs(use)).toEqual([]);
     });
 
+    it('takes no type parameter as the class of that name, and only where the parameter is in scope', () => {
+      const use = parse('/repo/demo/a/Use.java', `package demo.a;
+import java.util.function.Function;
+public class Use {
+  static class OfClass<Util> {
+    Function<Util, String> reference() { return Util::toString; }
+  }
+  static class Bounded<Util extends Base> {
+    void call() { Util.go(); }
+    int field() { return Util.MAX; }
+  }
+  <Util> Function<Util, String> ofMethod() { return Util::toString; }
+  Function<String, Integer> outside() { return Util::parse; }
+}
+`);
+      expect(staticRefs(use)).toEqual([ref('Use.outside')]);
+      expect(resolveEdges([util(), use]).filter(e => e.predicate === 'REFERENCES' && e.tier === 'type').map(e => e.srcName)).toEqual(['Use.outside']);
+    });
+
     it('writes nothing for a JDK class, an ambiguous name, or a same-named class out of scope', () => {
       const dup = (pkg: string) => parse(`/repo/${pkg}/Dup.java`, `package ${pkg};\npublic class Dup {\n  public static final int MAX = 1;\n  public static void go() {}\n}\n`);
       const use = parse('/repo/q/Use.java',

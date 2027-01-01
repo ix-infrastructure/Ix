@@ -693,8 +693,9 @@ function javaFacts(root: any, facts: {
       const info = qualifiedSuper(call, object) ? {} : object ? lookup(object) : { type: enclosing(call)?.name };
       // A bare type name, unless the call sits inside a type of that name
       // (nested and anonymous classes included): that is the type's own code.
+      // A type parameter (`<T extends Base>`, `T.m()`) is not the class of that name.
       const staticType = object?.type === 'identifier' && info.staticType === true && !!info.type && !info.chain
-        && !javaEnclosedBy(javaTypes, call.startIndex, info.type);
+        && !javaEnclosedBy(javaTypes, call.startIndex, info.type) && !typeParameterAt(call.startIndex, info.type);
       const receiver = info.type
         ? { type: info.type, ...(info.chain ? { chain: info.chain } : {}), ...(staticType ? { staticType: true as const } : {}), receiver: object?.text ?? 'this' }
         : undefined;
@@ -711,9 +712,9 @@ function javaFacts(root: any, facts: {
         if (node.type === 'field_access' && node.childForFieldName('field')?.type !== 'identifier') continue;
         const name = object.text;
         if (!/^[A-Z]/.test(name)) continue;
-        // A variable in scope shadows the type; the type's own code is no reference to it.
+        // A variable or type parameter in scope shadows the type; the type's own code is no reference to it.
         if (boundNames.has(name) && lookupName(object.startIndex, name)) continue;
-        if (javaEnclosedBy(javaTypes, node.startIndex, name)) continue;
+        if (javaEnclosedBy(javaTypes, node.startIndex, name) || typeParameterAt(node.startIndex, name)) continue;
         uses.push({ type: name, line: node.startPosition.row + 1 });
       }
       return uses;
