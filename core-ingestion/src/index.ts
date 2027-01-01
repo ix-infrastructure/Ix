@@ -243,11 +243,12 @@ export interface ParsedRelationship {
   dstName: string;
   predicate: EdgePredicate;  // "CONTAINS" | "CALLS" | "IMPORTS" | "EXTENDS" | "REFERENCES"
   /**
-   * Node identity only, read by the patch builder alone: the `identityKey` of
-   * the entity at that end, when it has one (see ParsedEntity.identityKey).
+   * Node identity only: the `identityKey` of the entity at that end, when it
+   * has one (see ParsedEntity.identityKey).
    * `srcIdentityKey` is on what a Java overload after the first calls or
    * references; `dstIdentityKey` on the CONTAINS relationship to it. Resolution
-   * reads `srcName` / `dstName` and never these.
+   * looks names up by `srcName` / `dstName`, never by these; it reads
+   * `srcIdentityKey` only to keep apart callers that share `srcName`.
    */
   srcIdentityKey?: string;
   dstIdentityKey?: string;
@@ -423,9 +424,10 @@ export interface FileParseResult {
   receiverHeritage?: Array<[string, string]>;
   receiverPackage?: string;
   /**
-   * Java: `${srcName}\0${dstName}` of each CALLS relationship whose every call
-   * site also has a typed receiver relationship. When those all resolve to
-   * another file, a same-named method in this file is not the target.
+   * Java: `${srcIdentityKey ?? srcName}\0${dstName}` of each CALLS relationship
+   * whose every call site also has a typed receiver relationship. When those
+   * all resolve to another file, a same-named method in this file is not the
+   * target.
    */
   receiverTypedCalls?: string[];
   /**
@@ -5233,16 +5235,8 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       // the relationship resolves as a member call.
       else if (callMemberOrLocal.get(bareKey) === true) rel.memberCall = true;
     }
-    // Keyed by `srcName`, which Java overloads share, while the sites above are
-    // tracked per overload: a call counts only when it is typed in every
-    // overload that makes it, as it did when the overloads were one scope.
-    const typedByCallName = new Map<string, boolean>();
-    for (const [key, all] of javaTypedSites) {
-      const rel = callRelationships.get(key);
-      const name = rel ? `${rel.srcName}\0${rel.dstName}` : `\0${key}`;
-      typedByCallName.set(name, (typedByCallName.get(name) ?? true) && all && rel !== undefined);
-    }
-    const receiverTypedCalls = [...typedByCallName].filter(([, all]) => all).map(([name]) => name);
+    // Per node, like the sites: each Java overload has its own entry.
+    const receiverTypedCalls = [...javaTypedSites].filter(([key, all]) => all && callRelationships.has(key)).map(([key]) => key);
 
     // A single relationship can represent multiple same-name uses in one scope.
     // Mark it local-only only when every captured use is shadowed; if any use still
@@ -5378,10 +5372,9 @@ export interface ResolvedEdge {
   tier?: ResolutionTier;
   phpCallKind?: ParsedRelationship['phpCallKind'];
   /**
-   * Java CALLS to a method with overloads: the relationship's
-   * `srcIdentityKey`, when it has one. Callers that are overloads of each
-   * other share `srcName`, so this is what tells apart which of them calls
-   * which overload.
+   * Java: the relationship's `srcIdentityKey`, when it has one. Callers that
+   * are overloads of each other share `srcName`, so this is what tells apart
+   * which of them the edge belongs to.
    */
   srcIdentityKey?: string;
   /**
@@ -7483,18 +7476,20 @@ export function resolveEdges(
 
     const typedCalls = result.receiverTypedCalls?.length ? new Set(result.receiverTypedCalls) : undefined;
     let typedByCall: Map<string, ParsedRelationship[]> | undefined;
+    // The node a relationship comes from: overloads share `srcName`.
+    const callerKey = (r: ParsedRelationship): string => r.srcIdentityKey ?? r.srcName;
     // The typed relationships of a call's sites: same caller, same member name.
-    const typedSites = (srcName: string, member: string): ParsedRelationship[] => {
+    const typedSites = (caller: string, member: string): ParsedRelationship[] => {
       if (!typedByCall) {
         typedByCall = new Map();
         for (const r of result.relationships) {
           if (r.predicate !== 'CALLS' || !r.receiverType) continue;
-          const key = `${r.srcName}\0${r.dstName.slice(r.dstName.lastIndexOf('.') + 1)}`;
+          const key = `${callerKey(r)}\0${r.dstName.slice(r.dstName.lastIndexOf('.') + 1)}`;
           const list = typedByCall.get(key);
           if (list) list.push(r); else typedByCall.set(key, [r]);
         }
       }
-      return typedByCall.get(`${srcName}\0${member}`) ?? [];
+      return typedByCall.get(`${caller}\0${member}`) ?? [];
     };
 
     // Java: once a call's name has resolved, by whichever tier, its call
@@ -7508,11 +7503,11 @@ export function resolveEdges(
       overloadsOf = undefined;
       if (!rel || overloadsFrom === resolved.length) return;
       for (const edge of resolved.splice(overloadsFrom)) {
+        // The caller's own overloads share `srcName`: say which one this is.
+        if (rel.srcIdentityKey) edge.srcIdentityKey = rel.srcIdentityKey;
         const signatures = edge.predicate === 'CALLS' && rel.callShapes?.length
           ? javaOverloadsOf(edge.dstFilePath, edge.dstQualifiedKey) : undefined;
         if (!signatures) { resolved.push(edge); continue; }
-        // The caller's own overloads share `srcName`: say which one this is.
-        if (rel.srcIdentityKey) edge.srcIdentityKey = rel.srcIdentityKey;
         const mayInherit = javaMayInheritMember(edge.dstFilePath, edge.dstQualifiedKey);
         for (const index of selectJavaOverloads(signatures, rel.callShapes!, mayInherit)) {
           resolved.push(index === 0 ? edge : { ...edge, dstIdentityKey: `${edge.dstQualifiedKey}(${signatures[index]})` });
@@ -7523,7 +7518,7 @@ export function resolveEdges(
     for (const rel of result.relationships) {
       pickOverloads();
       if (rel.predicate !== 'CALLS' && rel.predicate !== 'EXTENDS' && rel.predicate !== 'REFERENCES' && rel.predicate !== 'IMPORTS') continue;
-      if (srcLanguage === SupportedLanguages.Java && rel.predicate === 'CALLS') {
+      if (srcLanguage === SupportedLanguages.Java) {
         overloadsOf = rel;
         overloadsFrom = resolved.length;
       }
@@ -7725,8 +7720,8 @@ export function resolveEdges(
       // resolved to a member in another file, a same-named method here is
       // some other class's. The call goes to a typed target (which its typed
       // relationship writes anyway), never to this file.
-      if (hasSameFileDefinition && rel.predicate === 'CALLS' && typedCalls?.has(`${rel.srcName}\0${rel.dstName}`)) {
-        const sites = typedSites(rel.srcName, rel.dstName).map(site => typedCallTarget(srcFilePath, site));
+      if (hasSameFileDefinition && rel.predicate === 'CALLS' && typedCalls?.has(`${callerKey(rel)}\0${rel.dstName}`)) {
+        const sites = typedSites(callerKey(rel), rel.dstName).map(site => typedCallTarget(srcFilePath, site));
         if (sites.length && sites.every(t => t && t.fp !== srcFilePath)) {
           resolved.push({ srcFilePath, srcName, dstFilePath: sites[0]!.fp, dstName: origDstName,
             dstQualifiedKey: sites[0]!.key, predicate: 'CALLS', confidence: 0.95, tier: 'type' });

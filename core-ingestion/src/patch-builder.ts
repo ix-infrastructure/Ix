@@ -341,6 +341,10 @@ export function buildDeletionPatch(
   };
 }
 
+/** What ties a relationship to the edge resolveEdges made of it, `phpCallKind` aside. */
+const resolutionKey = (r: Pick<ResolvedEdge, 'srcIdentityKey' | 'srcName' | 'predicate' | 'dstName'>): string =>
+  `${r.srcIdentityKey ?? ''}\0${r.srcName}:${r.predicate}:${r.dstName}`;
+
 export function buildPatchWithResolution(
   result: FileParseResult,
   sourceHash: string,
@@ -356,7 +360,9 @@ export function buildPatchWithResolution(
    */
   resolutionSalt?: string,
 ): GraphPatchPayload {
-  // Build lookup: `${srcName}:${predicate}:${dstName}` → { dstFilePath, dstQualifiedKey }
+  // Build lookup: `${srcIdentityKey ?? ''}\0${srcName}:${predicate}:${dstName}` →
+  // { dstFilePath, dstQualifiedKey }. Java overloads share `srcName`, so the
+  // identity keeps what each one calls its own (#1139); it is empty elsewhere.
   // Callers should pass only edges for this file (pre-grouped) for best performance,
   // but we still tolerate the full array for backward compatibility.
   const edgeResolution = new Map<string, {
@@ -365,24 +371,23 @@ export function buildPatchWithResolution(
     confidence: number;
     tier: ResolutionTier | undefined;
   }>();
-  // Java (#1139): the overloads resolveEdges chose for a relationship, by
-  // `${srcIdentityKey ?? ''}\0${lookup key}`: the identity key of each, or
-  // undefined for the first overload. Kept only where some edge names a later
-  // overload; every other relationship resolves through `edgeResolution` alone.
+  // Java (#1139): the overloads resolveEdges chose for a relationship, by the
+  // same lookup key: the identity key of each, or undefined for the first
+  // overload. Kept only where some edge names a later overload; every other
+  // relationship resolves through `edgeResolution` alone.
   const overloadTargets = new Map<string, Array<string | undefined>>();
   for (const edge of resolvedEdges) {
     if (edge.srcFilePath !== result.filePath) continue;
     const callKind = edge.phpCallKind ? `:${edge.phpCallKind}` : '';
-    const key = `${edge.srcName}:${edge.predicate}:${edge.dstName}${callKind}`;
+    const key = `${resolutionKey(edge)}${callKind}`;
     edgeResolution.set(key, {
       dstFilePath: edge.dstFilePath,
       dstQualifiedKey: edge.dstQualifiedKey,
       confidence: edge.confidence,
       tier: edge.tier,
     });
-    const targetsKey = `${edge.srcIdentityKey ?? ''}\0${key}`;
-    const targets = overloadTargets.get(targetsKey);
-    if (!targets) overloadTargets.set(targetsKey, [edge.dstIdentityKey]);
+    const targets = overloadTargets.get(key);
+    if (!targets) overloadTargets.set(key, [edge.dstIdentityKey]);
     else if (!targets.includes(edge.dstIdentityKey)) targets.push(edge.dstIdentityKey);
   }
   for (const [key, targets] of overloadTargets) {
@@ -395,7 +400,7 @@ export function buildPatchWithResolution(
   // A helper-literal import (see ParsedRelationship.importVia) is inferred from a
   // string, so it is emitted only when resolveEdges tied it to exactly one file.
   const resolvedHere = (r: (typeof result.relationships)[number]): boolean =>
-    edgeResolution.has(`${r.srcName}:${r.predicate}:${r.dstName}`);
+    edgeResolution.has(resolutionKey(r));
   const relationships = [
     ...result.relationships.filter(r => !r.receiverOnly && (r.importVia !== 'helper' || resolvedHere(r))),
     // A receiver-only typed call (see ParsedRelationship.receiverOnly) exists only
@@ -589,7 +594,7 @@ export function buildPatchWithResolution(
     /** Set when the destination is a Java overload after the first. */
     overload?: true;
   } => {
-    const baseKey = `${r.srcName}:${r.predicate}:${r.dstName}`;
+    const baseKey = resolutionKey(r);
     const salted = r.phpCallKind ? `${baseKey}:${r.phpCallKind}` : baseKey;
     const matched = edgeResolution.has(salted) ? salted : baseKey;
 
@@ -666,10 +671,10 @@ export function buildPatchWithResolution(
     const first = resolveDst(r, dstKey);
     if (r.predicate !== 'CALLS' || first.externalPkg) return [first];
     if (first.resolution) {
-      const baseKey = `${r.srcName}:${r.predicate}:${r.dstName}`;
+      const baseKey = resolutionKey(r);
       const salted = r.phpCallKind ? `${baseKey}:${r.phpCallKind}` : baseKey;
       const matched = edgeResolution.has(salted) ? salted : baseKey;
-      const targets = overloadTargets.get(`${r.srcIdentityKey ?? ''}\0${matched}`);
+      const targets = overloadTargets.get(matched);
       if (!targets) return [first];
       const { dstFilePath } = edgeResolution.get(matched)!;
       return targets.map(target => target === undefined

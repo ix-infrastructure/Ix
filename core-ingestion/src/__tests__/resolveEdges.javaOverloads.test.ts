@@ -182,6 +182,47 @@ describe('Java callers resolve to the overload they call (#1139)', () => {
     expect(callDsts(user, id('User', 'User.use(Over,int)'))).toEqual([id('Over', HANDLE[1])]);
   });
 
+  describe('overloads of one caller that call methods named like one in their own file', () => {
+    const ALPHA = 'public class Alpha {\n    public void ping() {}\n    public void write() {}\n}\n';
+    const BETA = 'public class Beta {\n    public void ping() {}\n    public void write() {}\n}\n';
+    /** Every CALLS destination of each overload of `Use.<member>`, by parameter list. */
+    const dstsOf = (body: string, member: string): Record<string, string[]> => {
+      const results = [parse('Alpha', ALPHA), parse('Beta', BETA), parse('Use', `public class Use {\n${body}}\n`)];
+      const use = patchesOf(results).get('Use')!;
+      const names = new Map(['Alpha', 'Beta'].flatMap(c => ['ping', 'write'].map(m => [id(c, `${c}.${m}`), `${c}.${m}`] as const)));
+      for (const e of results[2].entities) {
+        const key = e.identityKey ?? (e.container ? `${e.container}.${e.name}` : e.name);
+        names.set(id('Use', key), key);
+      }
+      return Object.fromEntries([...names].filter(([, key]) => key === `Use.${member}` || key.startsWith(`Use.${member}(`))
+        .map(([node, key]) => [key, calls(use, node).map(op => names.get(op.dst!) ?? op.dst!).sort()]));
+    };
+
+    it('gives each overload the target of its own receiver', () => {
+      expect(dstsOf(`    public void ping() {}
+    public void call(Alpha a) { a.ping(); }
+    public void call(Beta b) { b.ping(); }
+`, 'call')).toEqual({ 'Use.call': ['Alpha.ping'], 'Use.call(Beta)': ['Beta.ping'] });
+    });
+
+    it('does so for overloads that delegate to a method of their own name', () => {
+      expect(dstsOf(`    public void write(Alpha a) { a.write(); }
+    public void write(Beta b) { b.write(); }
+`, 'write')).toEqual({ 'Use.write': ['Alpha.write'], 'Use.write(Beta)': ['Beta.write'] });
+    });
+
+    it('keeps a call to the file\'s own method with the overload that makes it, whichever comes first', () => {
+      expect(dstsOf(`    public void ping() {}
+    public void call(Alpha a) { a.ping(); }
+    public void call(int n) { ping(); }
+`, 'call')).toEqual({ 'Use.call': ['Alpha.ping'], 'Use.call(int)': ['Use.ping'] });
+      expect(dstsOf(`    public void ping() {}
+    public void call(int n) { ping(); }
+    public void call(Beta b) { b.ping(); }
+`, 'call')).toEqual({ 'Use.call': ['Use.ping'], 'Use.call(Beta)': ['Beta.ping'] });
+    });
+  });
+
   it('reads the declared type of a local, a parameter and a field', () => {
     const results = [parse('Over', OVER), parse('User', `public class User {
     private Integer count;

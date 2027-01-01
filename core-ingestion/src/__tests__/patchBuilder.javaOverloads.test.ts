@@ -176,7 +176,8 @@ describe('Java overloads: one node each (#1139)', () => {
       chunks: r.chunks.map(({ identityKey: _i, ...c }) => c),
       relationships: r.relationships.map(({ srcIdentityKey: _s, dstIdentityKey: _d, ...rel }) => rel),
     }));
-    expect(resolveEdges(results)).toEqual(resolveEdges(stripped));
+    // Each edge only says, besides, which overload it comes from.
+    expect(resolveEdges(results).map(({ srcIdentityKey: _s, ...edge }) => edge)).toEqual(resolveEdges(stripped));
   });
 });
 
@@ -486,12 +487,11 @@ public class Use {
 `;
   const typedCalls = (second: string) => parse('/repo/q/Use.java', use(second)).receiverTypedCalls ?? [];
 
-  it('counts a call as typed only when it is typed in every overload that makes it', () => {
-    // `srcName` is shared by the overloads, so this list cannot tell them
-    // apart: it says what it said when they were one scope.
-    expect(typedCalls('t.ping();')).toContain('Use.call\0ping');
-    expect(typedCalls('lib.Api.make().ping();')).not.toContain('Use.call\0ping');
-    expect(typedCalls('n++;')).toContain('Use.call\0ping');
+  it('says for each overload on its own whether its call is typed', () => {
+    const second = 'Use.call(Target,int)\0ping';
+    expect(typedCalls('t.ping();')).toEqual(['Use.call\0ping', second]);
+    expect(typedCalls('lib.Api.make().ping();')).toEqual(['Use.call\0ping']);
+    expect(typedCalls('n++;')).toEqual(['Use.call\0ping']);
   });
 
   it('gives each overload the typed edge of its own call', () => {
