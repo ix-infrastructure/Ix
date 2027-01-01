@@ -32,7 +32,9 @@ const WIDENING = ['byte', 'short', 'int', 'long', 'float', 'double'];
 /** Final JDK classes: nothing else is assignable to a parameter of one. */
 const FINAL_TYPES = new Set(['String', ...Object.values(BOX)]);
 /** What a box or a String also is, besides `Object`. */
-const VALUE_SUPERTYPES = new Set(['Comparable', 'Serializable', 'Constable', 'ConstantDesc']);
+const VALUE_SUPERTYPES = new Set(['Comparable', 'Serializable', 'Constable']);
+/** The only ones that are also a `ConstantDesc`; the other boxes are not. */
+const CONSTANT_DESCS = new Set(['String', 'Integer', 'Long', 'Float', 'Double']);
 const ARRAY_SUPERTYPES = new Set(['Cloneable', 'Serializable']);
 
 /** How many primitive widening steps take `from` to `to`; -1 when none do. */
@@ -52,7 +54,7 @@ function sameType(a: string, b: string): boolean | 'maybe' {
 }
 
 /** Without a package, as the JDK types above are written. */
-const unqualified = (type: string): string => type.replace(/^java\.(?:lang|io|lang\.constant)\./, '');
+const unqualified = (type: string): string => type.replace(/^java\.(?:lang\.constant|lang|io)\./, '');
 
 /**
  * How an argument of a known type fits a parameter. `rank` orders fits of one
@@ -76,6 +78,7 @@ function fit(argument: string, parameter: string): Fit {
   if (argPrimitive) {
     if (param === BOX[arg]) return { rank: 2, boxed: true };
     if (param === 'Object') return { rank: 1, boxed: true };
+    if (param === 'ConstantDesc') return CONSTANT_DESCS.has(BOX[arg]) ? { rank: 1.5, boxed: true } : 'no';
     if (VALUE_SUPERTYPES.has(param) || (param === 'Number' && WIDENING.includes(arg))) return { rank: 1.5, boxed: true };
     // Any other class may be a type parameter (`<T> void put(T value)`).
     return FINAL_TYPES.has(param) || param.endsWith('[]') ? 'no' : 'maybe';
@@ -101,6 +104,7 @@ function fit(argument: string, parameter: string): Fit {
   }
   if (paramArray) return 'no';
   if (FINAL_TYPES.has(arg)) {
+    if (param === 'ConstantDesc') return CONSTANT_DESCS.has(arg) ? { rank: 1.5, boxed: false } : 'no';
     if (VALUE_SUPERTYPES.has(param) || (param === 'Number' && arg !== 'String' && WIDENING.includes(UNBOX[arg])) ||
         (param === 'CharSequence' && arg === 'String')) return { rank: 1.5, boxed: false };
     // A final class has no subclasses, but the parameter may be a type parameter.

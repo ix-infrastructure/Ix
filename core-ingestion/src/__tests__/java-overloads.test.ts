@@ -43,6 +43,12 @@ describe('selectJavaOverload: picks', () => {
     ['a char to int before Character', ['Character', 'int'], ['char'], 'int'],
     ['an Object parameter for a type nothing else takes', ['String', 'int', 'Object'], ['Thing'], 'Object'],
     ['an Object parameter for a boolean', ['String', 'int', 'Object'], ['boolean'], 'Object'],
+    ...['boolean', 'byte', 'short', 'char', 'Boolean', 'Byte', 'Short', 'Character'].flatMap((arg): Row[] => [
+      [`${arg} is no ConstantDesc, listed last`, ['Object', 'ConstantDesc'], [arg], 'Object'],
+      [`${arg} is no ConstantDesc, listed first`, ['java.lang.constant.ConstantDesc', 'Object'], [arg], 'Object'],
+    ]),
+    ...['int', 'long', 'float', 'double', 'Integer', 'Long', 'Float', 'Double', 'String'].map((arg): Row =>
+      [`${arg} is a ConstantDesc`, ['Object', 'java.lang.constant.ConstantDesc'], [arg], 'java.lang.constant.ConstantDesc']),
     ['Object before unboxing', ['int', 'Object'], ['Integer'], 'Object'],
     ['an exact type before Object', ['Object', 'String'], ['String'], 'String'],
     ['an exact type before one that may be a supertype', ['Animal', 'Dog'], ['Dog'], 'Dog'],
