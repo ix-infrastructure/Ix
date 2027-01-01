@@ -1186,7 +1186,8 @@ function isJsTsImportShadowed(
     }
     if (JS_TS_FUNCTION_NODES.has(scope.type)) {
       if (namespace === 'value') {
-        if (scope.childForFieldName?.('name')?.text === name) return true;
+        // A method's name is a property of its class, not a binding in scope inside it.
+        if (scope.type !== 'method_definition' && scope.childForFieldName?.('name')?.text === name) return true;
         if (jsTsBindingPatternContains(scope.childForFieldName?.('parameters'), name)) return true;
         const body = scope.childForFieldName?.('body');
         if (body && memoisedScan(memo, body, `var\0${name}`, () => jsTsFunctionHasVarBinding(body, name))) return true;
@@ -1384,6 +1385,62 @@ function pythonTargetNames(node: any, out: Set<string>): void {
     default:
       return;
   }
+}
+
+const PY_BINDING_COMPOUNDS = new Set(['block', 'if_statement', 'elif_clause', 'else_clause', 'try_statement',
+  'except_clause', 'finally_clause', 'with_statement', 'for_statement', 'while_statement']);
+
+/** Whether a Python statement binds `name` in the scope it belongs to (a def, class, import or assignment). */
+function pythonStatementBinds(node: any, name: string): boolean {
+  if (!node) return false;
+  switch (node.type) {
+    case 'decorated_definition':
+      return pythonStatementBinds(node.childForFieldName?.('definition'), name);
+    case 'function_definition':
+    case 'class_definition':
+      return node.childForFieldName?.('name')?.text === name;
+    case 'import_statement':
+    case 'import_from_statement': {
+      const module = node.type === 'import_from_statement' ? node.childForFieldName?.('module_name') : undefined;
+      for (const child of node.namedChildren) {
+        if (child.id === module?.id) continue;
+        const bound = child.type === 'aliased_import' ? child.childForFieldName?.('alias')?.text
+          : child.type === 'dotted_name' ? child.namedChild(0)?.text : undefined;
+        if (bound === name) return true;
+      }
+      return false;
+    }
+    case 'expression_statement':
+      for (const child of node.namedChildren) {
+        if (child.type !== 'assignment') continue;
+        const names = new Set<string>();
+        pythonTargetNames(child.childForFieldName?.('left'), names);
+        if (names.has(name)) return true;
+      }
+      return false;
+    default:
+      if (!PY_BINDING_COMPOUNDS.has(node.type)) return false;
+      for (const child of node.namedChildren) {
+        if (pythonStatementBinds(child, name)) return true;
+      }
+      return false;
+  }
+}
+
+/** Whether `name` at a Python call site is bound by the file: a module or enclosing function's def, import, assignment or parameter. */
+function pythonNameBound(identifierNode: any, name: string, memo?: JsTsShadowMemo): boolean {
+  for (let scope = identifierNode?.parent; scope; scope = scope.parent) {
+    if (scope.type === 'function_definition' || scope.type === 'lambda') {
+      const params = new Set<string>();
+      pythonTargetNames(scope.childForFieldName?.('parameters'), params);
+      if (params.has(name)) return true;
+    }
+    const body = scope.type === 'module' ? scope : scope.type === 'function_definition' ? scope.childForFieldName?.('body') : undefined;
+    if (body && memoisedScan(memo, body, `py\0${name}`, () => body.namedChildren.some((stmt: any) => pythonStatementBinds(stmt, name)))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -4675,7 +4732,13 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         const callCapture = receiverFacts ? match.captures.find((c: any) => c.name === 'call') : undefined;
         const typedReceiver = callCapture ? callReceiver(callName.node, receiverFacts!, callCapture.node) : undefined;
         // A builtin-named call is still dropped; only its typed relationship stays.
-        const builtinCall = builtinsForLanguage(language).has(callee) && !qualifierCapture && !namespaceCapture;
+        // Only a bare call can mean the file's own binding: `console.log()` / `gzip.open()` capture the same name.
+        const bareJsTs = isJsTs && callName.node.type === 'identifier';
+        const barePython = language === SupportedLanguages.Python &&
+          callName.node.type === 'identifier' && callName.node.parent?.type !== 'attribute';
+        const builtinCall = builtinsForLanguage(language).has(callee) && !qualifierCapture && !namespaceCapture &&
+          !(bareJsTs && (jsTsImportedLocalNames.has(callee) || isJsTsImportShadowed(callName.node, callee, 'value', jsTsShadowMemo))) &&
+          !(barePython && pythonNameBound(callName.node, callee, jsTsShadowMemo));
         if (builtinCall && !typedReceiver) continue;
 
         // For Python: skip calls that are decorator applications.
