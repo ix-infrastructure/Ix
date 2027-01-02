@@ -1,10 +1,11 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
+import { answeredIds, overloadGraph } from "../overload-group.js";
 import type { Command } from "commander";
 import chalk from "chalk";
 import { IxClient } from "../../client/api.js";
 import { createClient } from "../../client/factory.js";
-import { answerAmbiguous, resolveFileOrEntityFull, resolveFileOrReport, shownTarget, activeReadScope, ensureReadScope } from "../resolve.js";
+import { answerAmbiguous, noticesFor, resolveFileOrEntityFull, resolveFileOrReport, shownTarget, activeReadScope, ensureReadScope } from "../resolve.js";
 import type { ResolvedEntity } from "../resolve.js";
 import {
   renderSection,
@@ -17,7 +18,9 @@ import {
 } from "../ui.js";
 import { compactTreeNode, relativePath, printJson } from "../format.js";
 import { llmLine, llmShortId, type LlmValue } from "../llm.js";
-import { traversalHint } from "./depends.js";
+import { isTestOrFixture } from "../role-filter.js";
+import { stderr } from "../stderr.js";
+import { noTestsMessage, traversalHint } from "./depends.js";
 import { formatOption, parseCountOption, pathOption, pickOption, strictOption } from "../options.js";
 import { createLimiter, EXPAND_CONCURRENCY, walkTree, type Limiter, type TreeWalkResult } from "../tree-walk.js";
 
@@ -180,11 +183,14 @@ async function buildTraceTree(
     maxDepth: number;
     maxNodes: number;
     limiter?: Limiter;
+    everyNodeWithinDepth?: boolean;
+    testsOnly?: boolean;
   },
 ): Promise<TreeWalkResult<TraceNode>> {
-  const { direction, predicates, maxDepth, maxNodes, limiter } = opts;
+  const { direction, predicates, maxDepth, maxNodes, limiter, everyNodeWithinDepth, testsOnly } = opts;
   return walkTree<TraceNode>({
     rootId,
+    rootAliases: answeredIds(client, rootId),
     maxDepth,
     maxNodes,
     // One call per node for all predicates, split by edge predicate (as in
@@ -202,6 +208,8 @@ async function buildTraceTree(
       ...(cycle ? { cycle: true } : {}),
     }),
     limiter,
+    everyNodeWithinDepth,
+    only: testsOnly ? isTestOrFixture : undefined,
   });
 }
 
@@ -237,6 +245,8 @@ export async function searchPath(
   // that is the budget talking, not evidence that no route exists.
   if (maxNodes < 1) return { path: null, cut: true, cutReason: "node-cap" };
   if (fromId === toId) return { path: [{ id: fromId, name: "", kind: "" }], cut: false };
+  // An end resolved to an overloaded method is reached at any of its overloads.
+  const goals = new Set(answeredIds(client, toId));
   const nodeMap = new Map<string, { name: string; kind: string }>();
   // How each visited node was first reached from its BFS parent.
   const linkMap = new Map<string, { via: string; reversed: boolean }>();
@@ -309,7 +319,7 @@ export async function searchPath(
           if (via) linkMap.set(n.id, { via, reversed });
         }
 
-        if (n.id === toId) {
+        if (goals.has(n.id)) {
           const fullPath = [...path, n.id];
           return {
             path: fullPath.map((nodeId) => {
@@ -340,14 +350,16 @@ export async function searchPath(
 
 /**
  * A directional walk's JSON summary. `truncated` and `depth_limited` appear
- * only when true, matching the llm header fields of the same names.
+ * only when true, `tests_found` only under `--tests-only`, matching the llm
+ * header fields of the same names.
  */
-function traceSummary(r: { nodesVisited: number; maxDepthReached: number; truncated?: boolean; depthLimited?: boolean }) {
+function traceSummary(r: Omit<TreeWalkResult<TraceNode>, "tree">) {
   return {
     nodes_visited: r.nodesVisited,
     max_depth: r.maxDepthReached,
     truncated: r.truncated ? true : undefined,
     depth_limited: r.depthLimited ? true : undefined,
+    tests_found: r.matches,
   };
 }
 
@@ -461,8 +473,8 @@ export function renderTracePathLlm(
 
 export function renderTraceBothLlm(
   target: { id: string; name: string; kind: string }, relKind: string, maxDepth: number,
-  up: { tree: TraceNode[]; nodesVisited: number; maxDepthReached: number; truncated?: boolean; depthLimited?: boolean },
-  down: { tree: TraceNode[]; nodesVisited: number; maxDepthReached: number; truncated?: boolean; depthLimited?: boolean },
+  up: { tree: TraceNode[]; nodesVisited: number; maxDepthReached: number; truncated?: boolean; depthLimited?: boolean; matches?: number },
+  down: { tree: TraceNode[]; nodesVisited: number; maxDepthReached: number; truncated?: boolean; depthLimited?: boolean; matches?: number },
   maxNodes: number = Infinity,
 ): string[] {
   const truncated = !!(up.truncated || down.truncated);
@@ -474,7 +486,11 @@ export function renderTraceBothLlm(
     ["depth_limited", depthLimited ? true : undefined],
     ["up_nodes", up.nodesVisited], ["up_depth", up.maxDepthReached],
     ["down_nodes", down.nodesVisited], ["down_depth", down.maxDepthReached],
+    ["up_tests_found", up.matches], ["down_tests_found", down.matches],
   ])];
+  if (up.matches === 0 && down.matches === 0) {
+    lines.push(llmLine("diagnostic", [["code", "no_tests"], ["message", noTestsMessage(target.name)]]));
+  }
   if (truncated || depthLimited) {
     lines.push(llmLine("diagnostic", [
       ["code", truncated ? "truncated" : "depth_limited"],
@@ -489,15 +505,18 @@ export function renderTraceBothLlm(
 export function renderTraceSingleLlm(
   target: { id: string; name: string; kind: string }, relKind: string, direction: string, maxDepth: number,
   tree: TraceNode[], truncated: boolean, nodesVisited: number, maxDepthReached: number, maxNodes: number,
-  depthLimited: boolean = false,
+  depthLimited: boolean = false, testsFound?: number,
 ): string[] {
   const lines = [llmLine("trace", [
     ["mode", "directional"], ["target", target.name], ["kind", relKind],
     ["direction", direction], ["depth", finiteDepth(maxDepth)], ["target_id", target.id?.slice(0, 8)],
     ["nodes", nodesVisited], ["max_depth", maxDepthReached], ["truncated", truncated ? true : undefined],
     ["depth_limited", depthLimited ? true : undefined],
+    ["tests_found", testsFound],
   ])];
-  if (tree.length === 0) {
+  if (testsFound === 0) {
+    lines.push(llmLine("diagnostic", [["code", "no_tests"], ["message", noTestsMessage(`${target.name} (${direction})`)]]));
+  } else if (tree.length === 0) {
     lines.push(llmLine("diagnostic", [["code", "no_edges"], ["message", `No ${direction} ${relKind} found for ${target.name}.`]]));
   }
   if (truncated || depthLimited) {
@@ -520,14 +539,14 @@ export function registerTraceCommand(program: Command): void {
     .option("--upstream", "Show who calls/imports this (same as depends)")
     .option("--downstream", "Show what this calls/imports (outward flow)")
     .option("--kind <kind>", "Relationship kind: calls|imports|depends|contains")
-    .option("--depth <n>", "Cap traversal depth in edges (also applies to --to)")
+    .option("--depth <n>", "Follow at most n edges, and list everything that near (also bounds --to)")
     .option("--cap <n>", "Cap nodes visited per direction, or across the --to search (including the source)")
     .addOption(pickOption())
     .addOption(strictOption())
     .addOption(pathOption())
     .addOption(formatOption())
-    .option("--include-tests", "Include test and fixture entities")
-    .option("--tests-only", "Show only test and fixture entities")
+    .option("--include-tests", "Also match <symbol> against test and fixture entities (the tree lists them either way)")
+    .option("--tests-only", "Show only the test and fixture entities in the tree, and what leads to them (not with --to)")
     .addHelpText(
       "after",
       `\nExamples:
@@ -563,7 +582,6 @@ export function registerTraceCommand(program: Command): void {
           pick: opts.pick,
           strict: opts.strict,
           includeTests: opts.includeTests,
-          testsOnly: opts.testsOnly,
         };
 
         const maxDepth = opts.depth !== undefined ? parseCountOption(opts.depth, "3") : DEFAULT_MAX_DEPTH;
@@ -571,6 +589,8 @@ export function registerTraceCommand(program: Command): void {
 
         // ── Path mode (--to) ────────────────────────────────────────
         if (opts.to) {
+          // A route is one path, not a tree to filter.
+          if (opts.testsOnly) stderr("--tests-only has no effect with --to.");
           const toResolveOpts = {
             ...resolveOpts,
             path: undefined,
@@ -595,14 +615,17 @@ export function registerTraceCommand(program: Command): void {
           }
           const fromTarget = shownTarget(fromResult.entity);
           const toTarget = shownTarget(toResult.entity);
+          // An end that is an overloaded method stands for all its overloads:
+          // a route may leave from, or arrive at, any of them (#1139).
           for (const r of [fromResult, toResult]) {
-            if (r.notices?.length) reportResolutionNotices(r.notices, opts.format, resolveOpts);
+            if (r.notices?.length) reportResolutionNotices(noticesFor(r.notices, { overloads: "all" }), opts.format, resolveOpts);
           }
+          const graph = overloadGraph(client, [fromResult.entity, toResult.entity]);
 
           const relKind = opts.kind ?? "mixed";
           const predicates = kindToPredicates(opts.kind);
 
-          const { path: rawPath, cut: pathCut, cutReason } = await searchPath(client, fromTarget.id, toTarget.id, predicates, maxDepth, maxNodes);
+          const { path: rawPath, cut: pathCut, cutReason } = await searchPath(graph, fromTarget.id, toTarget.id, predicates, maxDepth, maxNodes);
           const bounded = Number.isFinite(maxDepth) || Number.isFinite(maxNodes);
           const noPathMessage = `No route found from ${fromTarget.name} to ${toTarget.name}${bounded ? " within the requested search limits" : ""}.`;
           // Coded like the directional modes' cuts, so a caller knows whether to
@@ -693,8 +716,12 @@ export function registerTraceCommand(program: Command): void {
         }
 
         // ── Directional mode ────────────────────────────────────────
-        const resolvedTarget = await resolveFileOrReport(client, symbol, resolveOpts, opts.format);
+        const resolvedTarget = await resolveFileOrReport(client, symbol, { ...resolveOpts, overloads: "all" }, opts.format);
         if (!resolvedTarget) return;
+        // An overloaded method is traced from all its overloads (#1139);
+        // below the root each node is walked as itself, and an overload of
+        // the root met again is the root again.
+        const graph = overloadGraph(client, [resolvedTarget]);
         let target: ResolvedEntity = shownTarget(resolvedTarget);
 
         const predicates = kindToPredicates(opts.kind);
@@ -715,14 +742,22 @@ export function registerTraceCommand(program: Command): void {
         // upstream   = "in" (who depends on this — same as depends)
         // downstream = "out" (what this depends on — inverse of depends)
 
+        const walkOpts = {
+          predicates, maxDepth, maxNodes, testsOnly: opts.testsOnly,
+          // As in depends.ts: the default bound keeps its output.
+          everyNodeWithinDepth: opts.depth !== undefined || opts.testsOnly,
+        };
+
         // ── Both: run up + down in parallel ────────────────────────
         if (doBoth) {
           // One limiter for both walks, so the in-flight bound is per command.
           const limiter = createLimiter(EXPAND_CONCURRENCY);
           const [upResult, downResult] = await Promise.all([
-            buildTraceTree(client, target.id, { direction: "in", predicates, maxDepth, maxNodes, limiter }),
-            buildTraceTree(client, target.id, { direction: "out", predicates, maxDepth, maxNodes, limiter }),
+            buildTraceTree(graph, target.id, { direction: "in", ...walkOpts, limiter }),
+            buildTraceTree(graph, target.id, { direction: "out", ...walkOpts, limiter }),
           ]);
+
+          const noTests = upResult.matches === 0 && downResult.matches === 0;
 
           // ── JSON ──────────────────────────────────────────────
           if (opts.format === "json") {
@@ -745,14 +780,15 @@ export function registerTraceCommand(program: Command): void {
             };
             const bothTruncated = upResult.truncated || downResult.truncated;
             const bothDepthLimited = upResult.depthLimited || downResult.depthLimited;
+            const diags: unknown[] = [];
+            if (noTests) diags.push({ code: "no_tests", message: noTestsMessage(target.name) });
             if (bothTruncated || bothDepthLimited) {
-              output.diagnostics = [
-                {
-                  code: bothTruncated ? "truncated" : "depth_limited",
-                  message: traversalHint(maxDepth, maxNodes, { truncated: bothTruncated, depthLimited: bothDepthLimited }),
-                },
-              ];
+              diags.push({
+                code: bothTruncated ? "truncated" : "depth_limited",
+                message: traversalHint(maxDepth, maxNodes, { truncated: bothTruncated, depthLimited: bothDepthLimited }),
+              });
             }
+            if (diags.length > 0) output.diagnostics = diags;
             printJson(output);
             return;
           }
@@ -768,6 +804,7 @@ export function registerTraceCommand(program: Command): void {
           renderSection("Trace");
           renderKeyValue("Direction", "Both");
           renderKeyValue("Kind", cap(relKind));
+          if (noTests) console.log(`\n${noTestsMessage(target.name)}`);
 
           // Upstream section (in edges — who depends on this)
           renderSection("Upstream");
@@ -802,6 +839,9 @@ export function registerTraceCommand(program: Command): void {
           renderSection("Summary");
           renderKeyValue("Nodes visited", String(totalNodes));
           renderKeyValue("Max depth", String(maxD));
+          if (upResult.matches !== undefined && downResult.matches !== undefined) {
+            renderKeyValue("Tests found", `${upResult.matches} upstream, ${downResult.matches} downstream`);
+          }
           if (upResult.truncated || downResult.truncated) {
             renderKeyValue("Truncated", "true (node cap reached)");
           }
@@ -812,9 +852,8 @@ export function registerTraceCommand(program: Command): void {
         }
 
         // ── Single direction ────────────────────────────────────────
-        const { tree, truncated, depthLimited, nodesVisited, maxDepthReached } = doUpstream
-          ? await buildTraceTree(client, target.id, { direction: "in", predicates, maxDepth, maxNodes })
-          : await buildTraceTree(client, target.id, { direction: "out", predicates, maxDepth, maxNodes });
+        const { tree, truncated, depthLimited, nodesVisited, maxDepthReached, matches: testsFound } =
+          await buildTraceTree(graph, target.id, { direction: doUpstream ? "in" : "out", ...walkOpts });
 
         // ── JSON ────────────────────────────────────────────────────
         if (opts.format === "json") {
@@ -825,10 +864,12 @@ export function registerTraceCommand(program: Command): void {
             kind: relKind,
             depth: maxDepth,
             tree: tree.map(compactTreeNode),
-            summary: traceSummary({ nodesVisited, maxDepthReached, truncated, depthLimited }),
+            summary: traceSummary({ nodesVisited, maxDepthReached, truncated, depthLimited, matches: testsFound }),
           };
 
-          if (tree.length === 0) {
+          if (testsFound === 0) {
+            output.diagnostics = [{ code: "no_tests", message: noTestsMessage(`${target.name} (${direction})`) }];
+          } else if (tree.length === 0) {
             output.diagnostics = [
               { code: "no_edges", message: `No ${direction} ${relKind} found for ${target.name}.` },
             ];
@@ -848,7 +889,7 @@ export function registerTraceCommand(program: Command): void {
 
         // ── llm ──────────────────────────────────────────────────────
         if (opts.format === "llm") {
-          for (const line of renderTraceSingleLlm(target, relKind, direction, maxDepth, tree, truncated, nodesVisited, maxDepthReached, maxNodes, depthLimited)) console.log(line);
+          for (const line of renderTraceSingleLlm(target, relKind, direction, maxDepth, tree, truncated, nodesVisited, maxDepthReached, maxNodes, depthLimited, testsFound)) console.log(line);
           return;
         }
 
@@ -857,6 +898,12 @@ export function registerTraceCommand(program: Command): void {
         renderSection("Trace");
         renderKeyValue("Direction", cap(direction));
         renderKeyValue("Kind", cap(relKind));
+
+        if (testsFound === 0) {
+          console.log(`\n${noTestsMessage(`${target.name} (${direction})`)}`);
+          if (truncated || depthLimited) console.log(chalk.dim(`  ${traversalHint(maxDepth, maxNodes, { truncated, depthLimited })}`));
+          return;
+        }
 
         if (tree.length === 0) {
           const relDir = doUpstream ? "upstream" : "downstream";
@@ -877,6 +924,7 @@ export function registerTraceCommand(program: Command): void {
         renderSection("Summary");
         renderKeyValue("Nodes visited", String(nodesVisited));
         renderKeyValue("Max depth", String(maxDepthReached));
+        if (testsFound !== undefined) renderKeyValue("Tests found", String(testsFound));
         if (truncated) renderKeyValue("Truncated", "true (node cap reached)");
         if (depthLimited) renderKeyValue("Depth-limited", `true (stopped descending at depth ${maxDepth})`);
       },

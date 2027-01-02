@@ -1,0 +1,22 @@
+--- FAIL: TestAddLarge (0.00s)
+    calc_test.go:20: Add(150, 1) = 152, want 151
+--- FAIL: TestFirstWordEmpty (0.00s)
+panic: runtime error: index out of range [0] with length 0 [recovered, repanicked]
+
+goroutine 108 [running]:
+testing.tRunner.func1.2({0x6cb060, 0x12950b064078})
+	/usr/local/go/src/testing/testing.go:2125 +0x232
+testing.tRunner.func1()
+	/usr/local/go/src/testing/testing.go:2128 +0x329
+panic({0x6cb060?, 0x12950b064078?})
+	/usr/local/go/src/runtime/panic.go:859 +0x125
+example.com/calcdemo/calc.FirstWord(...)
+	/work/calc/calc.go:13
+example.com/calcdemo/calc.TestFirstWordEmpty(0x12950b208b48)
+	/work/calc/calc_test.go:25 +0x7d
+testing.tRunner(0x12950b208b48, 0x6d67c8)
+	/usr/local/go/src/testing/testing.go:2195 +0xea
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:2260 +0x4d4
+FAIL	example.com/calcdemo/calc	0.037s
+FAIL

@@ -371,6 +371,60 @@ function run(Alpha $a): void { new Alpha(); }
     expect(edges.filter((edge) => edge.dstFilePath === '/repo/Other/Alpha.php')).toEqual([]);
   });
 
+  it.each([
+    ['an interface that extends the declaring one',
+      'interface Base { public function handle(): void; }',
+      'interface Child extends Base {}',
+      'class Runner { public function run(Child $c): void { $c->handle(); } }',
+      'Runner.run', 'Base.handle'],
+    ['a trait nested in another trait',
+      'trait Base { public function handle(): void {} }',
+      'trait Child { use Base; }',
+      'class Runner { use Child; public function run(): void { $this->handle(); } }',
+      'Runner.run', 'Base.handle'],
+    ['a trait used by an enum',
+      'trait Base { public function handle(): void {} }',
+      'interface Child {}',
+      'enum Runner { use Base; public function run(): void { $this->handle(); } }',
+      'Runner.run', 'Base.handle'],
+  ])('resolves a PHP member inherited through %s', (_, base, child, runner, src, key) => {
+    const files = Object.entries({ Base: base, Child: child, Runner: runner })
+      .map(([name, code]) => parseFile(`/repo/app/${name}.php`, `<?php\nnamespace App;\n${code}\n`)!);
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS')).toEqual([
+      expect.objectContaining({ srcName: src, dstFilePath: '/repo/app/Base.php', dstQualifiedKey: key }),
+    ]);
+  });
+
+  it.each([
+    ['used directly', { Runner: 'class Runner extends Base { use Contract; public function run(): void { $this->handle(); } }' }],
+    ['used through another trait', {
+      Outer: 'trait Outer { use Contract; }',
+      Runner: 'class Runner extends Base { use Outer; public function run(): void { $this->handle(); } }',
+    }],
+  ])('resolves a PHP call to the inherited method over an abstract trait method %s', (_, rest) => {
+    const files = Object.entries({
+      Contract: 'trait Contract { abstract public function handle(): void; }',
+      Base: 'class Base { public function handle(): void {} }',
+      ...rest,
+    }).map(([name, code]) => parseFile(`/repo/app/${name}.php`, `<?php\nnamespace App;\n${code}\n`)!);
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS')).toEqual([
+      expect.objectContaining({ srcName: 'Runner.run', dstFilePath: '/repo/app/Base.php', dstQualifiedKey: 'Base.handle' }),
+    ]);
+  });
+
+  it('resolves a PHP call to an abstract trait method when nothing implements it', () => {
+    const files = Object.entries({
+      Contract: 'trait Contract { abstract public function handle(): void; }',
+      Runner: 'abstract class Runner { use Contract; public function run(): void { $this->handle(); } }',
+    }).map(([name, code]) => parseFile(`/repo/app/${name}.php`, `<?php\nnamespace App;\n${code}\n`)!);
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS')).toEqual([
+      expect.objectContaining({ srcName: 'Runner.run', dstFilePath: '/repo/app/Contract.php', dstQualifiedKey: 'Contract.handle' }),
+    ]);
+  });
+
   describe('PHP aliased imports (#1021)', () => {
     const account = () => parseFile(
       '/repo/app/Models/Account.php',
@@ -480,6 +534,48 @@ function run(${alias} $a): void {
       for (const rel of consumer.relationships) delete rel.importLocal;
 
       expect(to(resolveEdges([consumer, account(), legacy()]), '/repo/app/Models/Account.php')).toEqual([]);
+    });
+
+    describe('inherited members', () => {
+      const base = () => parseFile(
+        '/repo/app/Base.php',
+        '<?php\nnamespace App;\nclass Base { public function save(): void {} }\n',
+      )!;
+      const inherited = (use: string, parent: string, drop = false) => {
+        const child = parseFile('/repo/app/Admin/Child.php', `<?php
+namespace App\\Admin;
+${use}
+class Child extends ${parent} { public function run(): void { $this->save(); } }
+`)!;
+        if (drop) for (const rel of child.relationships) delete rel.importLocal;
+        return resolveEdges([child, base(), account()])
+          .filter(edge => edge.predicate === 'CALLS')
+          .map(edge => `${edge.srcName} ${edge.dstFilePath} ${edge.dstQualifiedKey}`);
+      };
+      const save = ['Child.run /repo/app/Base.php Base.save'];
+
+      it('resolves through a parent named by its alias', () => {
+        expect(inherited('use App\\Base as Root;', 'Root')).toEqual(save);
+      });
+
+      it('resolves through a same-namespace parent when an unrelated class is aliased', () => {
+        const sibling = parseFile('/repo/app/Sibling.php', `<?php
+namespace App;
+use App\\Models\\Account as Acct;
+class Sibling extends Base { public function run(): void { $this->save(); } }
+`)!;
+        expect(resolveEdges([sibling, base(), account()]).filter(edge => edge.predicate === 'CALLS')).toEqual([
+          expect.objectContaining({ srcName: 'Sibling.run', dstFilePath: '/repo/app/Base.php', dstQualifiedKey: 'Base.save' }),
+        ]);
+      });
+
+      it('does not bind the name an alias hides', () => {
+        expect(inherited('use App\\Base as Root;', 'Base')).toEqual([]);
+      });
+
+      it('stays unresolved when the parse result lacks the bound name', () => {
+        expect(inherited('use App\\Base as Root;', 'Root', true)).toEqual([]);
+      });
     });
 
     it('sends each import to its own class when an alias and a plain use share a short name', () => {

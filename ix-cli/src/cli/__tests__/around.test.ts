@@ -304,6 +304,26 @@ describe("gatherAround", () => {
     expect(result.importers.total).toBe(2);
   });
 
+  it("marks test rows with their evidence only when asked (testEvidence)", async () => {
+    const client = mockClient();
+    const base = client.expand.getMockImplementation()!;
+    client.expand.mockImplementation(async (id: string, opts: any) => {
+      const r = await base(id, opts);
+      if (id !== "d-target" || (opts?.predicates ?? []).join(",") !== "CALLS,REFERENCES") return r;
+      // run -> target at 0.9 (an import edge), the test -> run at 0.8.
+      const hop1 = [{ src: "d-run", dst: "d-target", predicate: "CALLS", attrs: { confidence: 0.9, tier: "import" } }];
+      if ((opts.hops ?? 1) === 1) return { ...r, edges: hop1 };
+      return { ...r, edges: [...hop1, { src: "f-test", dst: "d-run", predicate: "CALLS", attrs: { confidence: 0.8 } }] };
+    });
+    const req = { relPath: "src/lib.ts", ranges: [{ start: 2, end: 2 }], anchorLines: FILES["src/lib.ts"], files: new SourceFiles(root) };
+    const plain = (await gatherAround(client as any, req)).symbols[0].tests.rows[0];
+    expect(plain).not.toHaveProperty("tier");
+    expect(plain).not.toHaveProperty("confidence");
+    const marked = (await gatherAround(client as any, { ...req, testEvidence: true })).symbols[0].tests.rows[0];
+    expect(marked).toMatchObject({ path: "src/__tests__/app.test.ts", via: "run", tier: "via_caller" });
+    expect(marked.confidence).toBeCloseTo(0.72);
+  });
+
   it("counts the edited definitions it was told to leave out", async () => {
     const req = { relPath: "src/lib.ts", ranges: [{ start: 2, end: 2 }], anchorLines: FILES["src/lib.ts"], files: new SourceFiles(root) };
     const result = await gatherAround(mockClient() as any, { ...req, exclude: new Set(["d-target"]) });

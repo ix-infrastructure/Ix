@@ -175,9 +175,12 @@ const PowerShell = await tryImportGrammar(SupportedLanguages.PowerShell, 'tree-s
 import { SupportedLanguages, languageFromPath } from './languages.js';
 import { LANGUAGE_QUERIES } from './queries.js';
 import { classifyFileRole } from './role-classifier.js';
+import { readConditionalCode, type ConditionalReading, type SkippedBranch } from './csharp-conditional.js';
 import type { RoleClassification } from './role-classifier.js';
 import { callReceiver, collectReceiverFacts } from './receiver-types.js';
 import { summarySignature, type FileSummary } from './symbol-index.js';
+import { javaMayInherit, selectJavaOverloads, type CallShape, type JavaInherit } from './java-overloads.js';
+export type { CallShape } from './java-overloads.js';
 export type { FileSummary } from './symbol-index.js';
 
 // ---------------------------------------------------------------------------
@@ -199,6 +202,21 @@ export interface ParsedEntity {
    * index entities under their fully-qualified path.
    */
   packageScope?: string;
+  /**
+   * Node identity only, read by the patch builder alone: the key this entity's
+   * node id is folded from when it is not `Container.name`. Set on a Java
+   * overload after the first (`Container.name(T1,T2)`, see
+   * `javaErasedSignature`), so each overload is its own node. Resolution never
+   * reads it: every overload keeps the one qualified key `Container.name`.
+   */
+  identityKey?: string;
+  /**
+   * The erased parameter list of a Java overload (`String,int`, `` for none),
+   * written to its node as `overload_signature`. Set on every overload after
+   * the first, and on the first method once the file has a later one; a method
+   * that is not overloaded has none.
+   */
+  overloadSignature?: string;
 }
 
 /** A semantic code span extracted from the AST. The primary LLM retrieval unit. */
@@ -216,12 +234,32 @@ export interface ParsedChunk {
   language: string;
   /** Name of the directly enclosing class/trait/interface, if any. */
   container?: string;
+  /** The `identityKey` of the entity this chunk defines, when it has one. */
+  identityKey?: string;
 }
 
 export interface ParsedRelationship {
   srcName: string;
   dstName: string;
   predicate: EdgePredicate;  // "CONTAINS" | "CALLS" | "IMPORTS" | "EXTENDS" | "REFERENCES"
+  /**
+   * Node identity only: the `identityKey` of the entity at that end, when it
+   * has one (see ParsedEntity.identityKey).
+   * `srcIdentityKey` is on what a Java overload after the first calls or
+   * references; `dstIdentityKey` on the CONTAINS relationship to it. Resolution
+   * looks names up by `srcName` / `dstName`, never by these; it reads
+   * `srcIdentityKey` only to keep apart callers that share `srcName`.
+   */
+  srcIdentityKey?: string;
+  dstIdentityKey?: string;
+  /**
+   * Java CALLS only: each distinct way the call sites folded into this
+   * relationship pass arguments. Once the name has resolved to a method with
+   * overloads, these pick which of them the edge goes to (#1139). Absent in a
+   * parse result from before it existed, and then the first overload is the
+   * target, as it was.
+   */
+  callShapes?: CallShape[];
   // For path-based IMPORTS only: the unwrapped raw import specifier exactly as
   // written (e.g. "./core", "../util/x", "@nestjs/core", "alpha"), BEFORE it is
   // flattened to a bare stem. The multi-repo dependency gate needs this to tell a
@@ -318,9 +356,11 @@ export interface ParsedRelationship {
    */
   receiverChain?: string[];
   /**
-   * Set on a typed relationship that only exists for its receiver (the call
-   * also has its own, unchanged relationship). Without an exact member it
-   * resolves to nothing: no edge, no claim, no unresolved-call entry.
+   * Set on a typed relationship that only exists for its receiver: a typed
+   * CALLS (the call also has its own, unchanged relationship), or the Java
+   * REFERENCES from a static call's caller to the class it names
+   * (`Gate.matches()`). Without an exact target (the member, or the one class
+   * in scope) it resolves to nothing: no edge, no claim, no unresolved-call entry.
    */
   receiverOnly?: true;
 }
@@ -384,13 +424,29 @@ export interface FileParseResult {
   configEntriesCapped?: true;
   receiverFactories?: Array<[string, string]>;
   receiverHeritage?: Array<[string, string]>;
+  /**
+   * PHP: sorted `Container.name` keys of abstract methods. The inherited
+   * member walk takes one only when no other type in the chain declares the
+   * member. Absent when the file has none.
+   */
+  phpAbstractMembers?: string[];
   receiverPackage?: string;
   /**
-   * Java: `${srcName}\0${dstName}` of each CALLS relationship whose every call
-   * site also has a typed receiver relationship. When those all resolve to
-   * another file, a same-named method in this file is not the target.
+   * Java: `${srcIdentityKey ?? srcName}\0${dstName}` of each CALLS relationship
+   * whose every call site also has a typed receiver relationship. When those
+   * all resolve to another file, a same-named method in this file is not the
+   * target.
    */
   receiverTypedCalls?: string[];
+  /**
+   * Java: `[Container.name, signatures]` for each method declared more than
+   * once with different parameters: the erased parameter list of each
+   * overload (`String,int`, `Map,T...`), in declaration order. The first is
+   * the node of the bare key; each later one is the node whose identity key is
+   * `Container.name(signature)`. Constructors are left out: a `new T()` stays
+   * on the class node.
+   */
+  overloads?: Array<[string, string[]]>;
   /**
    * TypeScript, not a declaration file: the type names this file puts in the
    * global scope (a script's top-level types, a module's `declare global {}`).
@@ -523,6 +579,11 @@ const TYPE_BUILTINS = new Set([
   'size_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t', 'int8_t',
   'int16_t', 'int32_t', 'int64_t',
 ]);
+
+// Java: the `java.lang` types among TYPE_BUILTINS. A static use of one of them
+// (`String.valueOf()`) is never looked up as a repo class.
+const JAVA_LANG_TYPES = new Set(['String', 'Integer', 'Long', 'Double', 'Float', 'Boolean', 'Byte', 'Short',
+  'Character', 'Object', 'Void', 'Number', 'Iterable']);
 
 // Builtins to exclude from CALLS edges — split by language family to avoid
 // suppressing valid method names in other languages (e.g. `filter` is a Python
@@ -1185,7 +1246,8 @@ function isJsTsImportShadowed(
     }
     if (JS_TS_FUNCTION_NODES.has(scope.type)) {
       if (namespace === 'value') {
-        if (scope.childForFieldName?.('name')?.text === name) return true;
+        // A method's name is a property of its class, not a binding in scope inside it.
+        if (scope.type !== 'method_definition' && scope.childForFieldName?.('name')?.text === name) return true;
         if (jsTsBindingPatternContains(scope.childForFieldName?.('parameters'), name)) return true;
         const body = scope.childForFieldName?.('body');
         if (body && memoisedScan(memo, body, `var\0${name}`, () => jsTsFunctionHasVarBinding(body, name))) return true;
@@ -1383,6 +1445,62 @@ function pythonTargetNames(node: any, out: Set<string>): void {
     default:
       return;
   }
+}
+
+const PY_BINDING_COMPOUNDS = new Set(['block', 'if_statement', 'elif_clause', 'else_clause', 'try_statement',
+  'except_clause', 'finally_clause', 'with_statement', 'for_statement', 'while_statement']);
+
+/** Whether a Python statement binds `name` in the scope it belongs to (a def, class, import or assignment). */
+function pythonStatementBinds(node: any, name: string): boolean {
+  if (!node) return false;
+  switch (node.type) {
+    case 'decorated_definition':
+      return pythonStatementBinds(node.childForFieldName?.('definition'), name);
+    case 'function_definition':
+    case 'class_definition':
+      return node.childForFieldName?.('name')?.text === name;
+    case 'import_statement':
+    case 'import_from_statement': {
+      const module = node.type === 'import_from_statement' ? node.childForFieldName?.('module_name') : undefined;
+      for (const child of node.namedChildren) {
+        if (child.id === module?.id) continue;
+        const bound = child.type === 'aliased_import' ? child.childForFieldName?.('alias')?.text
+          : child.type === 'dotted_name' ? child.namedChild(0)?.text : undefined;
+        if (bound === name) return true;
+      }
+      return false;
+    }
+    case 'expression_statement':
+      for (const child of node.namedChildren) {
+        if (child.type !== 'assignment') continue;
+        const names = new Set<string>();
+        pythonTargetNames(child.childForFieldName?.('left'), names);
+        if (names.has(name)) return true;
+      }
+      return false;
+    default:
+      if (!PY_BINDING_COMPOUNDS.has(node.type)) return false;
+      for (const child of node.namedChildren) {
+        if (pythonStatementBinds(child, name)) return true;
+      }
+      return false;
+  }
+}
+
+/** Whether `name` at a Python call site is bound by the file: a module or enclosing function's def, import, assignment or parameter. */
+function pythonNameBound(identifierNode: any, name: string, memo?: JsTsShadowMemo): boolean {
+  for (let scope = identifierNode?.parent; scope; scope = scope.parent) {
+    if (scope.type === 'function_definition' || scope.type === 'lambda') {
+      const params = new Set<string>();
+      pythonTargetNames(scope.childForFieldName?.('parameters'), params);
+      if (params.has(name)) return true;
+    }
+    const body = scope.type === 'module' ? scope : scope.type === 'function_definition' ? scope.childForFieldName?.('body') : undefined;
+    if (body && memoisedScan(memo, body, `py\0${name}`, () => body.namedChildren.some((stmt: any) => pythonStatementBinds(stmt, name)))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -3043,6 +3161,26 @@ function parseLatexFile(filePath: string, source: string): FileParseResult {
   return { filePath, language, entities, chunks, relationships, fileRole };
 }
 
+/** The heredocs a RUN, COPY or ADD opens, in order: `<<EOF`, `<<-EOF` (closing line may be tab-indented), `<<'EOF'`. */
+function dockerfileHeredocs(instruction: string): Array<{ name: string; stripTabs: boolean }> {
+  if (!/^\s*(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s/i.test(instruction)) return [];
+  const words = instruction.match(/(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\])+/g) ?? [];
+  return words.flatMap(word => {
+    const match = /^\d*<<(-?)([^<]+)$/.exec(word);
+    return match ? [{ name: match[2].replace(/['"\\]/g, ''), stripTabs: match[1] === '-' }] : [];
+  });
+}
+
+/** The line-continuation character: `\`, unless an `# escape=` directive at the top of the file sets a backtick. */
+function dockerfileEscape(lines: string[]): string {
+  for (const line of lines) {
+    const directive = /^\s*#\s*(syntax|check|escape)\s*=(.+)$/i.exec(line);
+    if (!directive) break;
+    if (directive[1].toLowerCase() === 'escape') return directive[2].trim() === '`' ? '`' : '\\';
+  }
+  return '\\';
+}
+
 function parseDockerfileFile(filePath: string, source: string): FileParseResult {
   const language = SupportedLanguages.Dockerfile;
   const fileName = nodePath.basename(filePath);
@@ -3056,6 +3194,7 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
   const lines = source.split(/\r?\n/);
   const lineStarts = computeLineStarts(source);
   const stageNames: string[] = [];
+  const escape = dockerfileEscape(lines);
   let pending = '';
   let logicalStartLine = 1;
 
@@ -3082,7 +3221,7 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
     });
   };
 
-  const addInstruction = (instructionLine: string, lineStart: number, lineEnd: number) => {
+  const addInstruction = (instructionLine: string, lineStart: number, lineEnd: number, heredocBody = '') => {
     const trimmed = instructionLine.trim();
     if (!trimmed || trimmed.startsWith('#')) return;
 
@@ -3097,7 +3236,8 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
       : source.length;
 
     if (keyword === 'FROM') {
-      const fromMatch = /^([^\s]+)(?:\s+AS\s+([A-Za-z0-9._-]+))?/i.exec(argument);
+      // `FROM [--platform=<platform>] <image> [AS <name>]`: a flag is not the image.
+      const fromMatch = /^(?:--\S+\s+)*([^\s]+)(?:\s+AS\s+([A-Za-z0-9._-]+))?/i.exec(argument);
       const baseImage = fromMatch?.[1] ?? argument;
       const stageName = fromMatch?.[2] ?? `stage-${stageNames.length}`;
       stageNames.push(stageName);
@@ -3153,7 +3293,7 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
       dstName: entityName,
       predicate: 'CONTAINS',
     });
-    pushChunk(entityName, 'docker_instruction', lineStart, lineEnd, startByte, endByte, instructionLine, scope);
+    pushChunk(entityName, 'docker_instruction', lineStart, lineEnd, startByte, endByte, instructionLine + heredocBody, scope);
 
     if (keyword === 'COPY') {
       const fromFlag = /--from=([^\s]+)/i.exec(argument)?.[1];
@@ -3169,16 +3309,30 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    // Docker drops comment lines, and blank lines in a continuation, before it joins the lines.
+    if (line.trimStart().startsWith('#') || (pending && !line.trim())) continue;
     const trimmedEnd = line.trimEnd();
     const lineContent = pending ? `${pending}\n${line}` : line;
     if (!pending) logicalStartLine = index + 1;
 
-    if (trimmedEnd.endsWith('\\')) {
-      pending = lineContent.slice(0, lineContent.lastIndexOf('\\')).trimEnd();
+    // A doubled escape character is a literal one, not a continuation.
+    if (trimmedEnd.endsWith(escape) && !trimmedEnd.endsWith(escape + escape)) {
+      pending = lineContent.slice(0, lineContent.lastIndexOf(escape)).trimEnd();
       continue;
     }
 
-    addInstruction(lineContent, logicalStartLine, index + 1);
+    // A heredoc body belongs to the instruction that opens it, up to the closing line.
+    let last = index;
+    for (const { name, stripTabs } of dockerfileHeredocs(lineContent)) {
+      let close = last + 1;
+      while (close < lines.length && (stripTabs ? lines[close].replace(/^\t+/, '') : lines[close]) !== name) close++;
+      if (close === lines.length) break;
+      last = close;
+    }
+
+    const heredocBody = lines.slice(index + 1, last + 1).map(text => `\n${text}`).join('');
+    addInstruction(lineContent, logicalStartLine, last + 1, heredocBody);
+    index = last;
     pending = '';
   }
 
@@ -3952,10 +4106,27 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
     if (filePath.endsWith('.cu') || filePath.endsWith('.cuh')) {
       parseSource = blankCudaLaunchConfigs(parseSource);
     }
-    const tree = parser.parse(parseSource, undefined, { bufferSize: parseSource.length + 1 });
+    const parse = (text: string): any => parser.parse(text, undefined, { bufferSize: text.length + 1 });
+    const parseStart = performance.now();
+    const tree = parse(parseSource);
     const cacheKey = isTsx ? 'tsx' as const : language;
     const query = getCachedQuery(cacheKey, grammar, queries);
-    const matches = query.matches(tree.rootNode);
+    let matches: any[] = language === SupportedLanguages.CSharp ? [] : query.matches(tree.rootNode);
+
+    // C#: the grammar skips every `#elif` and `#else` branch.
+    let conditional: ConditionalReading | undefined;
+    if (language === SupportedLanguages.CSharp) {
+      // Each parse costs about what the first one did. Stop at half the
+      // budget: a file with some branches unread is better than no file.
+      const parseMs = performance.now() - parseStart;
+      const hasTime = (): boolean => performance.now() + parseMs < deadline - budgetMs / 2;
+      conditional = readConditionalCode(
+        parseSource, tree.rootNode, text => parse(text).rootNode,
+        (root, span) => query.matches(root, span && { startIndex: span.start, endIndex: span.end }), hasTime);
+      // The main parse comes first: where a branch declares the same thing, the
+      // graph keeps the first, and only the main one spans the shared code.
+      matches = conditional.matches;
+    }
 
     // Pre-partition matches so each pass only iterates its relevant subset.
     // Pass 1: definitions, heritage, and language-specific type hints.
@@ -3995,6 +4166,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       endByte: number;
       language: SupportedLanguages;
       container?: string;
+      identityKey?: string;
     }> = [];
 
     // Track class ranges for containment: [name, startLine, endLine]
@@ -4027,6 +4199,32 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
     const seenCalls = new Map<string, Set<string>>();
     // Track seen type references per enclosing class/file to avoid duplicate REFERENCES edges
     const seenRefs = new Map<string, Set<string>>();
+    // Java: each REFERENCES by `src\0type`, so a static call's reference to its
+    // class and a type reference to the same class share one relationship. An
+    // overload after the first is its own node, so it is its own `src` here.
+    const refRelationships = new Map<string, ParsedRelationship>();
+    // Java: `src` names the type `type` only to reach a static member of it
+    // (`Gate.matches()`, `Gate.MAX`, `Gate::matches`). The reference is
+    // receiver-only: it is written when exactly one class of that name is in
+    // scope, so a JDK type writes nothing. That also makes names in
+    // TYPE_BUILTINS safe here (a repo's own `List` or `Result`), except the
+    // `java.lang` ones, which every file sees without an import.
+    const referenceStaticType = (src: string, type: string, srcIdentityKey: string | undefined): void => {
+      if (JAVA_LANG_TYPES.has(type) || type.length <= 1) return;
+      const refScope = srcIdentityKey ?? src;
+      const refKey = `${refScope}\x00${type}`;
+      const named = refRelationships.get(refKey);
+      if (named) {
+        // A type reference in this scope already names it: try the type first.
+        if (!named.receiverType) named.receiverType = type;
+        return;
+      }
+      if (!seenRefs.has(refScope)) seenRefs.set(refScope, new Set());
+      seenRefs.get(refScope)!.add(type);
+      const rel: ParsedRelationship = { srcName: src, ...(srcIdentityKey ? { srcIdentityKey } : {}), dstName: type, predicate: 'REFERENCES', receiverType: type, receiverOnly: true };
+      relationships.push(rel);
+      refRelationships.set(refKey, rel);
+    };
     // Map function name → (param name → declared type) for typed-parameter qualifier substitution
     const paramTypeMap = new Map<string, Map<string, string>>();
     // Python: map function name → (variable name → assigned type) for untyped-param qualifier substitution
@@ -4035,6 +4233,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
     const declaredTypeMap = new Map<string, Map<string, string>>();
     // PHP heritage as [lookup rank, class, parent as written], for the inherited member walk.
     const phpHeritage: Array<[number, string, string]> = [];
+    const phpAbstractMembers = new Set<string>();
     // Import aliases keyed by the in-file alias name (Go explicit aliases, etc.).
     const importAliases: Record<string, string> = {};
     // JS/TS named/default import bindings (local → public symbol) for cross-repo
@@ -4063,6 +4262,37 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
     const callRelationships = new Map<string, ParsedRelationship>();
     // Java: per `${scope}\0${callKey}`, whether every call site has a typed receiver.
     const javaTypedSites = new Map<string, boolean>();
+    // Java: the argument shape of each call node (a call matches two patterns),
+    // and the shapes already on each relationship.
+    const javaCallShapes = new Map<number, { key: string; shape: CallShape } | null>();
+    const javaShapesSeen = new Map<ParsedRelationship, Set<string>>();
+    const javaCallShape = (call: any): { key: string; shape: CallShape } | null => {
+      if (call?.type !== 'method_invocation') return null;
+      let known = javaCallShapes.get(call.id);
+      if (known === undefined) {
+        const args = (call.childForFieldName('arguments')?.namedChildren ?? [])
+          .filter((arg: any) => arg.type !== 'line_comment' && arg.type !== 'block_comment');
+        const argTypes: Array<string | null> = args.map((arg: any) => {
+          const type = receiverFacts?.argumentType?.(arg);
+          return type ? eraseJavaType(type) || null : null;
+        });
+        const typed = argTypes.some(type => type !== null);
+        known = {
+          key: typed ? `${args.length}:${argTypes.map(type => type ?? '').join(',')}` : `${args.length}`,
+          shape: { argc: args.length, ...(typed ? { argTypes } : {}) },
+        };
+        javaCallShapes.set(call.id, known);
+      }
+      return known;
+    };
+    const addJavaCallShape = (rel: ParsedRelationship | undefined, call: { key: string; shape: CallShape } | null): void => {
+      if (!rel || !call) return;
+      let seen = javaShapesSeen.get(rel);
+      if (!seen) { seen = new Set(); javaShapesSeen.set(rel, seen); }
+      if (seen.has(call.key)) return;
+      seen.add(call.key);
+      (rel.callShapes ??= []).push(call.shape);
+    };
     // JS/TS: helper-literal module paths already emitted (see importVia).
     const jsTsHelperImports = new Set<string>();
     if (isJsTs) {
@@ -4133,6 +4363,15 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       }
     }
     const seenSignatures = new Set<string>();
+    // Java: `Container.name` → the erased parameter signature of its first
+    // declaration in this file, which is the one that keeps the bare key.
+    const javaFirstSignature = new Map<string, string>();
+    // Java: `Container.name` → the distinct signatures of its method
+    // declarations, in order (FileParseResult.overloads).
+    const javaSignatures = new Map<string, string[]>();
+    // The entity of that first declaration, when it is a method. A first
+    // constructor is merged into its class node and is not recorded.
+    const javaFirstMethod = new Map<string, ParsedEntity>();
 
     // --- First pass: collect definitions ---
     for (const match of pass1Matches) {
@@ -4198,16 +4437,27 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         }
 
         const defNode = defCapture.node;
-        const lineStart = defNode.startPosition.row + 1;
-        const lineEnd = defNode.endPosition.row + 1;
-        const startByte = defNode.startIndex;
-        const endByte = defNode.endIndex;
+        // A declaration read from a skipped C# branch may run on into code the
+        // branches share. That code belongs to the declaration the file's own
+        // parse found, so this one ends with its branch.
+        const branch: SkippedBranch | undefined = match.branch;
+        // A primary constructor's node is its parameter list, which can be all
+        // shared code; then the name says where it is.
+        const rangeNode = branch && defNode.startIndex >= branch.end ? nameCapture!.node : defNode;
+        const lineStart = Math.max(rangeNode.startPosition.row + 1, branch?.startLine ?? 0);
+        const lineEnd = Math.min(rangeNode.endPosition.row + 1, branch?.endLine ?? Infinity);
+        const startByte = Math.max(rangeNode.startIndex, branch?.start ?? 0);
+        const endByte = Math.min(rangeNode.endIndex, branch?.end ?? Infinity);
 
         // Containment: file CONTAINS or class CONTAINS.
         // For Go methods the receiver type IS the container — methods are defined
         // outside the struct body so findEnclosing() always returns null for them.
         // The receiver.type capture (emitted by the Go method queries) overrides this.
-        const enclosing = findEnclosing(classRanges, lineStart, name);
+        // In a skipped C# branch the tree says it: by line, `#else class B {`
+        // would sit inside the `#if class A {` it is the alternative to.
+        const enclosing = branch
+          ? branch.typeAround(defNode, name)
+          : findEnclosing(classRanges, lineStart, name);
         const receiverCapture = match.captures.find((c: any) => c.name === 'receiver.type');
         // heritageClassCapture is set by the Go interface method query, where @heritage.class
         // captures the interface name and serves as the container (like receiver.type for structs).
@@ -4218,7 +4468,43 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
           ? heritageClassCapture.node.text
           : (enclosing ?? undefined);
 
-        entities.push({
+        // Java overloads share `Container.name`, so they shared one node: the
+        // first one's lines, holding every overload's calls (#1139). The first
+        // declaration keeps that key, and with it its node id and every
+        // cross-file edge to it. A later one with a different signature gets its
+        // own identity; one with the same signature (two anonymous classes'
+        // `run()`, a duplicate from a parse error) stays merged with the
+        // declaration of that signature.
+        let identityKey: string | undefined;
+        let overloadSignature: string | undefined;
+        let firstOfKey: string | undefined;
+        if (
+          language === SupportedLanguages.Java &&
+          (defNode.type === 'method_declaration' || defNode.type === 'constructor_declaration')
+        ) {
+          const signature = javaErasedSignature(defNode);
+          if (signature !== null) {
+            const key = effectiveContainer ? `${effectiveContainer}.${name}` : name;
+            const first = javaFirstSignature.get(key);
+            if (first === undefined) {
+              javaFirstSignature.set(key, signature);
+              if (defNode.type === 'method_declaration') firstOfKey = key;
+            } else if (first !== signature) {
+              identityKey = `${key}(${signature})`;
+              overloadSignature = signature;
+              // The first overload says its signature too, now that it is one.
+              const firstMethod = javaFirstMethod.get(key);
+              if (firstMethod) firstMethod.overloadSignature = first;
+            }
+            if (defNode.type === 'method_declaration') {
+              const signatures = javaSignatures.get(key);
+              if (!signatures) javaSignatures.set(key, [signature]);
+              else if (!signatures.includes(signature)) signatures.push(signature);
+            }
+          }
+        }
+
+        const entity: ParsedEntity = {
           name,
           kind,
           lineStart,
@@ -4230,7 +4516,11 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
               ? phpNamespaceForNode(defNode, phpNamespaces.spans)
               : undefined
           ),
-        });
+          ...(identityKey ? { identityKey } : {}),
+          ...(overloadSignature !== undefined ? { overloadSignature } : {}),
+        };
+        entities.push(entity);
+        if (firstOfKey !== undefined) javaFirstMethod.set(firstOfKey, entity);
 
         pendingChunks.push({
           name,
@@ -4241,18 +4531,33 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
           endByte,
           language,
           container: enclosing ?? undefined,
+          ...(identityKey ? { identityKey } : {}),
         });
 
         if (kind === 'class' || kind === 'interface' || kind === 'trait') {
           classRanges.push({ name, start: lineStart, end: lineEnd });
         }
         if (!effectiveContainer && isBareMemberDefinition(defNode, kind)) bareMembers.add(name);
-
-        if (effectiveContainer) {
-          relationships.push({ srcName: effectiveContainer, dstName: name, predicate: 'CONTAINS' });
-        } else {
-          relationships.push({ srcName: fileName, dstName: name, predicate: 'CONTAINS' });
+        if (
+          language === SupportedLanguages.PHP && effectiveContainer && defNode.type === 'method_declaration' &&
+          defNode.namedChildren.some((c: any) => c.type === 'abstract_modifier')
+        ) {
+          phpAbstractMembers.add(`${effectiveContainer}.${name}`);
         }
+
+        // A Java constructor is named after its class, which `findEnclosing`
+        // leaves out, so it has no container: the first one shares the class's
+        // key and node. A later overload is a node of its own, and it belongs
+        // to the class rather than to whatever encloses the class.
+        const containsSrc = identityKey && defNode.type === 'constructor_declaration'
+          ? findEnclosing(classRanges, lineStart, '') ?? effectiveContainer
+          : effectiveContainer;
+        relationships.push({
+          srcName: containsSrc ?? fileName,
+          dstName: name,
+          predicate: 'CONTAINS',
+          ...(identityKey ? { dstIdentityKey: identityKey } : {}),
+        });
         continue;
       }
 
@@ -4645,7 +4950,13 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         const callCapture = receiverFacts ? match.captures.find((c: any) => c.name === 'call') : undefined;
         const typedReceiver = callCapture ? callReceiver(callName.node, receiverFacts!, callCapture.node) : undefined;
         // A builtin-named call is still dropped; only its typed relationship stays.
-        const builtinCall = builtinsForLanguage(language).has(callee) && !qualifierCapture && !namespaceCapture;
+        // Only a bare call can mean the file's own binding: `console.log()` / `gzip.open()` capture the same name.
+        const bareJsTs = isJsTs && callName.node.type === 'identifier';
+        const barePython = language === SupportedLanguages.Python &&
+          callName.node.type === 'identifier' && callName.node.parent?.type !== 'attribute';
+        const builtinCall = builtinsForLanguage(language).has(callee) && !qualifierCapture && !namespaceCapture &&
+          !(bareJsTs && (jsTsImportedLocalNames.has(callee) || isJsTsImportShadowed(callName.node, callee, 'value', jsTsShadowMemo))) &&
+          !(barePython && pythonNameBound(callName.node, callee, jsTsShadowMemo));
         if (builtinCall && !typedReceiver) continue;
 
         // For Python: skip calls that are decorator applications.
@@ -4689,11 +5000,18 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // Find enclosing function/method for the call; fall back to enclosing class
         // (e.g. calls in val/lazy val body at class level) before falling back to file.
         const callLine = callName.node.startPosition.row + 1;
-        const caller = findEnclosingDefinition(entities, callLine)
-          ?? findEnclosing(classRanges, callLine, '')
+        const callerEntity = match.branch ? null : enclosingDefinitionEntity(entities, callLine);
+        const caller = (match.branch
+          ? match.branch.memberAround(callName.node) ?? match.branch.typeAround(callName.node, '')
+          : (callerEntity ? qualifiedKey(callerEntity) : null) ?? findEnclosing(classRanges, callLine, ''))
           ?? fileName;
+        // What the call is attributed to in the graph. `caller` stays the
+        // resolution key every overload shares; a later Java overload is its
+        // own node, so its calls are de-duplicated and emitted under its own
+        // identity rather than folded into the first overload's.
+        const srcIdentity = callerEntity?.identityKey ? { srcIdentityKey: callerEntity.identityKey } : {};
 
-        const scope = caller;
+        const scope = callerEntity?.identityKey ?? caller;
         if (!seenCalls.has(scope)) seenCalls.set(scope, new Set());
         const seen = seenCalls.get(scope)!;
 
@@ -4911,6 +5229,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
           seen.add(callKey);
           const rel: ParsedRelationship = {
             srcName: caller,
+            ...srcIdentity,
             dstName: effectiveCallee,
             predicate: 'CALLS',
             ...(phpCallKind ? { phpCallKind } : {}),
@@ -4925,6 +5244,10 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
           delete callRelationships.get(bareKey)?.receiverOnly;
           if (!superCall) delete callRelationships.get(bareKey)?.superCall;
         }
+        // Java: how this site passes its arguments, on the call's relationship
+        // and on its typed one, so each can pick the overload it resolves to.
+        const javaShape = language === SupportedLanguages.Java ? javaCallShape(callCapture?.node) : null;
+        if (!builtinCall) addJavaCallShape(callRelationships.get(bareKey), javaShape);
         if (typedReceiver) {
           // `Type.member`, `receiver.member` for a factory-typed receiver, or
           // Java `Type.getB().member` for a chain.
@@ -4941,10 +5264,16 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
             if (!named.receiverType && !named.receiverFactory) Object.assign(named, receiver);
           } else if (!seen.has(typedName)) {
             seen.add(typedName);
-            const rel: ParsedRelationship = { srcName: caller, dstName: typedName, predicate: 'CALLS', ...receiver, receiverOnly: true };
+            const rel: ParsedRelationship = { srcName: caller, ...srcIdentity, dstName: typedName, predicate: 'CALLS', ...receiver, receiverOnly: true };
             relationships.push(rel);
             callRelationships.set(typedKey, rel);
           }
+          addJavaCallShape(callRelationships.get(typedKey), javaShape);
+        }
+        // Java `Gate.matches()`: the caller also references the class `Gate`,
+        // which a static-only class would otherwise never be linked to (#1137).
+        if (language === SupportedLanguages.Java && typedReceiver?.staticType && typedReceiver.type) {
+          referenceStaticType(caller, typedReceiver.type, callerEntity?.identityKey);
         }
         continue;
       }
@@ -4958,20 +5287,42 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
         // Prefer the enclosing function/method so parameter and return-type references
         // point back to the actual caller. Fall back to class, then file.
         const refLine = refType.node.startPosition.row + 1;
-        const src = findEnclosingDefinition(entities, refLine)
-          ?? findEnclosing(classRanges, refLine, typeName)
+        const srcEntity = match.branch ? null : enclosingDefinitionEntity(entities, refLine);
+        const src = (match.branch
+          ? match.branch.memberAround(refType.node) ?? match.branch.typeAround(refType.node, typeName)
+          : (srcEntity ? qualifiedKey(srcEntity) : null) ?? findEnclosing(classRanges, refLine, typeName))
           ?? fileName;
 
         recordJsTsImportUse('REFERENCES', src, typeName, refType.node, typeName, 'type');
 
-        if (!seenRefs.has(src)) seenRefs.set(src, new Set());
-        const seen = seenRefs.get(src)!;
+        // Per node, like calls: a later Java overload holds its own references.
+        const refScope = srcEntity?.identityKey ?? src;
+        if (!seenRefs.has(refScope)) seenRefs.set(refScope, new Set());
+        const seen = seenRefs.get(refScope)!;
         if (!seen.has(typeName)) {
           seen.add(typeName);
-          relationships.push({ srcName: src, dstName: typeName, predicate: 'REFERENCES' });
+          const rel: ParsedRelationship = {
+            srcName: src,
+            ...(srcEntity?.identityKey ? { srcIdentityKey: srcEntity.identityKey } : {}),
+            dstName: typeName,
+            predicate: 'REFERENCES',
+          };
+          relationships.push(rel);
+          if (language === SupportedLanguages.Java) refRelationships.set(`${refScope}\x00${typeName}`, rel);
+        } else if (language === SupportedLanguages.Java) {
+          // Also a type reference in its own right, not only a static call's
+          // receiver: it keeps its name-based fallback.
+          delete refRelationships.get(`${refScope}\x00${typeName}`)?.receiverOnly;
         }
         continue;
       }
+    }
+
+    // Java `Util.MAX` and `Util::parse` reference the class like a static call does.
+    for (const use of receiverFacts?.staticTypeUses?.() ?? []) {
+      checkBudget();
+      const user = enclosingDefinitionEntity(entities, use.line);
+      referenceStaticType((user ? qualifiedKey(user) : null) ?? findEnclosing(classRanges, use.line, '') ?? fileName, use.type, user?.identityKey);
     }
 
     for (const [bareKey, rel] of jsTsCallRelationship) {
@@ -4983,8 +5334,8 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       // the relationship resolves as a member call.
       else if (callMemberOrLocal.get(bareKey) === true) rel.memberCall = true;
     }
-    const receiverTypedCalls = [...javaTypedSites].filter(([key, all]) => all && callRelationships.has(key))
-      .map(([key]) => `${callRelationships.get(key)!.srcName}\0${callRelationships.get(key)!.dstName}`);
+    // Per node, like the sites: each Java overload has its own entry.
+    const receiverTypedCalls = [...javaTypedSites].filter(([key, all]) => all && callRelationships.has(key)).map(([key]) => key);
 
     // A single relationship can represent multiple same-name uses in one scope.
     // Mark it local-only only when every captured use is shadowed; if any use still
@@ -5005,6 +5356,8 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       }
     }
 
+    // Neighbouring chunks are linked, so they have to be in file order.
+    if (conditional?.matches.some(m => m.branch)) pendingChunks.sort((a, b) => a.startByte - b.startByte);
     for (const pendingChunk of pendingChunks) {
       const chunkText = source.slice(pendingChunk.startByte, pendingChunk.endByte);
       const contentHash = crypto.createHash('sha256').update(chunkText).digest('hex').slice(0, 16);
@@ -5062,6 +5415,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       for (const [name, modulePath] of rustModuleAliases(tree.rootNode)) importAliases[name] ??= modulePath;
     }
     const tsGlobalTypes = isTsSource ? tsGlobalTypeNames(tree.rootNode) : [];
+    const javaOverloads = [...javaSignatures].filter(([, signatures]) => signatures.length > 1);
     const tsModule = isTsSource && isTsModule(tree.rootNode);
 
     return {
@@ -5078,14 +5432,16 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       // rewrite every checked-in parseFile snapshot for no behavioural reason.
       ...(phpNamespaces.blocks > 0 ? { phpNamespaceBlocks: phpNamespaces.blocks } : {}),
       // Absent unless true, for the same reason.
-      ...(tree.rootNode.hasError ? { hasParseErrors: true as const } : {}),
+      ...((conditional ? !conditional.clean : tree.rootNode.hasError) ? { hasParseErrors: true as const } : {}),
       ...(receiverFacts?.factories.length ? { receiverFactories: receiverFacts.factories } : {}),
       ...(receiverFacts?.heritage.length ? { receiverHeritage: receiverFacts.heritage } : {}),
       ...(phpHeritage.length
         ? { receiverHeritage: phpHeritage.sort((a, b) => a[0] - b[0]).map(([, child, parent]): [string, string] => [child, parent]) }
         : {}),
+      ...(phpAbstractMembers.size ? { phpAbstractMembers: [...phpAbstractMembers].sort() } : {}),
       ...(receiverFacts?.package ? { receiverPackage: receiverFacts.package } : {}),
       ...(receiverTypedCalls.length ? { receiverTypedCalls } : {}),
+      ...(javaOverloads.length ? { overloads: javaOverloads } : {}),
       ...(tsGlobalTypes.length ? { tsGlobalTypes } : {}),
       ...(tsModule ? { tsModule: true as const } : {}),
       ...(bareMembers.size ? { bareMembers: [...bareMembers].sort() } : {}),
@@ -5115,6 +5471,19 @@ export interface ResolvedEdge {
   /** Which resolution tier produced the edge; written on the edge with `confidence`. */
   tier?: ResolutionTier;
   phpCallKind?: ParsedRelationship['phpCallKind'];
+  /**
+   * Java: the relationship's `srcIdentityKey`, when it has one. Callers that
+   * are overloads of each other share `srcName`, so this is what tells apart
+   * which of them the edge belongs to.
+   */
+  srcIdentityKey?: string;
+  /**
+   * Java CALLS: the identity key of the overload the call sites select, when
+   * it is not the first (`FileParseResult.overloads`). Absent: the node of
+   * `dstQualifiedKey`, as before. A relationship whose sites call several
+   * overloads resolves to one edge per overload.
+   */
+  dstIdentityKey?: string;
 }
 
 /**
@@ -5219,6 +5588,7 @@ export function summarizeParseResult(r: FileParseResult): FileSummary {
         ...(typeof rel.importRaw === 'string' ? { importRaw: rel.importRaw } : {}),
         ...(rel.importVia ? { importVia: rel.importVia } : {}),
         ...(rel.importAliased ? { importAliased: true } : {}),
+        ...(rel.importLocal ? { importLocal: rel.importLocal } : {}),
       });
     } else if (rel.predicate === 'CALLS' || rel.predicate === 'REFERENCES' || rel.predicate === 'EXTENDS') {
       refs.add(rel.dstName);
@@ -5236,10 +5606,12 @@ export function summarizeParseResult(r: FileParseResult): FileSummary {
     ...(phpTypes ? { phpTypes } : {}),
     ...(r.receiverFactories ? { receiverFactories: r.receiverFactories } : {}),
     ...(r.receiverHeritage ? { receiverHeritage: r.receiverHeritage } : {}),
+    ...(r.phpAbstractMembers ? { phpAbstractMembers: r.phpAbstractMembers } : {}),
     ...(r.receiverPackage ? { receiverPackage: r.receiverPackage } : {}),
     ...(r.importAliases ? { importAliases: r.importAliases } : {}),
     ...(r.tsGlobalTypes ? { tsGlobalTypes: r.tsGlobalTypes } : {}),
     ...(r.tsModule ? { tsModule: true as const } : {}),
+    ...(r.overloads?.length ? { overloads: r.overloads } : {}),
     // Always present, so a summary written before #1020 (no field) is told
     // apart from one with no bare members.
     bareMembers: r.bareMembers ?? [],
@@ -6214,6 +6586,11 @@ export function resolveEdges(
         for (const suffix of suffixes) candidatePaths.push(`${base}${suffix}`);
       } else {
         candidatePaths.push(target);
+        // A dot in the last segment is not always an extension: `./account.store`
+        // names `account.store.ts`, as `./accountStore` names `accountStore.ts`.
+        // Tried after the literal path, so a tracked file of that exact name wins.
+        addSourceVariants(target);
+        addSourceVariants(nodePath.posix.join(target, 'index'));
       }
       // A path into build output (`../pkg/dist/x.js`, typical of a dynamic
       // import of a sibling package's compiled module) names a file that is
@@ -6657,8 +7034,8 @@ export function resolveEdges(
    * namespace. `\App\Base` names itself. A name the repo does not define (a
    * framework base class) has no provider. Neither does a name this cannot
    * place, which is a relative `Models\Base`, any name in a file with several
-   * namespaces, or an unbound name in a file with a `use ... as` alias, since
-   * it may be that alias.
+   * namespaces, or an unbound name in a file whose summary has an alias but not
+   * the name it binds (written before importLocal), since it may be that alias.
    */
   function phpReceiverProviders(context: string, summary: FileSummary | undefined, rawType: string): Array<{ fp: string; type: string }> {
     const typesOf = (fqcn: string) => (phpFqcnToTypes.get(fqcn.toLowerCase()) ?? []).map(entry => ({ fp: entry.filePath, type: entry.typeName }));
@@ -6671,19 +7048,20 @@ export function resolveEdges(
     // A file that declares no type is only ever the calling file.
     const namespace = namespaces.size === 1 ? [...namespaces][0] : namespaces.size === 0 ? phpCallerNamespace.get(context) : undefined;
     if (namespace === undefined) return [];
-    const imported = summary.imports.filter(i => !i.importAliased && typeof i.importRaw === 'string')
-      .map(i => trimPhpNamespace(i.importRaw).toLowerCase())
-      .filter(fqcn => fqcn.split('\\').pop() === local);
+    const imported = summary.imports.filter(i => typeof i.importRaw === 'string')
+      .map(i => ({ fqcn: trimPhpNamespace(i.importRaw).toLowerCase(), alias: i.importLocal?.toLowerCase(), aliased: i.importAliased }))
+      .filter(i => (i.aliased ? i.alias : i.fqcn.split('\\').pop()) === local)
+      .map(i => i.fqcn);
     if (imported.length) return new Set(imported).size === 1 ? typesOf(imported[0]) : [];
-    if (summary.imports.some(i => i.importAliased)) return [];
+    if (summary.imports.some(i => i.importAliased && !i.importLocal)) return [];
     return typesOf(namespace ? `${namespace}\\${local}` : local);
   }
 
   /**
    * A Java type name in scope, in the order Java looks: this file, a
    * single-type import, this package, an on-demand import (`import p.*`,
-   * summarized as `p`). The first that has it decides; several files there
-   * mean no type. A qualified `p.T` names its package (or `Outer.T` a nested
+   * summarized as `p`); the last two give top-level types only. The first
+   * that has it decides; several files there mean no type. A qualified `p.T` names its package (or `Outer.T` a nested
    * type of a type in scope). Summaries without Java facts have no package,
    * so they provide nothing.
    */
@@ -6713,9 +7091,33 @@ export function resolveEdges(
     // A single-type import shadows the package, even of a type not in the repo.
     const single = imports.filter(fq => fq.endsWith(`.${type}`));
     if (single.length) return as(single.flatMap(named));
-    const samePackage = summary?.receiverPackage ? inPackage(summary.receiverPackage, type) : [];
+    // A package or an on-demand import puts its top-level types in scope, not
+    // the types nested in them (`Outer.List` is not `List` to another file).
+    const topLevel = (fps: string[]): string[] => fps.filter(fp => fileQKeys.get(fp)?.get(type)?.includes(type));
+    const samePackage = summary?.receiverPackage ? topLevel(inPackage(summary.receiverPackage, type)) : [];
     if (samePackage.length) return as(samePackage);
-    return as(imports.flatMap(pkg => inPackage(pkg, type)));
+    return as(topLevel(imports.flatMap(pkg => inPackage(pkg, type))));
+  }
+
+  // Java: a file's overload table by qualified key. A summary read back from
+  // disk may predate the table (or hold anything): then there is none, and
+  // every call goes to the first overload as before.
+  const javaOverloadTables = new Map<string, Map<string, string[]> | null>();
+  function javaOverloadsOf(fp: string, key: string): string[] | undefined {
+    let table = javaOverloadTables.get(fp);
+    if (table === undefined) {
+      const stored: unknown = summaries.get(fp)?.overloads;
+      table = null;
+      if (Array.isArray(stored)) {
+        table = new Map();
+        for (const entry of stored) {
+          if (Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1]) &&
+              entry[1].length > 1 && entry[1].every((s: unknown) => typeof s === 'string')) table.set(entry[0], entry[1]);
+        }
+      }
+      javaOverloadTables.set(fp, table);
+    }
+    return table?.get(key);
   }
 
   const receiverProviderCache = new Map<string, Array<{ fp: string; type: string }>>();
@@ -6723,6 +7125,40 @@ export function resolveEdges(
     const key = `${context}\0${type}`;
     if (!receiverProviderCache.has(key)) receiverProviderCache.set(key, findReceiverProviders(context, type));
     return receiverProviderCache.get(key)!;
+  }
+
+  // Java: whether the class of the method `key` in `fp` may inherit a method
+  // of that name its own overload table does not list (`javaMayInherit`). A
+  // supertype is seen when its name resolves to one top-level Java type of the
+  // repo. A nested one is not: heritage and members are looked up by a key its
+  // simple name does not match, so it would read as declaring nothing.
+  const javaInheritCache = new Map<string, JavaInherit>();
+  function javaMayInheritMember(fp: string, key: string): JavaInherit {
+    const cacheKey = `${fp}\0${key}`;
+    let known = javaInheritCache.get(cacheKey);
+    if (known === undefined) {
+      const dot = key.lastIndexOf('.');
+      type JavaType = { fp: string; type: string };
+      // Heritage is recorded by a class's simple name.
+      const simple = (type: string): string => type.slice(type.lastIndexOf('.') + 1);
+      known = javaMayInherit<JavaType>(
+        { fp, type: key.slice(0, Math.max(dot, 0)) },
+        key.slice(dot + 1),
+        child => (summaries.get(child.fp)?.receiverHeritage ?? [])
+          .filter(([name]) => name === simple(child.type))
+          .map(([, parent]) => {
+            if (parent.includes('.')) return undefined;
+            const providers = receiverProviders(child.fp, parent);
+            if (providers.length !== 1 || summaries.get(providers[0].fp)?.language !== SupportedLanguages.Java) return undefined;
+            const qualified = fileQKeys.get(providers[0].fp)?.get(providers[0].type) ?? [];
+            return qualified.length > 0 && qualified.every(q => q === providers[0].type) ? providers[0] : undefined;
+          }),
+        (type, member) => (fileQKeys.get(type.fp)?.get(member) ?? []).includes(`${type.type}.${member}`),
+        type => `${type.fp}\0${type.type}`,
+      );
+      javaInheritCache.set(cacheKey, known);
+    }
+    return known;
   }
   const goReceiverFiles = new Map<string, string[]>();
   const goPackageKey = (fp: string): string => `${nodePath.dirname(fp)}\0${summaries.get(fp)?.receiverPackage ?? ''}`;
@@ -6760,12 +7196,18 @@ export function resolveEdges(
     if (java || summaries.get(fp)?.language === SupportedLanguages.PHP) {
       // The nearest declaration: the superclass chain (listed first), then
       // each interface in declaration order. PHP lists a class's traits
-      // before its superclass, the order PHP itself looks a method up.
+      // before its superclass, the order PHP itself looks a method up. An
+      // abstract PHP method is only what a later parent does not implement.
+      let abstract: Array<{ fp: string; key: string }> = [];
       for (const [, parent] of parents) {
         const found = receiverMembers(fp, parent, member, nextSeen);
+        if (!java && found.length === 1 && summaries.get(found[0].fp)?.phpAbstractMembers?.includes(found[0].key)) {
+          if (!abstract.length) abstract = found;
+          continue;
+        }
         if (found.length) return found;
       }
-      return [];
+      return abstract;
     }
     const inherited = parents.flatMap(([, parent]) => receiverMembers(fp, parent, member, nextSeen));
     const unique = new Map(inherited.map(target => [`${target.fp}\0${target.key}`, target]));
@@ -7144,22 +7586,52 @@ export function resolveEdges(
 
     const typedCalls = result.receiverTypedCalls?.length ? new Set(result.receiverTypedCalls) : undefined;
     let typedByCall: Map<string, ParsedRelationship[]> | undefined;
+    // The node a relationship comes from: overloads share `srcName`.
+    const callerKey = (r: ParsedRelationship): string => r.srcIdentityKey ?? r.srcName;
     // The typed relationships of a call's sites: same caller, same member name.
-    const typedSites = (srcName: string, member: string): ParsedRelationship[] => {
+    const typedSites = (caller: string, member: string): ParsedRelationship[] => {
       if (!typedByCall) {
         typedByCall = new Map();
         for (const r of result.relationships) {
           if (r.predicate !== 'CALLS' || !r.receiverType) continue;
-          const key = `${r.srcName}\0${r.dstName.slice(r.dstName.lastIndexOf('.') + 1)}`;
+          const key = `${callerKey(r)}\0${r.dstName.slice(r.dstName.lastIndexOf('.') + 1)}`;
           const list = typedByCall.get(key);
           if (list) list.push(r); else typedByCall.set(key, [r]);
         }
       }
-      return typedByCall.get(`${srcName}\0${member}`) ?? [];
+      return typedByCall.get(`${caller}\0${member}`) ?? [];
+    };
+
+    // Java: once a call's name has resolved, by whichever tier, its call
+    // shapes pick the overload (#1139). Applied to the edges of one
+    // relationship when the loop moves on to the next, so every tier below is
+    // covered without each one knowing about overloads.
+    let overloadsOf: ParsedRelationship | undefined;
+    let overloadsFrom = resolved.length;
+    const pickOverloads = (): void => {
+      const rel = overloadsOf;
+      overloadsOf = undefined;
+      if (!rel || overloadsFrom === resolved.length) return;
+      for (const edge of resolved.splice(overloadsFrom)) {
+        // The caller's own overloads share `srcName`: say which one this is.
+        if (rel.srcIdentityKey) edge.srcIdentityKey = rel.srcIdentityKey;
+        const signatures = edge.predicate === 'CALLS' && rel.callShapes?.length
+          ? javaOverloadsOf(edge.dstFilePath, edge.dstQualifiedKey) : undefined;
+        if (!signatures) { resolved.push(edge); continue; }
+        const mayInherit = javaMayInheritMember(edge.dstFilePath, edge.dstQualifiedKey);
+        for (const index of selectJavaOverloads(signatures, rel.callShapes!, mayInherit)) {
+          resolved.push(index === 0 ? edge : { ...edge, dstIdentityKey: `${edge.dstQualifiedKey}(${signatures[index]})` });
+        }
+      }
     };
 
     for (const rel of result.relationships) {
+      pickOverloads();
       if (rel.predicate !== 'CALLS' && rel.predicate !== 'EXTENDS' && rel.predicate !== 'REFERENCES' && rel.predicate !== 'IMPORTS') continue;
+      if (srcLanguage === SupportedLanguages.Java) {
+        overloadsOf = rel;
+        overloadsFrom = resolved.length;
+      }
 
       // Resolve Scala/Java dotted class imports (e.g. "ix.memory.model.ClaimId")
       // to the actual indexed entity node in the defining file.
@@ -7315,6 +7787,22 @@ export function resolveEdges(
         }
         if (rel.receiverOnly) continue;
       }
+      // Java: a static call's receiver names the one class in scope with that
+      // name (a class and its constructors share one key, so `bestQKey` is
+      // only null for two nested types of that name in one file). A reference that exists only for that receiver stops here when
+      // there is none (a JDK class, an ambiguous name). One that is also a type
+      // reference resolves by name below, as it does within its own file.
+      if (rel.predicate === 'REFERENCES' && rel.receiverType && srcLanguage === SupportedLanguages.Java) {
+        const providers = receiverProviders(srcFilePath, rel.receiverType);
+        const classKey = providers.length === 1 ? bestQKey(fileQKeys, providers[0].fp, providers[0].type) : null;
+        if (classKey !== null && (rel.receiverOnly || providers[0].fp !== srcFilePath)) {
+          resolved.push({ srcFilePath, srcName: rel.srcName, dstFilePath: providers[0].fp, dstName: rel.dstName,
+            dstQualifiedKey: classKey, predicate: 'REFERENCES', confidence: 0.95, tier: 'type' });
+          stats.resolvedType = (stats.resolvedType ?? 0) + 1;
+          continue;
+        }
+        if (rel.receiverOnly) continue;
+      }
       // #1020: a call to a parameter or local names nothing another file defines.
       if (rel.predicate === 'CALLS' && rel.localCallee) continue;
       // A member call that cannot be a module-level function (`conn.validate()`
@@ -7358,8 +7846,8 @@ export function resolveEdges(
       // resolved to a member in another file, a same-named method here is
       // some other class's. The call goes to a typed target (which its typed
       // relationship writes anyway), never to this file.
-      if (hasSameFileDefinition && rel.predicate === 'CALLS' && typedCalls?.has(`${rel.srcName}\0${rel.dstName}`)) {
-        const sites = typedSites(rel.srcName, rel.dstName).map(site => typedCallTarget(srcFilePath, site));
+      if (hasSameFileDefinition && rel.predicate === 'CALLS' && typedCalls?.has(`${callerKey(rel)}\0${rel.dstName}`)) {
+        const sites = typedSites(callerKey(rel), rel.dstName).map(site => typedCallTarget(srcFilePath, site));
         if (sites.length && sites.every(t => t && t.fp !== srcFilePath)) {
           resolved.push({ srcFilePath, srcName, dstFilePath: sites[0]!.fp, dstName: origDstName,
             dstQualifiedKey: sites[0]!.key, predicate: 'CALLS', confidence: 0.95, tier: 'type' });
@@ -7781,6 +8269,7 @@ export function resolveEdges(
       }
       // 0 or >1 matches after all tiers — leave as dangling edge, do not emit
     }
+    pickOverloads();
   }
 
   // Cross-repo dependency gate (co-ingest): keep a cross-repo edge only when the
@@ -7860,6 +8349,15 @@ function findEnclosingDefinition(
   entities: ParsedEntity[],
   line: number
 ): string | null {
+  const best = enclosingDefinitionEntity(entities, line);
+  return best ? qualifiedKey(best) : null;
+}
+
+/** `findEnclosingDefinition`, returning the entity itself. */
+function enclosingDefinitionEntity(
+  entities: ParsedEntity[],
+  line: number
+): ParsedEntity | null {
   let best: ParsedEntity | null = null;
   for (const e of entities) {
     if (e.kind !== 'function' && e.kind !== 'method' && e.kind !== 'constant') continue;
@@ -7869,5 +8367,50 @@ function findEnclosingDefinition(
       }
     }
   }
-  return best ? (best.container ? `${best.container}.${best.name}` : best.name) : null;
+  return best;
+}
+
+/**
+ * The erased parameter-type signature of a Java method or constructor
+ * declaration, as it appears in an overload's identity key: `String,int`,
+ * `Map,T...`, `` for no parameters. Each type is written as in the source with
+ * generics, annotations and whitespace removed; an array keeps its `[]`
+ * wherever it was written (`int c[]` is `int[]`), varargs are `T...`, and an
+ * explicit receiver (`A this`) is not a parameter. Null when the declaration
+ * has no parameter list to read.
+ */
+function javaErasedSignature(defNode: any): string | null {
+  const parameters = defNode.childForFieldName?.('parameters');
+  if (!parameters) return null;
+  const types: string[] = [];
+  for (const parameter of parameters.namedChildren as any[]) {
+    if (parameter.type === 'formal_parameter') {
+      const type = parameter.childForFieldName('type');
+      if (!type) return null;
+      types.push(eraseJavaType(type.text + (parameter.childForFieldName('dimensions')?.text ?? '')));
+    } else if (parameter.type === 'spread_parameter') {
+      // No field names here: [modifiers] type `...` variable_declarator.
+      const type = (parameter.namedChildren as any[])
+        .find(child => child.type !== 'modifiers' && child.type !== 'variable_declarator');
+      if (!type) return null;
+      types.push(`${eraseJavaType(type.text)}...`);
+    }
+    // receiver_parameter, comments: not part of the signature.
+  }
+  return types.join(',');
+}
+
+/** A Java type as written, without type arguments, annotations, comments or whitespace. */
+function eraseJavaType(text: string): string {
+  const bare = text
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
+    .replace(/@[\w$.]+(\s*\((?:[^()]|\([^()]*\))*\))?/g, '');
+  let erased = '';
+  let depth = 0;
+  for (const ch of bare) {
+    if (ch === '<') depth++;
+    else if (ch === '>') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && !/\s/.test(ch)) erased += ch;
+  }
+  return erased;
 }

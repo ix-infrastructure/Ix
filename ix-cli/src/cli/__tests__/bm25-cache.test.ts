@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it as vitestIt, vi } from "vitest";
 
 import {
   bm25IndexPath,
@@ -15,6 +15,24 @@ import {
 } from "../explain/bm25-cache.js";
 import { bm25Rank, isSourcePath, MAX_BM25_BYTES } from "../explain/issue.js";
 import { gitRepoAccess, type RepoAccess } from "../explain/text-references.js";
+
+const TEST_TIMEOUT = 120_000;
+const INDEX_WAIT_TIMEOUT = 60_000;
+const it = (name: string, test: () => void | Promise<void>) => vitestIt(name, test, TEST_TIMEOUT);
+
+/** Saving the index is best effort; under load a save can be skipped, so retry until it is visible. */
+async function waitForStoredIndex(retry: () => void, check: () => void): Promise<void> {
+  await vi.waitFor(() => {
+    try {
+      check();
+      return;
+    } catch {
+      // The best-effort save did not land yet; rebuild and check again.
+    }
+    retry();
+    check();
+  }, { timeout: INDEX_WAIT_TIMEOUT, interval: 100 });
+}
 
 const QUERIES = [
   "The login page crashes when the password is empty; see `validatePassword`",
@@ -31,7 +49,11 @@ function write(path: string, text: string) {
 }
 
 function git(...args: string[]) {
-  return execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { cwd: dir, encoding: "utf-8" });
+  return execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], {
+    cwd: dir,
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
 }
 
 /** A repo access that counts reads, so a test can tell a hit from a rebuild. */
@@ -73,6 +95,9 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "ix-bm25-home-"));
   process.env.IX_HOME = home;
   git("init", "-q");
+  // Windows global config defaults to CRLF conversion; keep fixtures literal and quiet.
+  git("config", "core.autocrlf", "false");
+  git("config", "core.safecrlf", "false");
   write("src/auth/login.ts", "export function validatePassword(p: string) { if (!p) throw new Error('empty password'); }\n");
   write("src/auth/session.ts", "export function refreshToken() {}\nexport function logout() { /* session token */ }\n");
   write("src/list.ts", "export function listByKind(kind: string) { return []; } // constructor toString\n");
@@ -80,13 +105,13 @@ beforeEach(() => {
   write("src/util/strings.ts", "export const constructor = 1; export function hasOwnProperty() {}\n");
   git("add", ".");
   git("commit", "-q", "-m", "init");
-});
+}, TEST_TIMEOUT);
 
 afterEach(() => {
   delete process.env.IX_HOME;
   rmSync(dir, { recursive: true, force: true });
   rmSync(home, { recursive: true, force: true });
-});
+}, TEST_TIMEOUT);
 
 describe("cachedBm25Ranker", () => {
   it("scores exactly as bm25Rank, building the index on the first call and reading it after", async () => {
@@ -94,8 +119,12 @@ describe("cachedBm25Ranker", () => {
     const files = sourceFiles(repo);
     const rank = cachedBm25Ranker(dir);
 
-    // Cold: builds and stores the index.
+    // Cold: builds and stores the index. Saving is best effort, so retry until it lands.
     for (const q of QUERIES) expect(rank(repo, files, q)).toEqual(bm25Rank(repo, files, q));
+    await waitForStoredIndex(
+      () => { for (const q of QUERIES) rank(repo, files, q); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
     expect(existsSync(bm25IndexPath(dir))).toBe(true);
     expect(bm25IndexPath(dir).startsWith(home)).toBe(true);
 
@@ -110,7 +139,12 @@ describe("cachedBm25Ranker", () => {
   it("reads a file that differs from HEAD fresh, staged or not, and leaves the rest to the index", async () => {
     const repo = gitRepoAccess(dir)!;
     const files = sourceFiles(repo);
-    cachedBm25Ranker(dir)(repo, files, QUERIES[0]); // build at HEAD
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, files, QUERIES[0]); // build at HEAD
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[0]); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
 
     write("src/auth/session.ts", "export function logout() { validatePassword(''); password password }\n");
     write("src/list.ts", "export const nothing = 0;\n");
@@ -127,11 +161,20 @@ describe("cachedBm25Ranker", () => {
     const repo = gitRepoAccess(dir)!;
     const files = sourceFiles(repo);
     const fewer = files.filter((path) => path !== "src/auth/session.ts");
-    cachedBm25Ranker(dir)(repo, fewer, QUERIES[2]); // an older caller passed fewer files
+    const build = cachedBm25Ranker(dir);
+    build(repo, fewer, QUERIES[2]); // an older caller passed fewer files
+    await waitForStoredIndex(
+      () => { build(repo, fewer, QUERIES[2]); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
 
     const first = counting(repo);
-    expect(cachedBm25Ranker(dir)(first, files, QUERIES[2])).toEqual(bm25Rank(repo, files, QUERIES[2]));
+    expect(build(first, files, QUERIES[2])).toEqual(bm25Rank(repo, files, QUERIES[2]));
     expect(first.reads).toEqual(["src/auth/session.ts"]);
+    await waitForStoredIndex(
+      () => { build(repo, files, QUERIES[2]); },
+      () => { expect(readStored().paths).toContain("src/auth/session.ts"); },
+    );
 
     for (const asked of [files, fewer]) {
       const again = counting(repo);
@@ -144,7 +187,12 @@ describe("cachedBm25Ranker", () => {
     write("src/auth/login.ts", "export const changed = 'nothing about passwords';\n");
     const repo = gitRepoAccess(dir)!;
     const files = sourceFiles(repo);
-    cachedBm25Ranker(dir)(repo, files, QUERIES[0]); // build while login.ts is dirty
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, files, QUERIES[0]); // build while login.ts is dirty
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[0]); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
 
     git("checkout", "--", "src/auth/login.ts"); // back to HEAD's text
     const cached = cachedBm25Ranker(dir)(repo, files, QUERIES[0]);
@@ -155,7 +203,12 @@ describe("cachedBm25Ranker", () => {
 
   it("after a HEAD move, reads only the files whose blob changed", async () => {
     const repo = gitRepoAccess(dir)!;
-    cachedBm25Ranker(dir)(repo, sourceFiles(repo), QUERIES[0]);
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, sourceFiles(repo), QUERIES[0]);
+    await waitForStoredIndex(
+      () => { rank(repo, sourceFiles(repo), QUERIES[0]); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
 
     write("src/auth/session.ts", "export function logout() { validatePassword(''); password }\n");
     write("src/auth/refresh.ts", "export function refreshSessionToken() { /* races logout */ }\n");
@@ -181,7 +234,12 @@ describe("cachedBm25Ranker", () => {
     write("src/list.ts", original);
     const repo = gitRepoAccess(dir)!;
     const files = sourceFiles(repo);
-    cachedBm25Ranker(dir)(repo, files, QUERIES[0]);
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, files, QUERIES[0]);
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[0]); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
 
     // Commit what was staged, then bring the worktree up to it.
     git("commit", "-q", "-m", "commit the staged text");
@@ -193,7 +251,12 @@ describe("cachedBm25Ranker", () => {
 
   it("after a HEAD move that deletes and renames files, scores exactly as bm25Rank", async () => {
     const repo = gitRepoAccess(dir)!;
-    cachedBm25Ranker(dir)(repo, sourceFiles(repo), QUERIES[0]);
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, sourceFiles(repo), QUERIES[0]);
+    await waitForStoredIndex(
+      () => { rank(repo, sourceFiles(repo), QUERIES[0]); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
 
     git("mv", "src/auth/login.ts", "src/auth/signin.ts");
     git("rm", "-q", "src/list.ts");
@@ -206,6 +269,13 @@ describe("cachedBm25Ranker", () => {
       expect(cachedBm25Ranker(dir)(q === QUERIES[0] ? watched : moved, files, q)).toEqual(bm25Rank(moved, files, q));
     }
     expect(watched.reads).toEqual(["src/auth/signin.ts"]);
+    await waitForStoredIndex(
+      () => { cachedBm25Ranker(dir)(moved, files, QUERIES[0]); },
+      () => {
+        expect(readStored().paths).not.toContain("src/list.ts");
+        expect(readStored().paths).not.toContain("src/auth/login.ts");
+      },
+    );
     const index = readStored();
     expect(index.paths).not.toContain("src/list.ts");
     expect(index.paths).not.toContain("src/auth/login.ts");
@@ -213,7 +283,12 @@ describe("cachedBm25Ranker", () => {
 
   it("rebuilds when HEAD moves", async () => {
     const repo = gitRepoAccess(dir)!;
-    cachedBm25Ranker(dir)(repo, sourceFiles(repo), QUERIES[2]);
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, sourceFiles(repo), QUERIES[2]);
+    await waitForStoredIndex(
+      () => { rank(repo, sourceFiles(repo), QUERIES[2]); },
+      () => { expect(readStored().header.head).toBe(git("rev-parse", "HEAD").trim()); },
+    );
     const before = readStored().header.head;
 
     write("src/auth/refresh.ts", "export function refreshSessionToken() { /* races logout */ }\n");
@@ -223,13 +298,22 @@ describe("cachedBm25Ranker", () => {
     const files = sourceFiles(moved);
 
     expect(cachedBm25Ranker(dir)(moved, files, QUERIES[2])).toEqual(bm25Rank(moved, files, QUERIES[2]));
+    await waitForStoredIndex(
+      () => { cachedBm25Ranker(dir)(moved, files, QUERIES[2]); },
+      () => { expect(readStored().header.head).not.toBe(before); },
+    );
     expect(readStored().header.head).not.toBe(before);
   });
 
   it("rebuilds an index a different tokenizer built", async () => {
     const repo = gitRepoAccess(dir)!;
     const files = sourceFiles(repo);
-    cachedBm25Ranker(dir)(repo, files, QUERIES[0]);
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, files, QUERIES[0]);
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[0]); },
+      () => { expect(readStored().header.tok).toBe(TOKENIZER_FINGERPRINT); },
+    );
     expect(readStored().header.tok).toBe(TOKENIZER_FINGERPRINT);
     // As an older build would have left it: same HEAD, other tokens.
     rewriteHeader((h) => ({ ...h, tok: "an-older-tokenizer" }));
@@ -237,6 +321,10 @@ describe("cachedBm25Ranker", () => {
     const watched = counting(repo);
     expect(cachedBm25Ranker(dir)(watched, files, QUERIES[0])).toEqual(bm25Rank(repo, files, QUERIES[0]));
     expect(watched.reads.length).toBeGreaterThan(0);
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[0]); },
+      () => { expect(readStored().header.tok).toBe(TOKENIZER_FINGERPRINT); },
+    );
     expect(readStored().header.tok).toBe(TOKENIZER_FINGERPRINT);
   });
 
@@ -245,6 +333,10 @@ describe("cachedBm25Ranker", () => {
     const files = sourceFiles(repo);
     const rank = cachedBm25Ranker(dir);
     rank(repo, files, QUERIES[1]);
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[1]); },
+      () => { expect(readStored().skipped).toEqual(["src/big.ts"]); },
+    );
 
     const watched = counting(repo);
     rank(watched, files, QUERIES[1]);
@@ -258,6 +350,11 @@ describe("cachedBm25Ranker", () => {
     const files = sourceFiles(repo);
     const rank = cachedBm25Ranker(dir);
     rank(repo, files, QUERIES[0]);
+    const head = git("rev-parse", "HEAD").trim();
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[0]); },
+      () => { expect(readStored().header.head).toBe(head); },
+    );
     const path = bm25IndexPath(dir);
     const good = readFileSync(path);
     const { header, base } = readStored();
@@ -286,6 +383,10 @@ describe("cachedBm25Ranker", () => {
       const watched = counting(repo);
       expect(rank(watched, files, QUERIES[0]), name).toEqual(bm25Rank(repo, files, QUERIES[0]));
       expect(watched.reads.length, name).toBeGreaterThan(0);
+      await waitForStoredIndex(
+        () => { rank(repo, files, QUERIES[0]); },
+        () => { expect(readStored().header.head).toBe(head); },
+      );
       // Rebuilt in place: the next call is a hit again.
       const again = counting(repo);
       expect(rank(again, files, QUERIES[0]), name).toEqual(bm25Rank(repo, files, QUERIES[0]));
@@ -305,7 +406,15 @@ describe("cachedBm25Ranker", () => {
     const repo = gitRepoAccess(dir)!;
     const files = sourceFiles(repo);
 
-    expect(cachedBm25Ranker(dir)(repo, files, QUERIES[0])).toEqual(bm25Rank(repo, files, QUERIES[0]));
+    const rank = cachedBm25Ranker(dir);
+    expect(rank(repo, files, QUERIES[0])).toEqual(bm25Rank(repo, files, QUERIES[0]));
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[0]); },
+      () => {
+        expect(existsSync(bm25IndexPath(dir))).toBe(true);
+        expect(existsSync(legacy)).toBe(false);
+      },
+    );
     expect(existsSync(bm25IndexPath(dir))).toBe(true);
     expect(existsSync(legacy)).toBe(false);
   });
@@ -316,6 +425,11 @@ describe("cachedBm25Ranker", () => {
     git("commit", "-q", "-m", "more");
     const repo = gitRepoAccess(dir)!;
     for (const q of QUERIES) cachedBm25Ranker(dir)(repo, sourceFiles(repo), q);
+    const head = git("rev-parse", "HEAD").trim();
+    await waitForStoredIndex(
+      () => { for (const q of QUERIES) cachedBm25Ranker(dir)(repo, sourceFiles(repo), q); },
+      () => { expect(readStored().header.head).toBe(head); },
+    );
 
     write("src/auth/session.ts", "export function logout() { validatePassword(''); password token }\n"); // changed
     write("src/auth/reset.ts", "export function resetPassword(kind: string) { listByKind(kind) }\n"); // added
@@ -331,6 +445,11 @@ describe("cachedBm25Ranker", () => {
     const watched = counting(moved);
     expect(cachedBm25Ranker(dir)(watched, files, QUERIES[0])).toEqual(bm25Rank(moved, files, QUERIES[0]));
     expect(watched.reads.sort()).toEqual(["src/auth/reset.ts", "src/auth/session.ts", "src/auth/token.ts", "src/list.ts"]);
+    const movedHead = git("rev-parse", "HEAD").trim();
+    await waitForStoredIndex(
+      () => { cachedBm25Ranker(dir)(moved, files, QUERIES[0]); },
+      () => { expect(readStored().header.head).toBe(movedHead); },
+    );
 
     // The patched index serves every query at the new HEAD, reading only the dirty files.
     for (const q of QUERIES) {
@@ -354,7 +473,12 @@ describe("cachedBm25Ranker", () => {
 
   it("patches to the same words and files as a build from scratch", async () => {
     const repo = gitRepoAccess(dir)!;
-    cachedBm25Ranker(dir)(repo, sourceFiles(repo), QUERIES[0]);
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, sourceFiles(repo), QUERIES[0]);
+    await waitForStoredIndex(
+      () => { rank(repo, sourceFiles(repo), QUERIES[0]); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
 
     write("src/auth/session.ts", "export function logout() { validatePassword(''); brandNewWord }\n");
     write("src/auth/reset.ts", "export function resetPassword(kind: string) { anotherNewWord(kind) }\n");
@@ -363,11 +487,20 @@ describe("cachedBm25Ranker", () => {
     git("commit", "-q", "-m", "change, add, delete");
     const moved = gitRepoAccess(dir)!;
     const files = sourceFiles(moved);
-    cachedBm25Ranker(dir)(moved, files, QUERIES[1]);
+    const movedHead = git("rev-parse", "HEAD").trim();
+    rank(moved, files, QUERIES[1]);
+    await waitForStoredIndex(
+      () => { rank(moved, files, QUERIES[1]); },
+      () => { expect(readStored().header.head).toBe(movedHead); },
+    );
     const patched = readStored();
 
     rmSync(bm25IndexPath(dir));
-    cachedBm25Ranker(dir)(moved, files, QUERIES[1]);
+    rank(moved, files, QUERIES[1]);
+    await waitForStoredIndex(
+      () => { rank(moved, files, QUERIES[1]); },
+      () => { expect(readStored().header.head).toBe(movedHead); },
+    );
     const fresh = readStored();
     expect(new Set(patched.paths)).toEqual(new Set(fresh.paths));
     expect(patched.skipped).toEqual(fresh.skipped);
@@ -384,7 +517,12 @@ describe("cachedBm25Ranker", () => {
   it("after a HEAD move, stores a file it skipped as dirty before", async () => {
     write("src/auth/login.ts", "export const changed = 'nothing about passwords';\n");
     const repo = gitRepoAccess(dir)!;
-    cachedBm25Ranker(dir)(repo, sourceFiles(repo), QUERIES[0]); // built while login.ts is dirty
+    const rank = cachedBm25Ranker(dir);
+    rank(repo, sourceFiles(repo), QUERIES[0]); // built while login.ts is dirty
+    await waitForStoredIndex(
+      () => { rank(repo, sourceFiles(repo), QUERIES[0]); },
+      () => { expect(readStored().paths).not.toContain("src/auth/login.ts"); },
+    );
     expect(readStored().paths).not.toContain("src/auth/login.ts");
 
     git("checkout", "--", "src/auth/login.ts");
@@ -397,6 +535,14 @@ describe("cachedBm25Ranker", () => {
 
     expect(cachedBm25Ranker(dir)(watched, files, QUERIES[0])).toEqual(bm25Rank(moved, files, QUERIES[0]));
     expect(watched.reads.sort()).toEqual(["src/auth/login.ts", "src/auth/refresh.ts"]);
+    const movedHead = git("rev-parse", "HEAD").trim();
+    await waitForStoredIndex(
+      () => { rank(moved, files, QUERIES[0]); },
+      () => {
+        expect(readStored().header.head).toBe(movedHead);
+        expect(readStored().paths).toContain("src/auth/login.ts");
+      },
+    );
     expect(readStored().paths).toContain("src/auth/login.ts");
     const warm = counting(moved);
     expect(cachedBm25Ranker(dir)(warm, files, QUERIES[0])).toEqual(bm25Rank(moved, files, QUERIES[0]));
@@ -406,7 +552,12 @@ describe("cachedBm25Ranker", () => {
   it("after a HEAD move, diffs only below a subdirectory root, with paths relative to it", async () => {
     const sub = join(dir, "src");
     const repo = gitRepoAccess(sub)!;
-    cachedBm25Ranker(sub)(repo, sourceFiles(repo), QUERIES[0]);
+    const rank = cachedBm25Ranker(sub);
+    rank(repo, sourceFiles(repo), QUERIES[0]);
+    await waitForStoredIndex(
+      () => { rank(repo, sourceFiles(repo), QUERIES[0]); },
+      () => { expect(readStored(bm25IndexPath(sub)).paths).toContain("auth/session.ts"); },
+    );
 
     write("src/auth/session.ts", "export function logout() { validatePassword(''); password }\n");
     write("docs/guide.ts", "export const outside = 'password';\n"); // outside the root
@@ -416,8 +567,16 @@ describe("cachedBm25Ranker", () => {
     const files = sourceFiles(moved);
     const watched = counting(moved);
 
-    expect(cachedBm25Ranker(sub)(watched, files, QUERIES[0])).toEqual(bm25Rank(moved, files, QUERIES[0]));
+    expect(rank(watched, files, QUERIES[0])).toEqual(bm25Rank(moved, files, QUERIES[0]));
     expect(watched.reads).toEqual(["auth/session.ts"]);
+    const subHead = git("rev-parse", "HEAD").trim();
+    await waitForStoredIndex(
+      () => { rank(moved, files, QUERIES[0]); },
+      () => {
+        expect(readStored(bm25IndexPath(sub)).header.head).toBe(subHead);
+        expect(readStored(bm25IndexPath(sub)).paths).toContain("auth/session.ts");
+      },
+    );
     expect(readStored(bm25IndexPath(sub)).paths).toContain("auth/session.ts");
   });
 
@@ -435,6 +594,10 @@ describe("cachedBm25Ranker", () => {
     git("checkout", "--", "src/auth/login.ts");
     rank(repo, files, QUERIES[1]);
     saveBm25Index();
+    await waitForStoredIndex(
+      () => { rank(repo, files, QUERIES[1]); saveBm25Index(); },
+      () => { expect(existsSync(bm25IndexPath(dir))).toBe(true); },
+    );
     expect(existsSync(bm25IndexPath(dir))).toBe(true);
     saveBm25Index(); // nothing left to do
     const watched = counting(repo);

@@ -29,18 +29,26 @@ export interface FileSummary {
    */
   exportPublicNames?: Array<[string, string, string?]>;
   /** The file's IMPORTS relationships, as the import resolver reads them. */
-  imports: Array<{ dstName: string; importRaw?: string; importVia?: string; importAliased?: boolean }>;
+  imports: Array<{ dstName: string; importRaw?: string; importVia?: string; importAliased?: boolean; importLocal?: string }>;
   /** `[fqcn, typeName]` for unambiguous PHP types. */
   phpTypes?: Array<[string, string]>;
   /** Receiver inference facts needed across incremental batches. */
   receiverFactories?: Array<[string, string]>;
   receiverHeritage?: Array<[string, string]>;
+  /** PHP: keys of abstract methods, as `FileParseResult.phpAbstractMembers`. */
+  phpAbstractMembers?: string[];
   receiverPackage?: string;
   importAliases?: Record<string, string>;
   /** TypeScript: the type names this file puts in the global scope. */
   tsGlobalTypes?: string[];
   /** TypeScript: the file is a module, so only its tsGlobalTypes are globals. Absent in older summaries. */
   tsModule?: true;
+  /**
+   * Java: `[Container.name, signatures]` per method with overloads, as
+   * `FileParseResult.overloads`. Absent in a summary written before it
+   * existed; a call to such a file resolves to the first overload.
+   */
+  overloads?: Array<[string, string[]]>;
   /**
    * Members extracted with no container, keyed by their bare name
    * (FileParseResult.bareMembers): what a member call may land on besides the
@@ -64,7 +72,8 @@ export interface FileSummary {
 /** The fields of a summary other files bind to: what `summaryBindings` reads. */
 type BindingFields = Pick<FileSummary,
   'language' | 'qkeys' | 'exportPublicNames' | 'imports' | 'phpTypes' | 'receiverFactories' |
-  'receiverHeritage' | 'receiverPackage' | 'importAliases' | 'tsGlobalTypes' | 'bareMembers' | 'propertyReferences'>;
+  'receiverHeritage' | 'phpAbstractMembers' | 'receiverPackage' | 'importAliases' | 'tsGlobalTypes' | 'overloads' |
+  'bareMembers' | 'propertyReferences'>;
 
 /**
  * A summary as the dependents functions read it. One read back from the CLI's
@@ -105,9 +114,11 @@ export function summaryBindings(s: Partial<BindingFields> | undefined): Map<stri
     for (const [name, type] of s.receiverFactories) out.set(`f\0${pkg}\0${name}\0${type}\0${imports}`, javaMember(s, name));
   }
   if (s.receiverHeritage?.length) {
-    const imports = heritageImportsKey(s.imports);
+    const imports = s.language === SupportedLanguages.PHP ? phpHeritageImportsKey(s.imports) : heritageImportsKey(s.imports);
     for (const [name, base] of s.receiverHeritage) out.set(`h\0${pkg}\0${name}\0${base}\0${imports}`, [name]);
   }
+  // PHP: whether a subclass's call takes this abstract method or a later parent's.
+  for (const qkey of s.phpAbstractMembers ?? []) out.set(`a\0${qkey}`, [qkey, qkey.slice(qkey.lastIndexOf('.') + 1)]);
   // JS/TS `export * as ns from './a'` (key `export:ns`): what an importer's
   // `import { ns }` resolves `ns.Base` through. A file's own namespace import
   // is not something an importer binds to.
@@ -116,6 +127,14 @@ export function summaryBindings(s: Partial<BindingFields> | undefined): Map<stri
   }
   // TypeScript globals an unimported heritage base may name.
   for (const name of s.tsGlobalTypes ?? []) out.set(`g\0${name}`, [name]);
+  // Java overloads: which one a call lands on depends on the whole list and
+  // its order, so a caller is re-resolved when an overload comes, goes or
+  // moves. A method without overloads adds no key.
+  for (const entry of Array.isArray(s.overloads) ? s.overloads : []) {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) continue;
+    const [qkey, signatures] = entry;
+    out.set(`o\0${pkg}\0${qkey}\0${signatures.join('\x01')}`, [qkey, qkey.slice(qkey.lastIndexOf('.') + 1)]);
+  }
   // Whether a member call (`x.m()`) may land on a bare-keyed `m` here.
   for (const name of s.bareMembers ?? []) out.set(`b\0${pkg}\0${name}`, [name]);
   // Whether a member call (`this.m()`) in another file may reach a module
@@ -149,6 +168,19 @@ export function heritageImportsKey(imports: Array<{ dstName: string }> | undefin
   const key = [...new Set((imports ?? []).map(i => i.dstName))].sort().join('\0');
   const named = Object.entries(aliases ?? {}).map(([a, m]) => `${a}=${m}`).sort().join('\0');
   return named ? `${key}\0\0${named}` : key;
+}
+
+/**
+ * `heritageImportsKey` for PHP, where `dstName` is only the last segment:
+ * `use App\A\Base` and `use App\B\Base` name different parents. So the full
+ * path counts, and so does the name an alias binds it to.
+ */
+function phpHeritageImportsKey(
+  imports: Array<{ dstName: string; importRaw?: string; importAliased?: boolean; importLocal?: string }> | undefined,
+): string {
+  const keys = (imports ?? []).map(i =>
+    `${i.importRaw ?? i.dstName}${i.importAliased ? ` as ${i.importLocal ?? ''}` : ''}`);
+  return [...new Set(keys)].sort().join('\0');
 }
 
 // ── Dependents (IN-11) ──────────────────────────────────────────────────
@@ -195,7 +227,7 @@ export function importsChanged(before: StoredFileSummary | undefined, after: Sto
     JSON.stringify((s.imports ?? [])
       // An aliased Python import resolves by full path only, so adding or
       // dropping `as m` changes what it names. Unaliased keys stay as they were.
-      .map(i => `${i.dstName ?? ''}\0${i.importRaw ?? ''}${i.importAliased ? '\0aliased' : ''}`).sort());
+      .map(i => `${i.dstName ?? ''}\0${i.importRaw ?? ''}${i.importAliased ? '\0aliased' : ''}${i.importLocal ? `\0${i.importLocal}` : ''}`).sort());
   return key(before) !== key(after);
 }
 

@@ -24,6 +24,27 @@ $ComposeDir = "$IxHome\backend"
 $HealthUrl = "http://localhost:8090/v1/health"
 $NodeMinMajor = 22
 
+# One banner for every first-install surface. Generated from assets/logo.png by
+# ix-cli/scripts/generate-banner-art.mjs; banner.txt holds the reference copy
+# and banner-one-art.test.ts fails when these drift.
+# >>> ix-banner (generated from assets/logo.png — do not edit) >>>
+$IxBanner = @'
+                            ..
+                        ---..
+                  ==--------
+           ========= .  --
+      *****==   ...... --
+     ===**=------ ... =-     ##
+   ======***      .. ==      ##
+    ===    ***   -- ==       ##  ####  ###
+      ===    **=-- ==        ##   #######
+        ===    =-* =         **     ####
+          ==   -=*==         **    ####**
+           =====  *          **  ****  ****
+             ===
+'@
+# <<< ix-banner <<<
+
 # Installer scratch files live under $IxHome, never under $env:TEMP.
 #
 # #349: on a profile at `C:\Users\Win 10`, Windows hands the installer a TEMP
@@ -231,7 +252,9 @@ function Get-BackendLatestVersion {
 
 # ══════════════════════════════════════════════════════════════════════════════
 
-Write-Host "`nIx Installer`n"
+Write-Host ""
+Write-Host $IxBanner
+Write-Host ""
 
 $Version = Resolve-Version
 Write-Host "Version: $Version"

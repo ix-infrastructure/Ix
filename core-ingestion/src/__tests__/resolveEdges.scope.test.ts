@@ -1068,3 +1068,54 @@ describe('member calls and calls to locals across files (#1020)', () => {
     expect(callsFrom(resolveEdges([lib, caller]), 'src/main.php')).toEqual([]);
   });
 });
+
+describe('a call whose name is also a builtin (#1282)', () => {
+  /** `caller -> callee` for each CALLS edge the file's own patch writes. */
+  function sameFileCalls(result: FileParseResult): string[] {
+    const ops = buildPatch(result, 'hash', 'workspace').ops;
+    const names = new Map(ops.flatMap(op => op.type === 'UpsertNode' ? [[op.id, op.name] as const] : []));
+    return ops.flatMap(op => op.type === 'UpsertEdge' && op.predicate === 'CALLS' ? [`${names.get(op.src)} -> ${names.get(op.dst)}`] : []).sort();
+  }
+
+  it('JS/TS: an imported or locally defined name resolves; an unbound one stays a builtin', () => {
+    const net = parse('src/net.ts', 'export function fetch(url: string): string { return url; }\nexport function save(): void {}\n');
+    const use = parse('src/use.ts', "export function go(): void { fetch('x'); save(); }\nimport { fetch, save } from './net';\n");
+    const renamed = parse('src/renamed.ts', "import { save as log } from './net';\nexport function viaAlias(): void { log(); }\n");
+    const global = parse('src/global.ts', "export function viaGlobal(): void { fetch('x'); }\n");
+    const edges = resolveEdges([use, renamed, global, net]).filter(e => e.predicate === 'CALLS');
+
+    expect(edges.filter(e => e.srcName === 'go').map(e => e.dstQualifiedKey).sort()).toEqual(['fetch', 'save']);
+    expect(edges).toContainEqual(expect.objectContaining({ srcName: 'viaAlias', dstFilePath: net.filePath, dstQualifiedKey: 'save' }));
+    expect(edges.filter(e => e.srcName === 'viaGlobal')).toEqual([]);
+    expect(sameFileCalls(parse('src/same.ts', 'function debug(): void {}\nfunction plain(): void {}\nexport function local(): void { debug(); plain(); }\n')))
+      .toEqual(['local -> debug', 'local -> plain']);
+  });
+
+  it('Python: an imported or defined name resolves; an unbound one stays a builtin', () => {
+    const net = parse('pkg/net.py', 'def filter(x):\n    return x\n');
+    const use = parse('pkg/use.py', 'def go():\n    filter(1)\n    len([])\n\nfrom .net import filter\n');
+    const global = parse('pkg/plain.py', 'def plain():\n    filter(1)\n');
+    const edges = resolveEdges([use, global, net]).filter(e => e.predicate === 'CALLS');
+
+    expect(edges).toEqual([expect.objectContaining({ srcName: 'go', dstFilePath: net.filePath, dstQualifiedKey: 'filter' })]);
+    expect(sameFileCalls(parse('pkg/same.py', 'def open():\n    pass\n\ndef local():\n    open()\n'))).toEqual(['local -> open']);
+  });
+
+  it('JS/TS: a member call with a bound builtin name is not that binding', () => {
+    const logger = parse('src/logger.ts', 'export function log(m: string): void {}\n');
+    const use = parse('src/use.ts', "import { log } from './logger';\nexport function one(): void { log('x'); }\nexport function two(): void { console.log('y'); }\n");
+    const edges = resolveEdges([use, logger]).filter(e => e.predicate === 'CALLS');
+
+    expect(edges.filter(e => e.srcName === 'one')).toEqual([expect.objectContaining({ dstFilePath: logger.filePath, dstQualifiedKey: 'log' })]);
+    expect(edges.filter(e => e.srcName === 'two')).toEqual([]);
+    expect(sameFileCalls(parse('src/self.ts', 'export function log(m: string): void { console.log(m); }\n'))).toEqual([]);
+  });
+
+  it('Python: an attribute call with a bound builtin name is not that binding', () => {
+    expect(sameFileCalls(parse('pkg/gz.py', 'import gzip\n\ndef open(p):\n    return gzip.open(p)\n'))).toEqual([]);
+  });
+
+  it('JS/TS: a method calling the builtin it is named after does not call itself', () => {
+    expect(sameFileCalls(parse('src/client.ts', 'export class Client {\n  async fetch(url: string) { return fetch(url); }\n}\n'))).toEqual([]);
+  });
+});

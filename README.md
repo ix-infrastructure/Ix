@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.ix-infra.com/ix">Website</a> ·
+  <a href="https://ix-infra.com/">Website</a> ·
   <a href="https://discord.gg/ncEYVHVqZ8">Discord</a> ·
   <a href="https://github.com/sponsors/ix-infrastructure">Sponsor</a>
 </p>
@@ -214,11 +214,14 @@ Pre-built CLI packages are published for Apple Silicon macOS, Linux (x86-64 and
 arm64) and Windows x86-64.
 
 **Intel Macs** have no pre-built package. Install with Homebrew, which builds from
-source:
+source. Homebrew does not install Docker, so have Docker Desktop running before
+`ix docker start`:
 
 ```bash
 brew tap ix-infrastructure/ix https://github.com/ix-infrastructure/Ix
 brew install ix
+ix docker start   # starts the backend
+ix upgrade        # once, to fetch the graph visualizer that `ix view` opens
 ```
 
 For the full list, including the endpoints the installer reaches and the
@@ -348,7 +351,7 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for
 setup, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 <p align="center">
-  <a href="https://www.ix-infra.com/ix">Website</a> ·
+  <a href="https://ix-infra.com/">Website</a> ·
   <a href="https://discord.gg/ncEYVHVqZ8">Discord</a> ·
   <a href="https://github.com/sponsors/ix-infrastructure">Sponsor</a>
 </p>

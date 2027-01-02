@@ -1,0 +1,7 @@
+# Fingerprints of reviewed false positives. The scan on a
+# push to main covers every fetched branch, so a finding on an unmerged branch
+# fails it there. A PR is scanned for its own commits only.
+#
+# Made-up test fixture (`const SECRET = "SECRET..."`) on the branch of #1213,
+# not a credential.
+9df68604f50dde37963d73613bec69677998e29a:ix-cli/src/cli/__tests__/cost-audit.test.ts:generic-api-key:26
