@@ -422,6 +422,12 @@ export interface FileParseResult {
   configEntriesCapped?: true;
   receiverFactories?: Array<[string, string]>;
   receiverHeritage?: Array<[string, string]>;
+  /**
+   * PHP: sorted `Container.name` keys of abstract methods. The inherited
+   * member walk takes one only when no other type in the chain declares the
+   * member. Absent when the file has none.
+   */
+  phpAbstractMembers?: string[];
   receiverPackage?: string;
   /**
    * Java: `${srcIdentityKey ?? srcName}\0${dstName}` of each CALLS relationship
@@ -4194,6 +4200,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
     const declaredTypeMap = new Map<string, Map<string, string>>();
     // PHP heritage as [lookup rank, class, parent as written], for the inherited member walk.
     const phpHeritage: Array<[number, string, string]> = [];
+    const phpAbstractMembers = new Set<string>();
     // Import aliases keyed by the in-file alias name (Go explicit aliases, etc.).
     const importAliases: Record<string, string> = {};
     // JS/TS named/default import bindings (local → public symbol) for cross-repo
@@ -4498,6 +4505,12 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
           classRanges.push({ name, start: lineStart, end: lineEnd });
         }
         if (!effectiveContainer && isBareMemberDefinition(defNode, kind)) bareMembers.add(name);
+        if (
+          language === SupportedLanguages.PHP && effectiveContainer && defNode.type === 'method_declaration' &&
+          defNode.namedChildren.some((c: any) => c.type === 'abstract_modifier')
+        ) {
+          phpAbstractMembers.add(`${effectiveContainer}.${name}`);
+        }
 
         // A Java constructor is named after its class, which `findEnclosing`
         // leaves out, so it has no container: the first one shares the class's
@@ -5374,6 +5387,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
       ...(phpHeritage.length
         ? { receiverHeritage: phpHeritage.sort((a, b) => a[0] - b[0]).map(([, child, parent]): [string, string] => [child, parent]) }
         : {}),
+      ...(phpAbstractMembers.size ? { phpAbstractMembers: [...phpAbstractMembers].sort() } : {}),
       ...(receiverFacts?.package ? { receiverPackage: receiverFacts.package } : {}),
       ...(receiverTypedCalls.length ? { receiverTypedCalls } : {}),
       ...(javaOverloads.length ? { overloads: javaOverloads } : {}),
@@ -5541,6 +5555,7 @@ export function summarizeParseResult(r: FileParseResult): FileSummary {
     ...(phpTypes ? { phpTypes } : {}),
     ...(r.receiverFactories ? { receiverFactories: r.receiverFactories } : {}),
     ...(r.receiverHeritage ? { receiverHeritage: r.receiverHeritage } : {}),
+    ...(r.phpAbstractMembers ? { phpAbstractMembers: r.phpAbstractMembers } : {}),
     ...(r.receiverPackage ? { receiverPackage: r.receiverPackage } : {}),
     ...(r.importAliases ? { importAliases: r.importAliases } : {}),
     ...(r.tsGlobalTypes ? { tsGlobalTypes: r.tsGlobalTypes } : {}),
@@ -7127,12 +7142,18 @@ export function resolveEdges(
     if (java || summaries.get(fp)?.language === SupportedLanguages.PHP) {
       // The nearest declaration: the superclass chain (listed first), then
       // each interface in declaration order. PHP lists a class's traits
-      // before its superclass, the order PHP itself looks a method up.
+      // before its superclass, the order PHP itself looks a method up. An
+      // abstract PHP method is only what a later parent does not implement.
+      let abstract: Array<{ fp: string; key: string }> = [];
       for (const [, parent] of parents) {
         const found = receiverMembers(fp, parent, member, nextSeen);
+        if (!java && found.length === 1 && summaries.get(found[0].fp)?.phpAbstractMembers?.includes(found[0].key)) {
+          if (!abstract.length) abstract = found;
+          continue;
+        }
         if (found.length) return found;
       }
-      return [];
+      return abstract;
     }
     const inherited = parents.flatMap(([, parent]) => receiverMembers(fp, parent, member, nextSeen));
     const unique = new Map(inherited.map(target => [`${target.fp}\0${target.key}`, target]));
