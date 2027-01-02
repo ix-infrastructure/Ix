@@ -3161,6 +3161,26 @@ function parseLatexFile(filePath: string, source: string): FileParseResult {
   return { filePath, language, entities, chunks, relationships, fileRole };
 }
 
+/** The heredocs a RUN, COPY or ADD opens, in order: `<<EOF`, `<<-EOF` (closing line may be tab-indented), `<<'EOF'`. */
+function dockerfileHeredocs(instruction: string): Array<{ name: string; stripTabs: boolean }> {
+  if (!/^\s*(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s/i.test(instruction)) return [];
+  const words = instruction.match(/(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\])+/g) ?? [];
+  return words.flatMap(word => {
+    const match = /^\d*<<(-?)([^<]+)$/.exec(word);
+    return match ? [{ name: match[2].replace(/['"\\]/g, ''), stripTabs: match[1] === '-' }] : [];
+  });
+}
+
+/** The line-continuation character: `\`, unless an `# escape=` directive at the top of the file sets a backtick. */
+function dockerfileEscape(lines: string[]): string {
+  for (const line of lines) {
+    const directive = /^\s*#\s*(syntax|check|escape)\s*=(.+)$/i.exec(line);
+    if (!directive) break;
+    if (directive[1].toLowerCase() === 'escape') return directive[2].trim() === '`' ? '`' : '\\';
+  }
+  return '\\';
+}
+
 function parseDockerfileFile(filePath: string, source: string): FileParseResult {
   const language = SupportedLanguages.Dockerfile;
   const fileName = nodePath.basename(filePath);
@@ -3174,6 +3194,7 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
   const lines = source.split(/\r?\n/);
   const lineStarts = computeLineStarts(source);
   const stageNames: string[] = [];
+  const escape = dockerfileEscape(lines);
   let pending = '';
   let logicalStartLine = 1;
 
@@ -3200,7 +3221,7 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
     });
   };
 
-  const addInstruction = (instructionLine: string, lineStart: number, lineEnd: number) => {
+  const addInstruction = (instructionLine: string, lineStart: number, lineEnd: number, heredocBody = '') => {
     const trimmed = instructionLine.trim();
     if (!trimmed || trimmed.startsWith('#')) return;
 
@@ -3272,7 +3293,7 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
       dstName: entityName,
       predicate: 'CONTAINS',
     });
-    pushChunk(entityName, 'docker_instruction', lineStart, lineEnd, startByte, endByte, instructionLine, scope);
+    pushChunk(entityName, 'docker_instruction', lineStart, lineEnd, startByte, endByte, instructionLine + heredocBody, scope);
 
     if (keyword === 'COPY') {
       const fromFlag = /--from=([^\s]+)/i.exec(argument)?.[1];
@@ -3288,16 +3309,30 @@ function parseDockerfileFile(filePath: string, source: string): FileParseResult 
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    // Docker drops comment lines, and blank lines in a continuation, before it joins the lines.
+    if (line.trimStart().startsWith('#') || (pending && !line.trim())) continue;
     const trimmedEnd = line.trimEnd();
     const lineContent = pending ? `${pending}\n${line}` : line;
     if (!pending) logicalStartLine = index + 1;
 
-    if (trimmedEnd.endsWith('\\')) {
-      pending = lineContent.slice(0, lineContent.lastIndexOf('\\')).trimEnd();
+    // A doubled escape character is a literal one, not a continuation.
+    if (trimmedEnd.endsWith(escape) && !trimmedEnd.endsWith(escape + escape)) {
+      pending = lineContent.slice(0, lineContent.lastIndexOf(escape)).trimEnd();
       continue;
     }
 
-    addInstruction(lineContent, logicalStartLine, index + 1);
+    // A heredoc body belongs to the instruction that opens it, up to the closing line.
+    let last = index;
+    for (const { name, stripTabs } of dockerfileHeredocs(lineContent)) {
+      let close = last + 1;
+      while (close < lines.length && (stripTabs ? lines[close].replace(/^\t+/, '') : lines[close]) !== name) close++;
+      if (close === lines.length) break;
+      last = close;
+    }
+
+    const heredocBody = lines.slice(index + 1, last + 1).map(text => `\n${text}`).join('');
+    addInstruction(lineContent, logicalStartLine, last + 1, heredocBody);
+    index = last;
     pending = '';
   }
 
