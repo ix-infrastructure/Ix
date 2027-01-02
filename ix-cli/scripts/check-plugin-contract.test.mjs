@@ -1,7 +1,7 @@
 // Copyright 2026 Ix Infrastructure Inc.
 
 import { describe, expect, it } from "vitest";
-import { check, checkField, checkMcp, definedHelpers, fieldReads, jsonInvocations, mcpReferences, textInvocations } from "./check-plugin-contract.mjs";
+import { check, checkField, checkMcp, definedHelpers, fieldReads, jsonInvocations, mcpReferences, shellCommandInvocations, textInvocations } from "./check-plugin-contract.mjs";
 
 const surface = new Map([
   ["map", { flags: new Set(["--remap", "--silent"]), subcommands: new Set() }],
@@ -316,5 +316,71 @@ describe("MCP tool and result names in skill text", () => {
     const json = JSON.stringify({ prompt: "Use `ix_impact` and read `data.risk`." });
     expect(mcpReferences(json, ".json").map((ref) => checkMcp(ref, fields.mcp)).filter(Boolean))
       .toEqual(['"ix_impact" returns `--format llm` records, not JSON: it has no field "data.risk"']);
+  });
+});
+
+describe("shell script invocations", () => {
+  it("catches unknown commands and flags in .sh hooks and wrappers", () => {
+    const sh = [
+      "# ix map --comment-ignored",
+      'ix_log "SKIP ix map --prose-ignored"',
+      'if command -v ix >/dev/null 2>&1; then',
+      '  out=$(ix_run_bounded "${IX_TIMEOUT:-6}" ix map --nope 2>/dev/null)',
+      '  "$IX" map --silent',
+      '  setsid ix map "$ROOT" --silent </dev/null >/dev/null 2>&1 &',
+      '  ix_log_command ix map --bad-flag',
+      "fi",
+    ].join("\n");
+    const invs = shellCommandInvocations(sh, ".sh");
+    expect(invs.map((i) => ({ argv: i.argv, line: i.line }))).toEqual([
+      { argv: ["map", "--nope"], line: 4 },
+      { argv: ["map", "--silent"], line: 5 },
+      { argv: ["map", "$ROOT", "--silent"], line: 6 },
+      { argv: ["map", "--bad-flag"], line: 7 },
+    ]);
+    expect(invs.map((i) => check(i.argv, surface))).toEqual([
+      '"map" has no --nope',
+      null,
+      null,
+      '"map" has no --bad-flag',
+    ]);
+  });
+
+  it("handles line continuations and skips heredoc bodies in .sh", () => {
+    const sh = [
+      "cat <<'EOF'",
+      "ix map --inside-heredoc",
+      "EOF",
+      "ix map \\",
+      "  --nope",
+    ].join("\n");
+    const invs = shellCommandInvocations(sh, ".sh");
+    expect(invs.map((i) => ({ argv: i.argv, line: i.line }))).toEqual([
+      { argv: ["map", "--nope"], line: 4 },
+    ]);
+    expect(check(invs[0].argv, surface)).toBe('"map" has no --nope');
+  });
+
+  it("scans .ps1 and .cmd scripts for ix invocations", () => {
+    const ps1 = [
+      "<#",
+      "  ix map --inside-block-comment",
+      "#>",
+      "# ix map --comment",
+      '& $IX_BIN map --nope',
+      'ix map `',
+      "  --silent",
+    ].join("\n");
+    const psInvs = shellCommandInvocations(ps1, ".ps1");
+    expect(psInvs.map((i) => check(i.argv, surface))).toEqual(['"map" has no --nope', null]);
+
+    const cmd = [
+      "REM ix map --comment",
+      ":: ix map --also-comment",
+      "@call \"%IX%\" map --nope",
+      "ix map --silent",
+    ].join("\n");
+    const cmdInvs = shellCommandInvocations(cmd, ".cmd");
+    expect(cmdInvs.map((i) => check(i.argv, surface))).toEqual(['"map" has no --nope', null]);
   });
 });
