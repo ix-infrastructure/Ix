@@ -270,6 +270,12 @@ export interface ParsedRelationship {
   /** PHP namespace import category. Absent for all other languages. */
   importKind?: 'type' | 'function' | 'const';
   /**
+   * PHP files with several namespace blocks: the lower-cased namespace that
+   * contains this import. The empty string is the global namespace. Absent on
+   * every other import, which applies to the whole file.
+   */
+  importScope?: string;
+  /**
    * PHP aliases need binding metadata before exact FQCN resolution is safe.
    * Python `import a.b as m`: the module resolves by full path only, never by
    * the stem fallback (`import torch.nn as nn` must not bind a local nn.py).
@@ -4752,6 +4758,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
             predicate: 'IMPORTS',
             importRaw,
             ...(importKind ? { importKind } : {}),
+            ...(phpNamespaces.blocks > 1 ? { importScope: trimPhpNamespace(phpNamespaceForNode(clause.node, phpNamespaces.spans)).toLowerCase() } : {}),
             ...(importLocal ? { importAliased: true, importLocal } : {}),
           });
         }
@@ -4823,6 +4830,7 @@ export function parseFile(filePath: string, source: string, opts: ParseFileOptio
             predicate: 'IMPORTS',
             importRaw,
             ...(importKind ? { importKind } : {}),
+            ...(language === SupportedLanguages.PHP && phpNamespaces.blocks > 1 ? { importScope: trimPhpNamespace(phpNamespaceForNode(importNode ?? importSource.node, phpNamespaces.spans)).toLowerCase() } : {}),
             ...(phpImportAliased || (language === SupportedLanguages.Python && importAlias) ? { importAliased: true } : {}),
             ...(phpImportLocal ? { importLocal: phpImportLocal } : {}),
           });
@@ -5519,6 +5527,7 @@ export function summarizeParseResult(r: FileParseResult): FileSummary {
         dstName: rel.dstName,
         ...(typeof rel.importRaw === 'string' ? { importRaw: rel.importRaw } : {}),
         ...(rel.importKind ? { importKind: rel.importKind } : {}),
+        ...(typeof rel.importScope === 'string' ? { importScope: rel.importScope } : {}),
         ...(rel.importVia ? { importVia: rel.importVia } : {}),
         ...(rel.importAliased ? { importAliased: true } : {}),
         ...(rel.importLocal ? { importLocal: rel.importLocal } : {}),
@@ -6967,9 +6976,10 @@ export function resolveEdges(
    * file declares, one a `use` imports, else the same name in this file's
    * namespace. `\App\Base` names itself. A name the repo does not define (a
    * framework base class) has no provider. Neither does a name this cannot
-   * place, which is a relative `Models\Base`, any name in a file with several
-   * namespaces, or an unbound name in a file whose summary has an alias but not
-   * the name it binds (written before importLocal), since it may be that alias.
+   * place, which is a relative `Models\Base`, any name in a file whose types
+   * span several namespaces, or an unbound name in a file whose summary has an
+   * alias but not the name it binds (written before importLocal), since it may
+   * be that alias.
    */
   function phpReceiverProviders(context: string, summary: FileSummary | undefined, rawType: string): Array<{ fp: string; type: string }> {
     const typesOf = (fqcn: string) => (phpFqcnToTypes.get(fqcn.toLowerCase()) ?? []).map(entry => ({ fp: entry.filePath, type: entry.typeName }));
@@ -6978,12 +6988,14 @@ export function resolveEdges(
     const local = rawType.toLowerCase();
     const declared = (summary.phpTypes ?? []).filter(([, name]) => name.toLowerCase() === local);
     if (declared.length) return [{ fp: context, type: declared[0][1] }];
-    if ((summary.phpNamespaceBlocks ?? 0) > 1) return [];
     const namespaces = new Set((summary.phpTypes ?? []).map(([fqcn]) => fqcn.slice(0, Math.max(0, fqcn.lastIndexOf('\\')))));
     // A file that declares no type is only ever the calling file.
     const namespace = namespaces.size === 1 ? [...namespaces][0] : namespaces.size === 0 ? phpCallerNamespace.get(context) : undefined;
     if (namespace === undefined) return [];
-    const classImports = summary.imports.filter(i => i.importKind !== 'function' && i.importKind !== 'const');
+    const multiNamespace = (summary.phpNamespaceBlocks ?? 0) > 1;
+    const classImports = summary.imports.filter(i =>
+      i.importKind !== 'function' && i.importKind !== 'const'
+      && (!multiNamespace || i.importScope === namespace));
     const imported = classImports.filter(i => typeof i.importRaw === 'string')
       .map(i => ({ fqcn: trimPhpNamespace(i.importRaw).toLowerCase(), alias: i.importLocal?.toLowerCase(), aliased: i.importAliased }))
       .filter(i => (i.aliased ? i.alias : i.fqcn.split('\\').pop()) === local)

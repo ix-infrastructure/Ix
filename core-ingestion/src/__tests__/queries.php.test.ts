@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { parseFile } from '../index.js';
+import { parseFile, summarizeParseResult } from '../index.js';
 
 describe('PHP queries', () => {
   it('normalizes namespace imports to the imported class name', () => {
@@ -268,6 +268,29 @@ use Vendor\\Contracts\\{DomainService as DS, Repo};
         importRaw: 'App\\Models\\RealClass',
       },
     ]);
+  });
+
+  it.each([
+    ['braced',
+      ['<?php', 'namespace App { use X\\Base; use Y\\{Other}; }', 'namespace { use Z\\GlobalOne; use W\\{GlobalTwo}; }'].join('\n'),
+      ''],
+    ['unbraced',
+      ['<?php', 'namespace App;', 'use X\\Base; use Y\\{Other};', 'namespace OtherApp;', 'use Z\\GlobalOne; use W\\{GlobalTwo};'].join('\n'),
+      'otherapp'],
+  ])('records each PHP import namespace in a file with several %s blocks', (_, source, secondScope) => {
+    const result = parseFile('/repo/Imports.php', source);
+    expect(result).not.toBeNull();
+    const expected = [
+      ['Base', 'app'],
+      ['Other', 'app'],
+      ['GlobalOne', secondScope],
+      ['GlobalTwo', secondScope],
+    ];
+    const scopes = (items: Array<{ dstName: string; importScope?: string }>) =>
+      items.map(i => [i.dstName, i.importScope]);
+    expect(scopes(result!.relationships.filter(r => r.predicate === 'IMPORTS'))).toEqual(expected);
+    const stored = JSON.parse(JSON.stringify(summarizeParseResult(result!)));
+    expect(scopes(stored.imports)).toEqual(expected);
   });
 
   it('resolves calls through typed properties and method parameters', () => {

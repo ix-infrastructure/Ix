@@ -247,8 +247,17 @@ describe('dependents (IN-11)', () => {
     expect(changedNames(mid([plain]), mid([{ ...plain, importAliased: true }]))).toEqual(new Set(['Mid']));
     expect(changedNames(mid([plain]), mid([{ ...plain, importKind: 'function' }]))).toEqual(new Set(['Mid']));
     const singleNs = summary('Mid.php', { language: SupportedLanguages.PHP, receiverHeritage: [['Mid', 'Base']], imports: [plain] });
-    const multiNs = summary('Mid.php', { language: SupportedLanguages.PHP, receiverHeritage: [['Mid', 'Base']], imports: [plain], phpNamespaceBlocks: 2 });
-    expect(changedNames(singleNs, multiNs)).toEqual(new Set(['Mid']));
+    const scoped = (importScope: string) => summary('Mid.php', {
+      language: SupportedLanguages.PHP,
+      receiverHeritage: [['Mid', 'Base']],
+      imports: [{ ...plain, importScope }],
+      phpNamespaceBlocks: 2,
+    });
+    expect(changedNames(singleNs, scoped('app'))).toEqual(new Set(['Mid']));
+    expect(changedNames(scoped('app'), scoped('other'))).toEqual(new Set(['Mid']));
+    expect(changedNames(scoped('app'), scoped(''))).toEqual(new Set(['Mid']));
+    expect(changedNames(singleNs, scoped(''))).toEqual(new Set(['Mid']));
+    expect(changedNames(scoped(''), scoped(''))).toEqual(new Set());
   });
 
   it('changes no names when the signature is the same, and the symmetric difference otherwise', () => {

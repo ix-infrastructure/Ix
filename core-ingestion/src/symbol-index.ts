@@ -29,7 +29,7 @@ export interface FileSummary {
    */
   exportPublicNames?: Array<[string, string, string?]>;
   /** The file's IMPORTS relationships, as the import resolver reads them. */
-  imports: Array<{ dstName: string; importRaw?: string; importKind?: 'type' | 'function' | 'const'; importVia?: string; importAliased?: boolean; importLocal?: string }>;
+  imports: Array<{ dstName: string; importRaw?: string; importKind?: 'type' | 'function' | 'const'; importScope?: string; importVia?: string; importAliased?: boolean; importLocal?: string }>;
   /** `[fqcn, typeName]` for unambiguous PHP types. */
   phpTypes?: Array<[string, string]>;
   /** PHP: number of `namespace` declarations when the file has more than one. */
@@ -73,7 +73,7 @@ export interface FileSummary {
 
 /** The fields of a summary other files bind to: what `summaryBindings` reads. */
 type BindingFields = Pick<FileSummary,
-  'language' | 'qkeys' | 'exportPublicNames' | 'imports' | 'phpTypes' | 'phpNamespaceBlocks' | 'receiverFactories' |
+  'language' | 'qkeys' | 'exportPublicNames' | 'imports' | 'phpTypes' | 'receiverFactories' |
   'receiverHeritage' | 'phpAbstractMembers' | 'receiverPackage' | 'importAliases' | 'tsGlobalTypes' | 'overloads' |
   'bareMembers' | 'propertyReferences'>;
 
@@ -117,7 +117,7 @@ export function summaryBindings(s: Partial<BindingFields> | undefined): Map<stri
   }
   if (s.receiverHeritage?.length) {
     const imports = s.language === SupportedLanguages.PHP
-      ? phpHeritageImportsKey(s.imports, s.phpNamespaceBlocks)
+      ? phpHeritageImportsKey(s.imports)
       : heritageImportsKey(s.imports);
     for (const [name, base] of s.receiverHeritage) out.set(`h\0${pkg}\0${name}\0${base}\0${imports}`, [name]);
   }
@@ -180,13 +180,11 @@ export function heritageImportsKey(imports: Array<{ dstName: string }> | undefin
  * path counts, and so does the name an alias binds it to.
  */
 function phpHeritageImportsKey(
-  imports: Array<{ dstName: string; importRaw?: string; importKind?: 'type' | 'function' | 'const'; importAliased?: boolean; importLocal?: string }> | undefined,
-  phpNamespaceBlocks?: number,
+  imports: Array<{ dstName: string; importRaw?: string; importKind?: 'type' | 'function' | 'const'; importScope?: string; importAliased?: boolean; importLocal?: string }> | undefined,
 ): string {
-  if ((phpNamespaceBlocks ?? 0) > 1) return '\x01multi-namespace';
   const keys = (imports ?? [])
     .filter(i => i.importKind !== 'function' && i.importKind !== 'const')
-    .map(i => `${i.importRaw ?? i.dstName}${i.importAliased ? ` as ${i.importLocal ?? ''}` : ''}`);
+    .map(i => `${i.importRaw ?? i.dstName}${i.importAliased ? ` as ${i.importLocal ?? ''}` : ''}${typeof i.importScope === 'string' ? ` in namespace ${i.importScope}` : ''}`);
   return [...new Set(keys)].sort().join('\0');
 }
 
