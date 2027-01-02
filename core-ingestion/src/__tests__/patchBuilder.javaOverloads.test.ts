@@ -149,6 +149,24 @@ describe('Java overloads: one node each (#1139)', () => {
     ]);
   });
 
+  it('attaches each static use of a class to the overload that makes it (#1137)', () => {
+    const USES = `package demo;
+
+public class Uses {
+    void run(String s) { First.one(s); }
+    void run(int i) { Object o = First.one("x"); int n = Second.MAX; }
+    void run(long l) { Runnable r = Third::three; Third t = null; }
+}
+`;
+    const path = 'src/main/java/demo/Uses.java';
+    const ops = patchesOf([parse(path, USES), ...demoRepo()]).get(path)!;
+    const referenced = (key: string): string[] => edgesFrom(ops, symbolNodeId(WS, path, key), 'REFERENCES').map(e => e.dst!).sort();
+    const cls = (name: string): string => symbolNodeId(WS, `src/main/java/demo/${name}.java`, name);
+    expect(referenced('Uses.run')).toEqual([cls('First')]);
+    expect(referenced('Uses.run(int)')).toEqual([cls('First'), cls('Second')].sort());
+    expect(referenced('Uses.run(long)')).toEqual([cls('Third')]);
+  });
+
   it('attaches each call claim to the overload that makes the call', () => {
     // A claim's value is the callee as the call's own relationship names it.
     expect(handles.map(n => claims(over, n.id!, 'calls'))).toEqual([['one'], ['two'], ['three']]);
@@ -281,7 +299,8 @@ public class Calls {
 
   it('attaches each overload\'s type references to it', () => {
     expect(runs.map(n => claims(ops, n.id!, 'references'))).toEqual([['Alpha'], ['Beta'], ['Alpha', 'Beta']]);
-    const refs = results[0].relationships.filter(r => r.predicate === 'REFERENCES');
+    // Without the static uses of `Helper`, which have a test of their own above.
+    const refs = results[0].relationships.filter(r => r.predicate === 'REFERENCES' && !r.receiverOnly);
     expect(refs.map(r => [r.srcName, r.srcIdentityKey, r.dstName])).toEqual([
       ['Calls.run', undefined, 'Alpha'],
       ['Calls.run', 'Calls.run(Beta)', 'Beta'],
