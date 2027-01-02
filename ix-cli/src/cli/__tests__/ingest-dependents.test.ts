@@ -26,7 +26,7 @@ vi.mock("node:os", async (importOriginal) => {
  */
 type Files = Record<string, string | null>;
 /** Files to write, and patch-source substrings the backend refuses during this map. */
-type Step = Files | { files: Files; poison: string[] };
+type Step = Files | { files?: Files; poison?: string[]; scope?: string };
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "IX_ENDPOINT", "IX_LOCK_DIR", "IX_HOME", "IX_DEBUG"] as const;
 
@@ -44,12 +44,12 @@ async function liveVsFresh(steps: Step[], predicate: string): Promise<{ live: st
     mkdirSync(home);
     return [backend, home, await backend.start()];
   };
-  const map = (home: string, endpoint: string) => {
+  const map = (home: string, endpoint: string, scope?: string) => {
     process.env.HOME = home;
     process.env.USERPROFILE = home;
     process.env.IX_ENDPOINT = endpoint;
     process.env.IX_LOCK_DIR = join(home, "locks");
-    return ingestFiles(repo, { recursive: true, format: "json", printSummary: false, suppressOutput: true, mapMode: true });
+    return ingestFiles(scope ? join(repo, scope) : repo, { recursive: true, format: "json", printSummary: false, suppressOutput: true, mapMode: true });
   };
   const edges = (backend: FakeBackend): string[] =>
     backend.graphSignature().edges
@@ -65,6 +65,7 @@ async function liveVsFresh(steps: Step[], predicate: string): Promise<{ live: st
     for (const step of steps) {
       const files = "files" in step && typeof step.files === "object" ? (step.files as Files) : (step as Files);
       backend.poison = "poison" in step && Array.isArray(step.poison) ? step.poison : [];
+      const scope = "scope" in step && typeof step.scope === "string" ? step.scope : undefined;
       for (const [p, text] of Object.entries(files)) {
         const abs = join(repo, p);
         if (text === null) rmSync(abs);
@@ -74,7 +75,7 @@ async function liveVsFresh(steps: Step[], predicate: string): Promise<{ live: st
         }
       }
       execFileSync("git", ["add", "-A"], { cwd: repo, stdio: "ignore" });
-      await map(home, endpoint);
+      await map(home, endpoint, scope);
     }
     backend.poison = [];
     const [freshBackend, freshHome, freshEndpoint] = await start();
@@ -147,6 +148,30 @@ describe("dependents re-bind when a name's target changes (IN-11)", () => {
       "CALLS",
     );
     expect(fresh.map((e) => e.split(" ").slice(0, 3).join(" "))).toEqual(["go[function] -> foo[function]"]);
+    expect(live).toEqual(fresh);
+  });
+
+  it("a scoped ingest keeps out-of-scope dependents pending for the next full map", async () => {
+    const { live, fresh } = await liveVsFresh(
+      [
+        {
+          "packages/core/client.ts": "export function createClient(): number { return 1; }\n",
+          "packages/core/other.ts": "export function other(): number { return 2; }\n",
+          "packages/core/index.ts": "export * from './client';\nexport * from './other';\n",
+          "tools/script.ts": "import { createClient } from '../packages/core';\nexport function run(): number { return createClient(); }\n",
+        },
+        {
+          files: {
+            "packages/core/client.ts": "export {};\n",
+            "packages/core/other.ts": "export function other(): number { return 2; }\nexport function createClient(): number { return 1; }\n",
+          },
+          scope: "packages/core",
+        },
+        {},
+      ],
+      "CALLS",
+    );
+    expect(fresh.map((e) => e.split(" ").slice(0, 3).join(" "))).toEqual(["run[function] -> createClient[function]"]);
     expect(live).toEqual(fresh);
   });
 

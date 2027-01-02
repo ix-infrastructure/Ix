@@ -5190,11 +5190,12 @@ export async function ingestFiles(
       const exclude = new Set<string>([...summaryBeforeRun.keys(), ...deletedRel]);
       for (const rel of table.keys()) if (!absByRel.has(rel)) exclude.add(rel);
       const found = findDependents(table, names, [...pathsChanged, ...deletedRel], exclude, pathsAddedOrDeleted);
-      const dependents = [...new Set([...found, ...pendingRel.filter(rel => !exclude.has(rel))])].sort()
-        // A scoped run reads nothing outside its scope.
-        .filter(rel => inScope(absByRel.get(rel)!));
+      const dependents = [...new Set([...found, ...pendingRel.filter(rel => !exclude.has(rel))])].sort();
       // Until each lands or proves unneeded: a re-send that fails, or a file
-      // that cannot be read now, is picked up again by the next run.
+      // that cannot be read now, is picked up again by the next run. Mark
+      // every dependent, including files outside a scoped run's scope: this
+      // run reads nothing outside its scope, so the next full map must pick
+      // them up instead of leaving their edges stale.
       for (const rel of dependents) {
         const entry = table.get(rel);
         if (entry && !entry.pending) {
@@ -5202,20 +5203,22 @@ export async function ingestFiles(
           symbolTableChanges.add(rel);
         }
       }
-      if (debug && dependents.length > 0) {
-        process.stderr.write(`\n  [dependents] ${names.size} name(s) changed; re-resolving ${dependents.length} file(s)\n`);
+      // A scoped run reads nothing outside its scope.
+      const scopedDependents = dependents.filter(rel => inScope(absByRel.get(rel)!));
+      if (debug && scopedDependents.length > 0) {
+        process.stderr.write(`\n  [dependents] ${names.size} name(s) changed; re-resolving ${scopedDependents.length} file(s)\n`);
       }
-      if (dependents.length > 0) {
+      if (scopedDependents.length > 0) {
         const [ingestion, patchBuilder] = await loadIngestionModules();
         resolveEdgesFn ??= ingestion.resolveEdges;
         buildPatchFn ??= patchBuilder.buildPatchWithResolution;
         // Over the files as they are now: the changed files' new summaries in,
         // the deleted files out.
         globalIndex = await buildResolutionIndex(ingestion, new Set(), false, true);
-        const reread = await Promise.all(dependents.map(async rel => {
+        const reread = await Promise.all(scopedDependents.map(async rel => {
           const bytes = await fs.promises.readFile(absByRel.get(rel)!).catch(() => null);
           if (!bytes || bytes.length === 0 || bytes.length > MAX_FILE_BYTES) return null;
-          const parsed = await ensureParsePool(dependents.length).parse(rel, bytes.toString('utf-8'), false).catch(() => null);
+          const parsed = await ensureParsePool(scopedDependents.length).parse(rel, bytes.toString('utf-8'), false).catch(() => null);
           return parsed ? { filePath: rel, parsed, hash: sha256(bytes), previousHash: undefined } as ParsedFile : null;
         }));
         const batch = reread.filter((f): f is ParsedFile => f !== null);
