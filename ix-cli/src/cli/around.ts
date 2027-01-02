@@ -54,6 +54,7 @@ export interface FileDef {
   topLevel: boolean;
   /** The class (or other container) holding it, when it is not top-level. */
   container?: string;
+  containerId?: string;
 }
 
 /** A definition placed on a text: where it is in those lines now. */
@@ -62,6 +63,7 @@ export interface PlacedDef extends FileDef {
   end: number;
   /** Whether a declaration of the name was found in the text (see `anchorSpan`). */
   anchored?: boolean;
+  containerScope?: { start: number; end: number };
 }
 
 /**
@@ -315,9 +317,66 @@ export function isTestFile(file: string): boolean {
  * began, it still does. The last definition in the file, with nothing after
  * it, is shifted.
  */
+function findContainer(d: FileDef, defs: FileDef[]): FileDef | undefined {
+  if (d.topLevel) return undefined;
+  if (d.containerId) return defs.find((o) => o.id === d.containerId);
+  if (d.container) return defs.find((o) => o.id !== d.id && o.name === d.container && o.lineStart <= d.lineStart && o.lineEnd >= d.lineEnd);
+  return undefined;
+}
+
 export function placeDefs(defs: FileDef[], lines: string[]): PlacedDef[] {
+  const parentOf = new Map<string, FileDef>();
+  const topDefs: FileDef[] = [];
+  const memberDefs: FileDef[] = [];
+  for (const d of defs) {
+    const p = findContainer(d, defs);
+    if (p) {
+      parentOf.set(d.id, p);
+      memberDefs.push(d);
+    } else {
+      topDefs.push(d);
+    }
+  }
+
   const anchored = new Map<string, { start: number; end: number; anchored: boolean }>();
-  for (const d of defs) anchored.set(d.id, anchorSpan(lines, bareName(d.name), d.lineStart, d.lineEnd));
+  for (const d of topDefs) anchored.set(d.id, anchorSpan(lines, bareName(d.name), d.lineStart, d.lineEnd));
+
+  const topByStart = [...topDefs].sort((a, b) => a.lineStart - b.lineStart);
+  const topEnd = new Map<string, number>();
+  for (const d of topDefs) {
+    const a = anchored.get(d.id)!;
+    let end = a.end;
+    const next = topByStart.find((o) => o.lineStart > d.lineEnd);
+    const nextAnchor = next ? anchored.get(next.id) : undefined;
+    if (next && nextAnchor?.anchored && a.anchored) {
+      const estimated = nextAnchor.start - (next.lineStart - d.lineEnd);
+      if (estimated >= a.start) end = estimated;
+    }
+    topEnd.set(d.id, Math.max(a.start, Math.min(end, lines.length || end)));
+  }
+
+  const containerScope = new Map<string, { start: number; end: number }>();
+  if (lines.length > 0) {
+    for (const p of topDefs) {
+      const a = anchored.get(p.id)!;
+      const nextAnchored = topByStart.find((o) => o.lineStart > p.lineEnd && anchored.get(o.id)?.anchored);
+      if (a.anchored) {
+        const end = nextAnchored ? Math.max(topEnd.get(p.id)!, anchored.get(nextAnchored.id)!.start - 1) : lines.length;
+        containerScope.set(p.id, { start: a.start, end });
+      } else {
+        const prevAnchored = [...topByStart].reverse().find((o) => o.lineEnd < p.lineStart && anchored.get(o.id)?.anchored);
+        const start = prevAnchored ? topEnd.get(prevAnchored.id)! + 1 : 1;
+        const end = nextAnchored ? anchored.get(nextAnchored.id)!.start - 1 : lines.length;
+        containerScope.set(p.id, { start, end });
+      }
+    }
+  }
+
+  for (const d of memberDefs) {
+    const p = parentOf.get(d.id)!;
+    anchored.set(d.id, anchorSpan(lines, bareName(d.name), d.lineStart, d.lineEnd, containerScope.get(p.id)));
+  }
+
   const byStart = [...defs].sort((a, b) => a.lineStart - b.lineStart);
   return defs.map((d) => {
     const a = anchored.get(d.id)!;
@@ -329,7 +388,15 @@ export function placeDefs(defs: FileDef[], lines: string[]): PlacedDef[] {
       const estimated = nextAnchor.start - gap;
       if (estimated >= a.start) end = estimated;
     }
-    return { ...d, start: a.start, end: Math.max(a.start, Math.min(end, lines.length || end)), anchored: a.anchored };
+    const p = parentOf.get(d.id);
+    const scope = p ? containerScope.get(p.id) : undefined;
+    return {
+      ...d,
+      start: a.start,
+      end: Math.max(a.start, Math.min(end, lines.length || end)),
+      anchored: a.anchored,
+      ...(scope ? { containerScope: scope } : {}),
+    };
   });
 }
 
@@ -460,10 +527,16 @@ export function classifyChange(args: {
   anchor: { start: number; end: number };
   current: { start: number; end: number; anchored?: boolean };
   declarations?: { start: number; end: number };
+  scope?: { start: number; end: number };
 }): SymbolChange {
   const bare = bareName(args.name);
   const { anchorLines, currentLines, anchor, current } = args;
-  if (current.anchored === false && countDeclarations(currentLines, bare) === 0 && !looselyDeclared(currentLines, bare)) {
+  const scopeLines = args.scope
+    ? args.scope.start <= args.scope.end
+      ? currentLines.slice(Math.max(0, args.scope.start - 1), args.scope.end)
+      : []
+    : currentLines;
+  if (current.anchored === false && countDeclarations(scopeLines, bare) === 0 && !looselyDeclared(scopeLines, bare)) {
     const before = declarationHeader(anchorLines, anchor.start);
     return { kind: "removed", ...(before ? { before: [before] } : {}) };
   }
@@ -688,12 +761,13 @@ export interface ClassifyOptions {
 
 type AroundClient = Pick<IxClient, "search" | "expand" | "workspaceSystem" | "currentRevision" | "stats"> & { endpoint?: string };
 
-function toDef(n: any, topLevel: boolean, container?: string): FileDef | undefined {
+function toDef(n: any, topLevel: boolean, container?: string, containerId?: string): FileDef | undefined {
   const loc = rowLocation(n);
   if (loc.lineStart === undefined) return undefined;
   return {
     id: n.id, name: String(n.name ?? ""), kind: String(n.kind ?? ""),
     lineStart: loc.lineStart, lineEnd: loc.lineEnd ?? loc.lineStart, topLevel, container,
+    ...(containerId ? { containerId } : {}),
   };
 }
 
@@ -709,7 +783,7 @@ export function defsFromContains(fileId: string, expansion: { nodes: any[]; edge
     if (String(n.kind).toLowerCase() === "file" || n.id === fileId) continue;
     const p = parent.get(n.id);
     const topLevel = p === undefined || p === fileId;
-    const def = toDef(n, topLevel, topLevel ? undefined : byId.get(p!)?.name);
+    const def = toDef(n, topLevel, topLevel ? undefined : byId.get(p!)?.name, topLevel ? undefined : p);
     if (def && def.name) defs.push(def);
   }
   return defs;
@@ -854,7 +928,7 @@ export async function gatherAround(client: AroundClient, req: AroundRequest): Pr
     const change = cls
       ? classifyChange({
         name: d.name, path: relPath, anchorLines: req.anchorLines, currentLines: req.currentLines ?? req.anchorLines,
-        anchor: d, current: here, declarations: decl,
+        anchor: d, current: here, declarations: decl, scope: here.containerScope,
       })
       : undefined;
     const filtered: NonNullable<AroundSymbol["filtered"]> = { belowBar: 0, touched: 0 };

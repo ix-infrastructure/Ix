@@ -161,11 +161,15 @@ function parenDepth(text: string): number {
  */
 export function anchorSpan(
   lines: string[], name: string, lineStart: number, lineEnd: number | undefined,
+  bounds?: { start: number; end: number },
 ): { start: number; end: number; anchored: boolean } {
   const end = lineEnd ?? lineStart;
+  if (bounds && bounds.start > bounds.end) return { start: lineStart, end, anchored: false };
+  const from = bounds ? Math.max(0, bounds.start - 1) : 0;
+  const to = bounds ? Math.min(lines.length, bounds.end) : lines.length;
   const def = declRe(name);
   let best = -1;
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = from; i < to; i++) {
     if (!def.test(lines[i])) continue;
     if (best < 0 || Math.abs(i + 1 - lineStart) < Math.abs(best + 1 - lineStart)) best = i;
   }
@@ -174,7 +178,9 @@ export function anchorSpan(
     return { start: lineStart + delta, end: end + delta, anchored: true };
   }
   const word = wordRe(name);
-  for (let l = lineStart; l <= Math.min(lineStart + 2, lines.length); l++) {
+  const wordFrom = bounds ? Math.max(lineStart, bounds.start) : lineStart;
+  const wordTo = Math.min(lineStart + 2, to);
+  for (let l = wordFrom; l <= wordTo; l++) {
     if (word.test(lines[l - 1] ?? "")) return { start: lineStart, end, anchored: true };
   }
   return { start: lineStart, end, anchored: false };

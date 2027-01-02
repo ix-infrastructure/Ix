@@ -266,4 +266,155 @@ describe("gatherAround with classify", () => {
     expect(renderAroundText(plain)).not.toMatch(/signature|was:|now:/);
     expect(renderAroundLlm(plain).join("\n")).not.toMatch(/change|tier/);
   });
+
+  it("classifies a removed method as removed when another class in the file declares the same method name", async () => {
+    const shapesBefore = [
+      "export class Circle {",
+      "  size = 1;",
+      "",
+      "  describe(): string {",
+      '    return "circle";',
+      "  }",
+      "}",
+      "",
+      "export class Square {",
+      "  size = 1;",
+      "",
+      "  describe(): string {",
+      '    return "square";',
+      "  }",
+      "}",
+    ];
+    const shapesAfter = [
+      "export class Circle {",
+      "  size = 1;",
+      "}",
+      "",
+      "export class Square {",
+      "  size = 1;",
+      "",
+      "  describe(): string {",
+      '    return "square";',
+      "  }",
+      "}",
+    ];
+    const reportLines = [
+      'import { Circle } from "./shapes";',
+      "",
+      "export function circleLabel(c: Circle): string {",
+      "  return c.describe();",
+      "}",
+    ];
+    writeFileSync(join(root, "src/shapes.ts"), shapesAfter.join("\n"));
+    writeFileSync(join(root, "src/report.ts"), reportLines.join("\n"));
+    const shapesFile = node("f-shapes", "file", "shapes.ts", "src/shapes.ts");
+    const circle = node("c-circle", "class", "Circle", "src/shapes.ts", [1, 7]);
+    const circleDescribe = node("m-circle-describe", "method", "describe", "src/shapes.ts", [4, 6]);
+    const square = node("c-square", "class", "Square", "src/shapes.ts", [9, 15]);
+    const squareDescribe = node("m-square-describe", "method", "describe", "src/shapes.ts", [12, 14]);
+    const circleLabel = node("d-circleLabel", "function", "circleLabel", "src/report.ts", [3, 5]);
+    const client = {
+      endpoint: "http://mock",
+      search: vi.fn(async () => [shapesFile]),
+      workspaceSystem: vi.fn(async () => ({ systemId: null })),
+      currentRevision: vi.fn(async () => ({ rev: 1 })),
+      stats: vi.fn(async () => ({})),
+      expand: vi.fn(async (id: string, opts: any) => {
+        const preds = (opts?.predicates ?? []).join(",");
+        if (id === "f-shapes" && preds === "CONTAINS") {
+          return {
+            nodes: [circle, circleDescribe, square, squareDescribe],
+            edges: [
+              { src: "f-shapes", dst: "c-circle", predicate: "CONTAINS" },
+              { src: "c-circle", dst: "m-circle-describe", predicate: "CONTAINS" },
+              { src: "f-shapes", dst: "c-square", predicate: "CONTAINS" },
+              { src: "c-square", dst: "m-square-describe", predicate: "CONTAINS" },
+            ],
+          };
+        }
+        if (id === "m-circle-describe" && preds === "CALLS,REFERENCES") {
+          return {
+            nodes: [circleLabel],
+            edges: [{ src: "d-circleLabel", dst: "m-circle-describe", predicate: "CALLS", attrs: { confidence: 0.95, tier: "type" } }],
+          };
+        }
+        return { nodes: [], edges: [] };
+      }),
+    };
+    const result = await gatherAround(client as any, {
+      relPath: "src/shapes.ts",
+      ranges: [{ start: 4, end: 6 }],
+      anchorLines: shapesBefore,
+      currentLines: shapesAfter,
+      files: new SourceFiles(root),
+      classify: { minConfidence: 0.8 },
+    });
+    const s = result.symbols.find((sym) => sym.id === "m-circle-describe");
+    expect(s?.change).toEqual({ kind: "removed", before: ["describe(): string"] });
+    expect(s?.callers.rows.map((r) => [r.path, r.line])).toEqual([["src/report.ts", 4]]);
+  });
+
+  it("classifies a removed method in the last class when an earlier class declares the same method name", async () => {
+    const shapesBefore = [
+      "export class Circle {",
+      "  describe(): string {",
+      '    return "circle";',
+      "  }",
+      "}",
+      "",
+      "export class Square {",
+      "  describe(): string {",
+      '    return "square";',
+      "  }",
+      "}",
+    ];
+    const squareDeleted = [
+      "export class Circle {",
+      "  describe(): string {",
+      '    return "circle";',
+      "  }",
+      "}",
+      "",
+      "export class Square {",
+      "}",
+    ];
+    writeFileSync(join(root, "src/shapes2.ts"), squareDeleted.join("\n"));
+    const shapesFile = node("f-shapes2", "file", "shapes2.ts", "src/shapes2.ts");
+    const circle = node("c-circle2", "class", "Circle", "src/shapes2.ts", [1, 5]);
+    const circleDescribe = node("m-circle2-describe", "method", "describe", "src/shapes2.ts", [2, 4]);
+    const square = node("c-square2", "class", "Square", "src/shapes2.ts", [7, 11]);
+    const squareDescribe = node("m-square2-describe", "method", "describe", "src/shapes2.ts", [8, 10]);
+    const client = {
+      endpoint: "http://mock",
+      search: vi.fn(async () => [shapesFile]),
+      workspaceSystem: vi.fn(async () => ({ systemId: null })),
+      currentRevision: vi.fn(async () => ({ rev: 1 })),
+      stats: vi.fn(async () => ({})),
+      expand: vi.fn(async (id: string, opts: any) => {
+        const preds = (opts?.predicates ?? []).join(",");
+        if (id === "f-shapes2" && preds === "CONTAINS") {
+          return {
+            nodes: [circle, circleDescribe, square, squareDescribe],
+            edges: [
+              { src: "f-shapes2", dst: "c-circle2", predicate: "CONTAINS" },
+              { src: "c-circle2", dst: "m-circle2-describe", predicate: "CONTAINS" },
+              { src: "f-shapes2", dst: "c-square2", predicate: "CONTAINS" },
+              { src: "c-square2", dst: "m-square2-describe", predicate: "CONTAINS" },
+            ],
+          };
+        }
+        return { nodes: [], edges: [] };
+      }),
+    };
+    const result = await gatherAround(client as any, {
+      relPath: "src/shapes2.ts",
+      ranges: [{ start: 8, end: 10 }],
+      anchorLines: shapesBefore,
+      currentLines: squareDeleted,
+      files: new SourceFiles(root),
+      classify: { minConfidence: 0.8 },
+    });
+    const s = result.symbols.find((sym) => sym.id === "m-square2-describe");
+    expect(s?.change).toEqual({ kind: "removed", before: ["describe(): string"] });
+  });
 });
