@@ -403,6 +403,43 @@ paths:
         "413":
           description: More than 1000 ids
 
+  /v1/nodes/by-file:
+    post:
+      tags: [entities]
+      summary: Fetch the live nodes of several files in one read
+      operationId: getNodesByFile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uris, workspaceId]
+              properties:
+                uris: { type: array, items: { type: string }, maxItems: 50, description: Exact source paths }
+                workspaceId: { type: string, description: One workspace; blank or "*" is refused }
+                excludeKinds: { type: array, items: { type: string } }
+      responses:
+        "200":
+          description: One entry per distinct uri, in request order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        uri: { type: string }
+                        nodes: { type: array, items: { $ref: "#/components/schemas/GraphNode" } }
+                        truncated: { type: boolean, description: The file has more nodes than were read }
+        "400":
+          description: workspaceId does not name one workspace
+        "413":
+          description: More than 50 uris
+
   /v1/resolve-prefix/{prefix}:
     get:
       tags: [entities]

@@ -35,6 +35,7 @@ describe("routeMissing", () => {
   // before the decision moved here. Changing one is a behaviour change.
   const cases: Array<[BackendFeature, number[], number[]]> = [
     ["batchNodes", [404, 405, 501], [400, 413, 500, 502, 503]],
+    ["nodesByFile", [404, 405, 501], [400, 413, 500, 502, 503]],
     ["degree", [404, 405], [400, 413, 500, 501, 503]],
     ["stitch", [404, 501], [400, 405, 500, 502, 504]],
     ["workspaceSystem", [404], [400, 405, 500, 501, 503]],
