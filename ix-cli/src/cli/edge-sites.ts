@@ -30,6 +30,8 @@ export interface EdgeSite {
   snippet: string;
   /** Further sites in the same scope, capped at {@link MAX_ALSO}. */
   also?: number[];
+  /** Number of further sites in the same scope omitted past {@link MAX_ALSO}; absent when 0. */
+  more?: number;
 }
 
 /** The entity an edge query was asked about. */
@@ -299,11 +301,13 @@ export class SourceFiles {
 function toSite(path: string, lines: string[], hits: number[]): EdgeSite | undefined {
   if (hits.length === 0) return undefined;
   const [line, ...rest] = hits;
+  const dropped = rest.length - MAX_ALSO;
   return {
     path,
     line,
     snippet: snippetAt(lines, line - 1),
     also: rest.length > 0 ? rest.slice(0, MAX_ALSO) : undefined,
+    ...(dropped > 0 ? { more: dropped } : {}),
   };
 }
 

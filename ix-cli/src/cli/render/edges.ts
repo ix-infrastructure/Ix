@@ -101,6 +101,7 @@ export function renderEdgeResultsLlm(
           ["path", ref.path], ["lines", lineSpan(ref)],
           ["site", ref.site ? refSiteLabel(ref.site, ref.path) : undefined],
           ["also", ref.site?.also?.join(",")],
+          ["more", ref.site?.more],
           ["snippet", ref.site?.snippet],
         ]), ...tag])
       : llmLine("ref", [...projectRow([["kind", ref.kind], ["id", llmShortId(ref.id)], ["resolved", false]]), ...tag]));
@@ -274,7 +275,12 @@ function printEdgeResultsText({ slice, relation, symbol, source, diagnostics, ca
         + (overloadOf(n) ? `  ${chalk.dim(`(${overloadOf(n)})`)}` : ""),
       );
       const site = n.site;
-      if (site) console.log(`      ${chalk.dim(`at ${siteLabel(site)}`)}  ${site.snippet}`);
+      if (site) {
+        const extra = site.more
+          ? `  ${chalk.dim(`(also ${site.also?.join(", ")}, +${site.more} more)`)}`
+          : "";
+        console.log(`      ${chalk.dim(`at ${siteLabel(site)}`)}  ${site.snippet}${extra}`);
+      }
     }
   }
   if (slice.truncated) console.log(chalk.dim(`  ${truncationHint(slice, relation)}`));

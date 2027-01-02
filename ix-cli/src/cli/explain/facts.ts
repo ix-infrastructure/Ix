@@ -2,7 +2,7 @@
 
 import type { IxClient } from "../../client/api.js";
 import type { EntityRef, Diagnostic } from "../format.js";
-import { relativePath } from "../format.js";
+import { EXPAND_MAX_EDGES, expandCapped, relativePath } from "../format.js";
 import { isRawId } from "../resolve.js";
 import { isFileStale } from "../stale.js";
 import { buildDependencyTree } from "../commands/depends.js";
@@ -66,6 +66,12 @@ export interface EntityFacts {
   calleeCount: number;
   dependentCount: number;
   importerCount: number;
+  /** True when the corresponding expand hit the server's edge cap (count is a lower bound). */
+  callersCapped?: boolean;
+  calleesCapped?: boolean;
+  dependentsCapped?: boolean;
+  importersCapped?: boolean;
+  membersCapped?: boolean;
 
   // Transitive downstream (via dependency tree)
   downstreamDependents: number;
@@ -788,6 +794,44 @@ export async function collectFacts(
     diagnostics.push({ code: "unresolved_call_target", message: parts.join(" ") });
   }
 
+  // Detect backend edge-cap truncation (EXPAND_MAX_EDGES) so counts are
+  // reported as lower bounds rather than exact totals.
+  const callersCapped = expandCapped(callersResult);
+  const calleesCapped = expandCapped(calleesResult);
+  const dependentsCapped = expandCapped(dependentsResult);
+  const importersCapped = expandCapped(importersResult);
+  const membersCapped = expandCapped(membersResult);
+  if (callersCapped) {
+    diagnostics.push({
+      code: "results_truncated",
+      message: `At least ${callersResult.nodes.length} callers (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    });
+  }
+  if (calleesCapped) {
+    diagnostics.push({
+      code: "results_truncated",
+      message: `At least ${calleesResult.nodes.length} callees (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    });
+  }
+  if (dependentsCapped && !callersCapped) {
+    diagnostics.push({
+      code: "results_truncated",
+      message: `At least ${uniqueDependents.length} dependents (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    });
+  }
+  if (importersCapped) {
+    diagnostics.push({
+      code: "results_truncated",
+      message: `At least ${importersResult.nodes.length} importers (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    });
+  }
+  if (membersCapped) {
+    diagnostics.push({
+      code: "results_truncated",
+      message: `At least ${membersResult.nodes.length} members (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    });
+  }
+
   // Staleness
   let stale = false;
   if (path) {
@@ -831,6 +875,11 @@ export async function collectFacts(
     calleeCount: calleesResult.nodes.length,
     dependentCount: uniqueDependents.length,
     importerCount: importersResult.nodes.length,
+    ...(callersCapped ? { callersCapped: true } : {}),
+    ...(calleesCapped ? { calleesCapped: true } : {}),
+    ...(dependentsCapped ? { dependentsCapped: true } : {}),
+    ...(importersCapped ? { importersCapped: true } : {}),
+    ...(membersCapped ? { membersCapped: true } : {}),
     downstreamDependents: downstream.nodesVisited,
     downstreamDepth: downstream.maxDepthReached,
     topCallers,

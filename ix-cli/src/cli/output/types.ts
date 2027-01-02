@@ -38,7 +38,8 @@ export type DiagnosticCode =
   | "stale_source"
   | "unfiltered_search"
   | "graph_degraded"
-  | "candidates_truncated";
+  | "candidates_truncated"
+  | "results_truncated";
 
 export interface Diagnostic {
   code: DiagnosticCode;

@@ -19,7 +19,7 @@ export type RiskCategory =
   | "shared"
   | "unknown";
 
-export type RiskLevel = "low" | "medium" | "high" | "critical";
+export type RiskLevel = "low" | "medium" | "high" | "critical" | "unknown";
 
 export interface RiskSemantics {
   category: RiskCategory;
@@ -273,6 +273,15 @@ function propagationLayerPhrase(facts: ImpactFacts): string {
   return "dependent subsystems";
 }
 
+function hasNoInboundEdges(facts: ImpactFacts): boolean {
+  return (
+    facts.callers === 0
+    && facts.directImporters === 0
+    && facts.directDependents === 0
+    && facts.memberLevelCallers === 0
+  );
+}
+
 // ── Category detection ───────────────────────────────────────────────────────
 
 function detectCategory(facts: ImpactFacts): { category: RiskCategory; reasons: string[] } {
@@ -285,6 +294,12 @@ function detectCategory(facts: ImpactFacts): { category: RiskCategory; reasons: 
   }
   if (kind === "file" && hasModelSignal(tokens) && facts.members > 0) {
     return { category: "foundation", reasons: ["model file containing type definitions"] };
+  }
+
+  // No inbound edges recorded in the graph: absence of CALLS/REFERENCES/IMPORTS
+  // edges does not prove low risk (e.g. JSX components, dynamic dispatch, text-only uses).
+  if (hasNoInboundEdges(facts)) {
+    return { category: "unknown", reasons: ["no inbound edges recorded in the graph"] };
   }
 
   // Boundary: classes/objects named *Client, *Adapter, or in client/api paths
@@ -362,6 +377,7 @@ function computeRiskLevel(facts: ImpactFacts, category: RiskCategory): RiskLevel
   if (category === "localized") return "low";
 
   // unknown
+  if (hasNoInboundEdges(facts)) return "unknown";
   if (totalDependents >= 10) return "medium";
   return "low";
 }
@@ -399,6 +415,9 @@ function buildRiskSummary(facts: ImpactFacts, category: RiskCategory, riskLevel:
     case "localized":
       return `${level} risk — localized impact with limited propagation.`;
     default:
+      if (hasNoInboundEdges(facts)) {
+        return "Unknown — no callers recorded in the graph; text search may still find uses.";
+      }
       return `${level} risk to dependent code.`;
   }
 }
@@ -480,6 +499,9 @@ function buildBehaviorAtRisk(facts: ImpactFacts, category: RiskCategory): string
       return ["Limited to immediate callers"];
 
     default:
+      if (hasNoInboundEdges(facts)) {
+        return ["No callers recorded in the graph; dynamic or non-graph references may still exist"];
+      }
       return ["Dependent code behavior"];
   }
 }
@@ -547,6 +569,10 @@ function buildNextStep(facts: ImpactFacts, category: RiskCategory): string | und
     steps = [
       ["Trace flow propagation", { action: "depends", symbol: facts.name, depth: 2 }],
       ["List every caller, with path:lines", { action: "neighbors", symbol, relation: "callers", path }],
+    ];
+  } else if (category === "unknown" && hasNoInboundEdges(facts)) {
+    steps = [
+      ["Check text matches for callers", { action: "neighbors", symbol, relation: "callers", path }],
     ];
   } else {
     return undefined;
