@@ -11,10 +11,10 @@ name: Release
 #   4. Updates the Homebrew formula with the new SHA and opens a PR
 #
 # Why native per-platform builds:
-#   node-tree-sitter 0.25 ships NO prebuilds and is compiled from source at
-#   `npm ci`. Packaging all platforms from one amd64 runner would copy a single
-#   linux-x64 core binary into every tarball, breaking the CLI on macOS, Windows
-#   and linux-arm64. Each platform must build its own native binding.
+#   Some tree-sitter grammars have no prebuild for every platform and are
+#   compiled at `npm ci` (see docs/architecture.md), and the Linux legs rebuild
+#   the tree-sitter runtime. Packaging all platforms from one amd64 runner would
+#   copy linux-x64 builds of those into every tarball.
 #
 # Note: The Scala backend (memory-layer) is built and released separately
 # from the private Ix-memory repo. Docker images are pushed to
@@ -350,6 +350,27 @@ jobs:
             if (!result) throw new Error('core-ingestion parsed nothing from the pruned tree');
             console.log('core-ingestion parses from the pruned tree');
           "
+
+      # tree-sitter's own Linux prebuilds need GLIBCXX_3.4.31 (GCC 13), so they do
+      # not load on Ubuntu 22.04, which stops at 3.4.30. Compile the runtime on
+      # Debian 11 (GCC 10) instead; node-gyp-build prefers build/ to prebuilds/.
+      # A container rather than an older runner: GitHub retires ubuntu-22.04 in
+      # April 2027. The parse in the same container fails the build if the
+      # runtime or a required grammar needs a newer libstdc++ or glibc again.
+      - name: Rebuild tree-sitter for older Linux distributions
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -i --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD/core-ingestion:/src" -w /src \
+            node:22.14-bullseye@sha256:1a956cf7ae435192dcdd18b8aba7349d649f0947795eac8b0b247b7024c60299 \
+            bash -euo pipefail <<'BUILD'
+          npm rebuild tree-sitter --build-from-source --nodedir=/usr/local
+          node --input-type=module -e "
+            const { parseFile } = await import('/src/dist/index.js');
+            if (!parseFile('smoke.ts', 'export const smoke = 1;\n')) throw new Error('core-ingestion parsed nothing');
+            console.log('core-ingestion parses on Debian 11');
+          "
+          BUILD
 
       # The compass job does not run on PR dry-runs, so the artifact is legitimately
       # absent there. continue-on-error covers only that case; a real release
