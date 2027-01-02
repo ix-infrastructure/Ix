@@ -18,10 +18,11 @@
  *
  * What it checks
  *
- * 1. Invocations (.ts .js .py and the text files): every `ix …` names a
+ * 1. Invocations (.ts .js .py .sh .bash .ps1 .cmd and the text files): every `ix …` names a
  *    registered command (scripts/dump-cli-surface.mjs) or a Pro one
  *    (src/cli/register/pro-surface.ts), with long flags that command accepts.
- *    In code, argv arrays passed to a function whose name says ix; in text,
+ *    In code, argv arrays passed to a function whose name says ix; in shell
+ *    scripts, `ix` or `"$IX"` / `"%IX%"` in command position; in text,
  *    `ix …` code spans and `ix …` lines of fenced blocks.
  *
  * 2. Output fields (.sh .bash .ts .js .py): a field a plugin reads from a
@@ -250,7 +251,198 @@ export function check(argv, surface, pro = NO_PRO) {
 
 // ── Output fields: what the plugins read from `--format json` (#994) ────────
 
-const SHELL_EXT = new Set([".sh", ".bash"]);
+const POSIX_SHELL_EXT = new Set([".sh", ".bash"]);
+const SHELL_EXT = new Set([".sh", ".bash", ".ps1", ".cmd"]);
+const SHELL_WRAPPERS = new Set(["exec", "nohup", "setsid", "time", "call", "ix_log_command"]);
+const SHELL_CONTROL = new Set(["if", "then", "elif", "else", "do", "while", "until", "!"]);
+
+function isIxBinary(token) {
+  if (!token || /\s/.test(token)) return false;
+  if (/^(?:.*[/\\])?ix(?:\.(?:exe|cmd|bat))?$/.test(token)) return true;
+  return /^(?:\$\{?IX(?:_BIN|_CLI|_CMD|_EXE|_PATH)?\}?|%IX(?:_BIN|_CLI|_CMD|_EXE|_PATH)?%)$/i.test(token);
+}
+
+function splitShellSegments(line, ext) {
+  const isPs1 = ext === ".ps1";
+  const isCmd = ext === ".cmd";
+  const segments = [];
+  let seg = [];
+  let cur = "";
+  let hasToken = false;
+  let quote = null;
+
+  const pushToken = () => {
+    if (!hasToken) return;
+    seg.push(cur);
+    cur = "";
+    hasToken = false;
+  };
+  const pushSeg = () => {
+    pushToken();
+    if (seg.length) {
+      segments.push(seg);
+      seg = [];
+    }
+  };
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && !isCmd && ((isPs1 && ch === "`") || (!isPs1 && ch === "\\")) && i + 1 < line.length) {
+        cur += line[++i];
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (!isCmd && ch === "#") break;
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (!isCmd && ((isPs1 && ch === "`") || (!isPs1 && ch === "\\")) && i + 1 < line.length) {
+      cur += line[++i];
+      hasToken = true;
+      continue;
+    }
+    if (!isCmd && ch === "$" && line[i + 1] === "(") {
+      pushSeg();
+      i++;
+      continue;
+    }
+    if (!isCmd && !isPs1 && ch === "`") {
+      pushSeg();
+      continue;
+    }
+    if (ch === "|" || ch === ";" || ch === "(" || ch === ")" || ch === "{" || ch === "}") {
+      pushSeg();
+      if (ch === "|" && line[i + 1] === "|") i++;
+      continue;
+    }
+    if (ch === "&" && line[i + 1] === "&") {
+      pushSeg();
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pushToken();
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  pushSeg();
+  return segments;
+}
+
+export function shellCommandInvocations(text, ext = ".sh") {
+  const isPs1 = ext === ".ps1";
+  const isCmd = ext === ".cmd";
+  const rawLines = text.split(/\r?\n/);
+  const found = [];
+  let heredocEnd = null;
+  let psHereEnd = null;
+  let psBlockComment = false;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    let line = rawLines[i];
+    const startLine = i + 1;
+
+    if (heredocEnd !== null) {
+      if (line.trim() === heredocEnd) heredocEnd = null;
+      continue;
+    }
+    if (psHereEnd !== null) {
+      if (line.startsWith(psHereEnd)) psHereEnd = null;
+      continue;
+    }
+    if (psBlockComment) {
+      if (line.includes("#>")) psBlockComment = false;
+      continue;
+    }
+
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (isPs1 && trimmed.startsWith("<#")) {
+      if (!trimmed.includes("#>")) psBlockComment = true;
+      continue;
+    }
+    if (!isCmd && trimmed.startsWith("#")) continue;
+    if (isCmd && /^(?:@?rem(?:\s|$)|::)/i.test(trimmed)) continue;
+
+    while (i + 1 < rawLines.length) {
+      if (!isPs1 && !isCmd && /\\$/.test(line)) {
+        line = `${line.slice(0, -1)} ${rawLines[++i].trim()}`;
+      } else if (isPs1 && /`$/.test(line)) {
+        line = `${line.slice(0, -1)} ${rawLines[++i].trim()}`;
+      } else if (isCmd && /\^$/.test(line)) {
+        line = `${line.slice(0, -1)} ${rawLines[++i].trim()}`;
+      } else {
+        break;
+      }
+    }
+
+    if (!isPs1 && !isCmd) {
+      const hd = /<<-?\s*['"]?([A-Za-z_]\w*)['"]?(?:\s|$)/.exec(line);
+      if (hd) heredocEnd = hd[1];
+    } else if (isPs1) {
+      if (/@'\s*$/.test(line)) psHereEnd = "'@";
+      else if (/@"\s*$/.test(line)) psHereEnd = '"@';
+    }
+
+    for (const seg of splitShellSegments(line, ext)) {
+      let idx = 0;
+      while (idx < seg.length) {
+        let tok = seg[idx];
+        if (isCmd && tok.startsWith("@")) tok = tok.slice(1);
+        if (!tok) { idx++; continue; }
+        if (SHELL_CONTROL.has(tok) || (isPs1 && tok === "&")) { idx++; continue; }
+        if (!isCmd && /^[A-Za-z_]\w*=/.test(tok)) { idx++; continue; }
+        if (SHELL_WRAPPERS.has(tok.toLowerCase())) { idx++; continue; }
+        if (tok === "command") {
+          idx++;
+          if (seg[idx] === "-v" || seg[idx] === "-V") { idx = seg.length; break; }
+          while (idx < seg.length && seg[idx].startsWith("-")) idx++;
+          continue;
+        }
+        if (tok === "env") {
+          idx++;
+          while (idx < seg.length && (seg[idx].startsWith("-") || /^[A-Za-z_]\w*=/.test(seg[idx]))) idx++;
+          continue;
+        }
+        if (tok === "timeout" || tok === "gtimeout") {
+          idx++;
+          while (idx < seg.length && seg[idx].startsWith("-")) {
+            if (/^-(?:k|s|-kill-after|-signal)$/.test(seg[idx])) idx += 2;
+            else idx++;
+          }
+          idx++;
+          continue;
+        }
+        if (tok === "ix_run_bounded") {
+          idx += 2;
+          continue;
+        }
+        if (isIxBinary(tok)) {
+          const argv = [];
+          for (let j = idx + 1; j < seg.length; j++) {
+            const arg = seg[j];
+            if (/^(?:\d*[<>]|&>$|\d*>&\d*$|&$)/.test(arg)) break;
+            argv.push(arg);
+          }
+          if (argv.length > 0 && !argv[0].startsWith("-")) {
+            found.push({ argv, line: startLine, snippet: line.trim().slice(0, 100) });
+          }
+        }
+        break;
+      }
+    }
+  }
+  return found;
+}
 
 /**
  * The published field lists and the MCP catalog, from the build: `acceptsField`
@@ -281,7 +473,7 @@ export function checkField(command, path, fields) {
  */
 export function fieldReads(text, file, commands) {
   const ext = extname(file);
-  if (SHELL_EXT.has(ext)) return shellReads(text, commands);
+  if (POSIX_SHELL_EXT.has(ext)) return shellReads(text, commands);
   if (ext === ".py") return codeReads(text, commands, true);
   if (CODE_EXT.has(ext)) return codeReads(text, commands, false);
   return [];
@@ -899,15 +1091,15 @@ async function main(argv) {
         if (ignores.some((ig) => where.startsWith(ig.where) && (!ig.match || snippet.includes(ig.match)))) return;
         problems.push(`${where}  ${problem}\n    ${snippet}`);
       };
-      if (!SHELL_EXT.has(ext)) {
-        const invocations = [
+      const invocations = SHELL_EXT.has(ext)
+        ? shellCommandInvocations(text, ext)
+        : [
           ...(CODE_EXT.has(ext) ? codeInvocations(text) : []),
           ...(ext === ".json" ? jsonInvocations(text) : textInvocations(text)),
         ];
-        for (const inv of invocations) {
-          counts.invocations++;
-          report(inv.line, inv.snippet, check(inv.argv, surface, pro));
-        }
+      for (const inv of invocations) {
+        counts.invocations++;
+        report(inv.line, inv.snippet, check(inv.argv, surface, pro));
       }
       for (const read of fieldReads(text, file, commands)) {
         counts.reads++;

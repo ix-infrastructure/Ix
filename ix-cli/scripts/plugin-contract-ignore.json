@@ -123,6 +123,11 @@
       "where": "ix-opencode-plugin/tools/ix-ingest.ts",
       "match": "(Ix commands/status.ts)",
       "why": "doc comment naming a source file; `.ts` is a file extension"
+    },
+    {
+      "where": "ix-claude-plugin/tests/test_hooks.sh",
+      "match": "locate AuthService --limit",
+      "why": "asserts the mock rejects the old `ix locate --limit` form like the real CLI"
     }
   ]
 }
