@@ -205,4 +205,41 @@ describe('YAML parsing', () => {
       .map((e) => [e.name, e.lineStart, e.lineEnd]);
     expect(placed).toEqual([['base', 2, 2], ['run', 3, 7], ['user', 8, 8]]);
   });
+
+  it('continues Dockerfile lines with the character that `# escape=` sets', () => {
+    const result = parseFile(
+      '/repo/Dockerfile',
+      [
+        '# syntax=docker/dockerfile:1',
+        '# escape=`',
+        'FROM mcr.microsoft.com/windows/servercore:ltsc2022 AS build',
+        'RUN curl -o app.zip `',
+        '    https://example.com/app.zip',
+        'WORKDIR C:\\out\\',
+        '',
+        'FROM mcr.microsoft.com/windows/nanoserver:ltsc2022 AS final',
+        'COPY --from=build C:\\app C:\\app',
+      ].join('\n'),
+    );
+
+    const placed = result!.entities
+      .filter((e) => e.kind.startsWith('config'))
+      .map((e) => [e.name, e.container, e.lineStart, e.lineEnd]);
+    expect(placed).toEqual([
+      ['build', undefined, 3, 3],
+      ['run', 'build', 4, 5],
+      ['workdir', 'build', 6, 6],
+      ['final', undefined, 8, 8],
+      ['copy:--from=build', 'final', 9, 9],
+    ]);
+  });
+
+  it('does not continue a Dockerfile line that ends in two backslashes', () => {
+    const result = parseFile('/repo/Dockerfile', ['FROM base AS app', 'WORKDIR C:\\\\', 'USER app'].join('\n'));
+
+    const placed = result!.entities
+      .filter((e) => e.kind.startsWith('config'))
+      .map((e) => [e.name, e.lineStart, e.lineEnd]);
+    expect(placed).toEqual([['app', 1, 1], ['workdir', 2, 2], ['user', 3, 3]]);
+  });
 });
