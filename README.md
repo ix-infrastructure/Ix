@@ -213,16 +213,37 @@ beforehand is a terminal with `curl` or `wget`.
 Pre-built CLI packages are published for Apple Silicon macOS, Linux (x86-64 and
 arm64) and Windows x86-64.
 
-**Intel Macs** have no pre-built package. Install with Homebrew, which builds from
-source. Homebrew does not install Docker, so have Docker Desktop running before
-`ix docker start`:
+**Intel Macs** have no pre-built package, so build Ix from source. Homebrew no
+longer supports Intel Macs, so `brew install ix` there first compiles Node.js and
+most of its dependencies, which is very slow. Install these instead:
+
+- Node.js 22, using the macOS installer from [nodejs.org](https://nodejs.org/en/download)
+- Docker Desktop, running
+- Xcode Command Line Tools: `xcode-select --install`
+
+Then:
 
 ```bash
-brew tap ix-infrastructure/ix https://github.com/ix-infrastructure/Ix
-brew install ix
-ix docker start   # starts the backend
-ix upgrade        # once, to fetch the graph visualizer that `ix view` opens
+TAG=$(basename "$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/ix-infrastructure/Ix/releases/latest)") &&
+rm -rf ~/ix-src &&
+git clone --depth 1 --branch "$TAG" https://github.com/ix-infrastructure/Ix ~/ix-src &&
+cd ~/ix-src/ix-cli &&
+npm ci &&
+npm version "${TAG#v}" --no-git-tag-version --allow-same-version &&
+npm run build &&
+chmod +x dist/cli/main.js &&
+sudo ln -sf ~/ix-src/ix-cli/dist/cli/main.js /usr/local/bin/ix
+
+ix docker start
+ix upgrade
 ```
+
+`ix docker start` starts the backend. `ix upgrade` is needed once, to fetch the graph
+visualizer that `ix view` opens.
+
+Keep `~/ix-src`, because `ix` runs from it. For a new release, run the same steps
+again: `ix upgrade` can't update the CLI on an Intel Mac. To remove the CLI, run
+`sudo rm /usr/local/bin/ix` and delete `~/ix-src`.
 
 For the full list, including the endpoints the installer reaches and the
 directories it creates, see [docs/prerequisites.md](./docs/prerequisites.md).
