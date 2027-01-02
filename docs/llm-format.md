@@ -555,7 +555,9 @@ on the same row already names the file. That is every `callers` and
 prints as `site=path:line`, and so does any site under `--fields` that leaves
 out `path`.
 
-`also=` lists further sites in the same scope (at most four), and `snippet=`
+`also=` lists further sites in the same scope (at most four), `more=` (present
+only when more than five sites exist in that scope) gives how many further
+sites were omitted past `also=`, and `snippet=`
 is the site's line, with up to two continuation lines of a call left open.
 The graph does not record call sites — a CALLS edge carries no line — so the
 CLI finds them in the file on disk: it re-anchors the graph's span to where the
@@ -563,7 +565,8 @@ entity is declared now (a file edited since the last ingest has moved under
 it), then prefers call syntax (`name(`, `name<T>(`, `new Name`) over a bare
 use, skipping comments and the name's own declaration. A row whose file is
 missing, outside the workspace, or has no findable use simply has no `site=`.
-`--format json` carries the same object as `site: {path, line, snippet, also}`.
+`--format json` carries the same object as `site: {path, line, snippet, also, more}`
+(`more` omitted when zero).
 
 `ix callers` on a Java method also lists the callers that reach it through a
 supertype. For a target `C.m`, it walks `C`'s superclasses and interfaces (up
@@ -823,14 +826,22 @@ diagnostic code=results_truncated message="14 callers; showing 10. Raise --limit
 `callers` and `callees` are the true totals; `shown_callers` and `shown_callees` are the rows
 printed after the `--limit` cut (the two lists share one header, so `shown`/`total` are split by list).
 `ix impact` has no `--offset`, so its truncation diagnostic carries no `next_offset=`; it points at
-`ix callers`/`ix callees` (over MCP, `ix_neighbors`), which page.
+`ix callers`/`ix callees` (over MCP, `ix_neighbors`), which page. When the backend's 1,000-edge
+cap (`EXPAND_MAX_EDGES`) was hit, the `results_truncated` diagnostic says `At least <n> ...`
+(and JSON adds `summary.callersCapped: true` / `summary.calleesCapped: true` and `diagnostics`).
+The same `results_truncated` diagnostic (and `facts.callersCapped: true` in JSON) is emitted by
+`ix explain` when an expand hits the server's edge cap. When a target has zero inbound edges in
+the graph, `ix impact` reports `risk=unknown category=unknown` ("no callers recorded in the graph")
+and suggests `ix callers` for text matches instead of `risk=low`.
 In `--format json` the same rows (`callerList`, `calleeList`, bucket `members`) carry `path`,
 `lineStart` and `lineEnd`, and a container target's JSON adds `dependentList`, its located
 importers and dependents.
 
 For a container target the `counts` record is
-`counts members=<n> importers=<n> dependents=<n> member_callers=<n> dependents_total=<n>`;
-its `dependents=` is the `CALLS`/`REFERENCES` expand alone (`summary.directDependents`).
+`counts members=<n> [members_checked=<n>] importers=<n> dependents=<n> member_callers=<n> dependents_total=<n>`;
+`members_checked=` (JSON `summary.membersChecked`) and a `diagnostic code=results_truncated` record
+appear only when the container has more than 20 members and member-level callers were read for
+the first 20 only. Its `dependents=` is the `CALLS`/`REFERENCES` expand alone (`summary.directDependents`).
 A container target's `impact` record carries its own `path=` right after `kind=`, and a
 `member` row leaves `path=` off when it is in that same file, so a file's members print the
 path once, not on every row. A member somewhere else (a class whose member lives in another

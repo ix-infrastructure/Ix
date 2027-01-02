@@ -11,7 +11,7 @@ import { EXIT_CODES_HELP } from "../outcome.js";
 import { checkGraphHealth, graphHealthJson, graphHealthLlmFields, graphHealthProse, isUnhealthy } from "../graph-health.js";
 import { bucketByHierarchy, getSystemPath, formatSystemPath, hasMapData, type BucketMember, type SystemPath } from "../hierarchy.js";
 import { inferRiskSemantics, humanizeLabel, type ImpactFacts, type RiskSemantics } from "../impact/risk-semantics.js";
-import { captureJson, lineSpan, printJson, relativePath, rowLocation, sliceEdgeResults, stripNulls, type Slice } from "../format.js";
+import { captureJson, EXPAND_MAX_EDGES, expandCapped, lineSpan, printJson, relativePath, rowLocation, sliceEdgeResults, stripNulls, type Slice } from "../format.js";
 import { currentCaller, type Relation } from "../next-step.js";
 import { llmLine, llmShortId } from "../llm.js";
 import { formatOption, kindOption, noSuggestOption, pathOption, pickOption, strictOption } from "../options.js";
@@ -255,9 +255,9 @@ function renderNextStep(risk: RiskSemantics): void {
 }
 
 function renderSupportingContext(
-  counts: Record<string, number>,
+  counts: Record<string, number | string>,
 ): void {
-  const entries = Object.entries(counts).filter(([, v]) => v > 0);
+  const entries = Object.entries(counts).filter(([, v]) => (typeof v === "number" ? v > 0 : v.length > 0));
   if (entries.length === 0) return;
   renderSection("Supporting context");
   for (const [label, value] of entries) {
@@ -369,6 +369,8 @@ export function impactTailLlm(
 
 // ── Container impact ─────────────────────────────────────────────────────────
 
+const CONTAINER_MEMBER_CALLER_LIMIT = 20;
+
 async function containerImpact(
   client: IxClient,
   target: { id: string; kind: string; name: string; resolutionMode: string; path?: string },
@@ -405,10 +407,12 @@ async function containerImpact(
     id: n.id, name: n.name || n.attrs?.name || "(unnamed)", status: String(n.attrs?.status ?? "open"), severity: String(n.attrs?.severity ?? "medium"),
   }));
 
-  // For each member (up to 20), get inbound callers
-  const membersToCheck = members.slice(0, 20);
+  // For each member (up to CONTAINER_MEMBER_CALLER_LIMIT), get inbound callers
+  const membersToCheck = members.slice(0, CONTAINER_MEMBER_CALLER_LIMIT);
+  const membersChecked = membersToCheck.length;
+  const membersTruncated = members.length > membersChecked;
   const memberCallerCounts: Array<{
-    name: string; kind: string; id: string; callerCount: number;
+    name: string; kind: string; id: string; callerCount: number; capped?: boolean;
     path?: string; lineStart?: number; lineEnd?: number;
   }> = [];
   let totalMemberCallers = 0;
@@ -427,6 +431,7 @@ async function containerImpact(
         kind: member.kind || "unknown",
         id: member.id,
         callerCount: callersResult.nodes.length,
+        capped: expandCapped(callersResult) || undefined,
         ...rowLocation(member),
       };
     } catch {
@@ -436,6 +441,7 @@ async function containerImpact(
         kind: member.kind || "unknown",
         id: member.id,
         callerCount: 0,
+        capped: undefined as true | undefined,
         ...rowLocation(member),
       };
     }
@@ -464,8 +470,43 @@ async function containerImpact(
     totalMemberCallers += r.callerCount;
   }
 
+  const truncationDiagnostics: string[] = [];
+  if (membersTruncated) {
+    truncationDiagnostics.push(
+      `Callers read for ${membersChecked} of ${members.length} members; member-level caller and dependent counts are lower bounds.`,
+    );
+  }
+  const importersCapped = expandCapped(importersResult);
+  const dependentsCapped = expandCapped(dependentsResult);
+  const containsCapped = expandCapped(containsResult);
+  const memberCallersCapped = callerResults.some((r) => r.capped === true);
+  if (containsCapped) {
+    truncationDiagnostics.push(
+      `At least ${members.length} members (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    );
+  }
+  if (importersCapped) {
+    truncationDiagnostics.push(
+      `At least ${directImporters.length} importers (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    );
+  }
+  if (dependentsCapped) {
+    truncationDiagnostics.push(
+      `At least ${directDependents.length} dependents (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    );
+  }
+  if (memberCallersCapped) {
+    truncationDiagnostics.push(
+      `At least ${totalMemberCallers} member-level callers (at least one member hit the server's ${EXPAND_MAX_EDGES}-edge limit).`,
+    );
+  }
+  diagnostics.push(...truncationDiagnostics);
+
   memberCallerCounts.sort((a, b) => b.callerCount - a.callerCount);
-  const topMembers = memberCallerCounts.filter((m) => m.callerCount > 0).slice(0, limit);
+  const topMembers = memberCallerCounts
+    .filter((m) => m.callerCount > 0)
+    .slice(0, limit)
+    .map(({ capped: _capped, ...rest }) => rest);
 
   const systemPathMapped = systemPath.map((n) => ({ name: n.name, kind: n.kind }));
 
@@ -514,10 +555,15 @@ async function containerImpact(
         flowPropagation: risk.flowPropagation || undefined,
         summary: {
           members: members.length,
+          ...(membersTruncated ? { membersChecked } : {}),
           directImporters: directImporters.length,
           directDependents: directDependents.length,
           memberLevelCallers: totalMemberCallers,
           dependents,
+          ...(importersCapped ? { importersCapped: true } : {}),
+          ...(dependentsCapped ? { dependentsCapped: true } : {}),
+          ...(containsCapped ? { membersCapped: true } : {}),
+          ...(memberCallersCapped ? { memberCallersCapped: true } : {}),
         },
         topImpactedMembers: topMembers.length > 0 ? topMembers : undefined,
         propagationBuckets: propagationBuckets.length > 0 ? propagationBuckets.map((b) => ({
@@ -549,6 +595,7 @@ async function containerImpact(
       ...impactHeaderLlm(target, risk, systemPathMapped, headerPath),
       llmLine("counts", [
         ["members", members.length],
+        ["members_checked", membersTruncated ? membersChecked : undefined],
         ["importers", directImporters.length],
         ["dependents", directDependents.length],
         ["member_callers", totalMemberCallers],
@@ -560,6 +607,10 @@ async function containerImpact(
       ...topMembers.map((m) => llmLine("member", [
         ["name", m.name], ["kind", m.kind], ["callers", m.callerCount],
         ["path", headerPath !== undefined && m.path === headerPath ? undefined : m.path], ["lines", lineSpan(m)],
+      ])),
+      ...truncationDiagnostics.map((message) => llmLine("diagnostic", [
+        ["code", "results_truncated"],
+        ["message", message],
       ])),
       ...impactTailLlm(risk, decisions, tasks, bugs),
     ];
@@ -576,10 +627,14 @@ async function containerImpact(
 
     // 4. Supporting context
     renderSupportingContext({
-      "Members:": members.length,
-      "Importers:": directImporters.length,
-      "Direct dependents:": directDependents.length,
-      "Member-level callers:": totalMemberCallers,
+      "Members:": containsCapped ? `at least ${members.length}` : members.length,
+      "Importers:": importersCapped ? `at least ${directImporters.length}` : directImporters.length,
+      "Direct dependents:": dependentsCapped ? `at least ${directDependents.length}` : directDependents.length,
+      "Member-level callers:": memberCallersCapped
+        ? `at least ${totalMemberCallers}`
+        : membersTruncated
+          ? `${totalMemberCallers} (from ${membersChecked} of ${members.length} members)`
+          : totalMemberCallers,
     });
 
     // 5. Next step
@@ -704,7 +759,9 @@ export function leafRowLlm(kind: string, node: any): string {
  */
 export function leafTruncationLlm(relation: Relation, slice: Slice<unknown>, target: string): string[] {
   if (!slice.truncated) return [];
-  const head = `${slice.total} ${relation}; showing ${slice.shown}.`;
+  const head = slice.capped
+    ? `At least ${slice.total} ${relation} (the server returns at most ${EXPAND_MAX_EDGES} edges); showing ${slice.shown}.`
+    : `${slice.total} ${relation}; showing ${slice.shown}.`;
   const caller = currentCaller();
   const page = caller.command({ action: "neighbors", symbol: target, relation });
   const message = caller.style === "tool"
@@ -781,6 +838,20 @@ async function leafImpact(
   };
   const risk = withheldOnDegraded(inferRiskSemantics(riskFacts), graph);
 
+  const callersCapped = expandCapped(callersResult);
+  const calleesCapped = expandCapped(calleesResult);
+  const leafDiagnostics: string[] = [];
+  if (callersCapped) {
+    leafDiagnostics.push(
+      `At least ${callersResult.nodes.length} callers (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    );
+  }
+  if (calleesCapped) {
+    leafDiagnostics.push(
+      `At least ${calleesResult.nodes.length} callees (the server returns at most ${EXPAND_MAX_EDGES} edges).`,
+    );
+  }
+
   if (isJson) {
     printJson(
       stripNulls({
@@ -799,6 +870,8 @@ async function leafImpact(
           callers: callersResult.nodes.length,
           callees: calleesResult.nodes.length,
           dependents,
+          ...(callersCapped ? { callersCapped: true } : {}),
+          ...(calleesCapped ? { calleesCapped: true } : {}),
         },
         callerList: callersResult.nodes.length > 0 ? callersResult.nodes.map(impactRowJson) : undefined,
         calleeList: calleesResult.nodes.length > 0 ? calleesResult.nodes.map(impactRowJson) : undefined,
@@ -811,11 +884,12 @@ async function leafImpact(
         decisions: decisions.length > 0 ? decisions : undefined,
         tasks: tasks.length > 0 ? tasks : undefined,
         bugs: bugs.length > 0 ? bugs : undefined,
+        diagnostics: leafDiagnostics.length > 0 ? leafDiagnostics : undefined,
       }),
     );
   } else if (format === "llm") {
-    const callerSlice = sliceEdgeResults(callersResult.nodes, limit);
-    const calleeSlice = sliceEdgeResults(calleesResult.nodes, limit);
+    const callerSlice = sliceEdgeResults(callersResult.nodes, limit, 0, callersCapped);
+    const calleeSlice = sliceEdgeResults(calleesResult.nodes, limit, 0, calleesCapped);
     const lines = [
       // With the answer, not before it (mapStaleLlm).
       ...mapStaleLlm(mapState),
@@ -847,8 +921,8 @@ async function leafImpact(
 
     // 4. Supporting context
     renderSupportingContext({
-      "Direct callers:": callersResult.nodes.length,
-      "Direct callees:": calleesResult.nodes.length,
+      "Direct callers:": callersCapped ? `at least ${callersResult.nodes.length}` : callersResult.nodes.length,
+      "Direct callees:": calleesCapped ? `at least ${calleesResult.nodes.length}` : calleesResult.nodes.length,
     });
 
     // 5. Next step
@@ -866,5 +940,9 @@ async function leafImpact(
 
     // 7. Decisions / Tasks / Bugs
     renderDecisionsTasksBugs(decisions, tasks, bugs);
+
+    if (leafDiagnostics.length > 0) {
+      renderNote(`Diagnostics: ${leafDiagnostics.join("; ")}`);
+    }
   }
 }

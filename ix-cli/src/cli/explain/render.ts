@@ -294,11 +294,11 @@ export function renderExplanation(
   }
 
   if (facts.callerCount > 0) {
-    contextLines.push(`Called by: ${facts.callerCount} entities`);
+    contextLines.push(`Called by: ${facts.callersCapped ? "at least " : ""}${facts.callerCount} entities`);
   }
 
   if (facts.calleeCount > 0) {
-    contextLines.push(`Calls: ${facts.calleeCount} entities`);
+    contextLines.push(`Calls: ${facts.calleesCapped ? "at least " : ""}${facts.calleeCount} entities`);
   }
 
   if (useFlow && flow!.upstreamHint) {
@@ -310,11 +310,11 @@ export function renderExplanation(
   }
 
   if (facts.memberCount > 0) {
-    contextLines.push(`Contains: ${facts.memberCount} members`);
+    contextLines.push(`Contains: ${facts.membersCapped ? "at least " : ""}${facts.memberCount} members`);
   }
 
   if (facts.importerCount > 0) {
-    contextLines.push(`Imported by: ${facts.importerCount} modules`);
+    contextLines.push(`Imported by: ${facts.importersCapped ? "at least " : ""}${facts.importerCount} modules`);
   }
 
   if (facts.downstreamDependents > 0) {
@@ -359,10 +359,12 @@ function renderUsedBy(facts: EntityFacts): string | null {
   if (examples.length === 0) return null;
 
   const total = Math.max(facts.callerCount, facts.dependentCount);
+  const capped = Boolean(facts.callersCapped || facts.dependentsCapped);
+  const atLeast = capped ? "at least " : "";
 
   if (examples.length === 1) {
     if (total > 1) {
-      return `Used by ${examples[0]} and ${total - 1} other${total - 1 === 1 ? "" : "s"}.`;
+      return `Used by ${examples[0]} and ${atLeast}${total - 1} other${total - 1 === 1 ? "" : "s"}.`;
     }
     return `Used by ${examples[0]}.`;
   }
@@ -370,7 +372,7 @@ function renderUsedBy(facts: EntityFacts): string | null {
   const listed = examples.slice(0, 3).join(", ");
   const remaining = total - examples.length;
   if (remaining > 0) {
-    return `Used by ${listed}, and ${remaining} other${remaining === 1 ? "" : "s"}.`;
+    return `Used by ${listed}, and ${atLeast}${remaining} other${remaining === 1 ? "" : "s"}.`;
   }
   return `Used by ${listed}.`;
 }

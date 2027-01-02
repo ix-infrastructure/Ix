@@ -183,7 +183,7 @@ exports[`ix impact: plugin-facing output > --format json > ambiguous target (def
 "$ ix impact draw --format json
 exit: 0
 --- stdout
-{"resolvedTarget":{"kind":"function","name":"draw"},"depth":1,"riskSummary":"Low risk — localized impact with limited propagation.","riskLevel":"low","riskCategory":"localized","atRiskBehavior":["Limited to immediate callers"],"summary":{"callers":0,"callees":1,"dependents":0},"calleeList":[{"kind":"function","name":"paint","path":"src/app.ts","lineStart":7,"lineEnd":9}],"resolutionNotices":[{"code":"ambiguous_target","target":"draw","message":"\\"draw\\" matches 2 candidates; using draw (src/app.ts).","chosen":{"id":"00000005-0000-4000-8000-000000000000","name":"draw","kind":"function","path":"src/app.ts"},"candidates":[{"id":"00000005-0000-4000-8000-000000000000","name":"draw","kind":"function","path":"src/app.ts","line":3,"score":-1,"rank":1},{"id":"00000004-0000-4000-8000-000000000000","name":"draw","kind":"function","path":"src/geometry.ts","line":5,"score":-1,"rank":2}],"total":2}]}
+{"resolvedTarget":{"kind":"function","name":"draw"},"depth":1,"riskSummary":"Unknown — no callers recorded in the graph; text search may still find uses.","riskLevel":"unknown","riskCategory":"unknown","atRiskBehavior":["No callers recorded in the graph; dynamic or non-graph references may still exist"],"nextStep":"Check text matches for callers: ix callers draw","summary":{"callers":0,"callees":1,"dependents":0},"calleeList":[{"kind":"function","name":"paint","path":"src/app.ts","lineStart":7,"lineEnd":9}],"resolutionNotices":[{"code":"ambiguous_target","target":"draw","message":"\\"draw\\" matches 2 candidates; using draw (src/app.ts).","chosen":{"id":"00000005-0000-4000-8000-000000000000","name":"draw","kind":"function","path":"src/app.ts"},"candidates":[{"id":"00000005-0000-4000-8000-000000000000","name":"draw","kind":"function","path":"src/app.ts","line":3,"score":-1,"rank":1},{"id":"00000004-0000-4000-8000-000000000000","name":"draw","kind":"function","path":"src/geometry.ts","line":5,"score":-1,"rank":2}],"total":2}]}
 
 --- stderr
 
@@ -241,10 +241,11 @@ diagnostic code=ambiguous_target target=draw chosen=draw shown=2 total=2 message
 candidate n=1 name=draw kind=function path=src/app.ts id=00000005
 candidate n=2 name=draw kind=function path=src/geometry.ts id=00000004
 hint text="Use --pick <n> or --path to choose another."
-impact target=draw kind=function risk=low category=localized summary="Low risk — localized impact with limited propagation."
-behavior text="Limited to immediate callers"
+impact target=draw kind=function risk=unknown category=unknown summary="Unknown — no callers recorded in the graph; text search may still find uses."
+behavior text="No callers recorded in the graph; dynamic or non-graph references may still exist"
 counts callers=0 callees=1 shown_callers=0 shown_callees=1 dependents_total=0
 callee name=paint kind=function path=src/app.ts lines=7-9
+next text="Check text matches for callers: ix callers draw"
 
 --- stderr
 
@@ -304,13 +305,16 @@ Resolved: function draw
 
 
 Risk summary
-  Low risk — localized impact with limited propagation.
+  Unknown — no callers recorded in the graph; text search may still find uses.
 
 At-risk behavior
-  • Limited to immediate callers
+  • No callers recorded in the graph; dynamic or non-graph references may still exist
 
 Supporting context
   Direct callees:   1
+
+Next
+  Note  Check text matches for callers: ix callers draw
 
 Calls
   function   paint
