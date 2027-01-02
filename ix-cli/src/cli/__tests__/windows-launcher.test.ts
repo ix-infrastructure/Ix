@@ -46,6 +46,9 @@ describe("windowsShimBody", () => {
     expect(body).toContain("exit /b 1");
   });
 
+  it("marks the generated shim for content-based ownership checks", () => {
+    expect(windowsShimBody(FLAT)).toContain("REM Ix installer-managed launcher");
+  });
   it("escapes the pipe so cmd.exe prints it instead of building a pipeline", () => {
     // A bare | in `echo irm ... | iex` pipes echo's output into `iex`, which
     // does not exist as a program on Windows, so the recovery line would be
