@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { parseFile } from '../index.js';
+import { parseFile, summarizeParseResult } from '../index.js';
 
 describe('PHP queries', () => {
   it('normalizes namespace imports to the imported class name', () => {
@@ -175,6 +175,122 @@ use Vendor\\Contracts\\{DomainService as DS, Repo};
     });
     // The `as DS` alias is a local name, never an imported symbol.
     expect(result!.relationships.filter((r) => r.predicate === 'IMPORTS' && r.dstName === 'DS')).toEqual([]);
+  });
+
+  it('captures grouped use members with sub-namespaces and aliases', () => {
+    const result = parseFile(
+      '/repo/UseCase.php',
+      [
+        '<?php',
+        'namespace App\\Admin;',
+        '',
+        'use App\\{Models\\Base as Root, Models\\Other};',
+      ].join('\n'),
+    );
+
+    expect(result).not.toBeNull();
+    expect(result!.relationships.filter(r => r.predicate === 'IMPORTS')).toEqual([
+      {
+        srcName: 'UseCase.php',
+        dstName: 'Base',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\Models\\Base',
+        importAliased: true,
+        importLocal: 'Root',
+      },
+      {
+        srcName: 'UseCase.php',
+        dstName: 'Other',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\Models\\Other',
+      },
+    ]);
+  });
+
+  it('records importKind on grouped use function and use const declarations', () => {
+    const result = parseFile(
+      '/repo/Imports.php',
+      [
+        '<?php',
+        'namespace App\\Admin;',
+        '',
+        'use function App\\{other as Base, helper};',
+        'use const App\\{FLAG as F};',
+        'use App\\{function inlineFn, const INLINE_CONST, Models\\RealClass};',
+      ].join('\n'),
+    );
+
+    expect(result).not.toBeNull();
+    expect(result!.relationships.filter(r => r.predicate === 'IMPORTS')).toEqual([
+      {
+        srcName: 'Imports.php',
+        dstName: 'other',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\other',
+        importKind: 'function',
+        importAliased: true,
+        importLocal: 'Base',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'helper',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\helper',
+        importKind: 'function',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'FLAG',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\FLAG',
+        importKind: 'const',
+        importAliased: true,
+        importLocal: 'F',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'inlineFn',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\inlineFn',
+        importKind: 'function',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'INLINE_CONST',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\INLINE_CONST',
+        importKind: 'const',
+      },
+      {
+        srcName: 'Imports.php',
+        dstName: 'RealClass',
+        predicate: 'IMPORTS',
+        importRaw: 'App\\Models\\RealClass',
+      },
+    ]);
+  });
+
+  it.each([
+    ['braced',
+      ['<?php', 'namespace App { use X\\Base; use Y\\{Other}; }', 'namespace { use Z\\GlobalOne; use W\\{GlobalTwo}; }'].join('\n'),
+      ''],
+    ['unbraced',
+      ['<?php', 'namespace App;', 'use X\\Base; use Y\\{Other};', 'namespace OtherApp;', 'use Z\\GlobalOne; use W\\{GlobalTwo};'].join('\n'),
+      'otherapp'],
+  ])('records each PHP import namespace in a file with several %s blocks', (_, source, secondScope) => {
+    const result = parseFile('/repo/Imports.php', source);
+    expect(result).not.toBeNull();
+    const expected = [
+      ['Base', 'app'],
+      ['Other', 'app'],
+      ['GlobalOne', secondScope],
+      ['GlobalTwo', secondScope],
+    ];
+    const scopes = (items: Array<{ dstName: string; importScope?: string }>) =>
+      items.map(i => [i.dstName, i.importScope]);
+    expect(scopes(result!.relationships.filter(r => r.predicate === 'IMPORTS'))).toEqual(expected);
+    const stored = JSON.parse(JSON.stringify(summarizeParseResult(result!)));
+    expect(scopes(stored.imports)).toEqual(expected);
   });
 
   it('resolves calls through typed properties and method parameters', () => {

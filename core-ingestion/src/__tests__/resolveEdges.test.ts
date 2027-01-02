@@ -425,6 +425,118 @@ function run(Alpha $a): void { new Alpha(); }
     ]);
   });
 
+  it.each([
+    ['aliased', 'use App\\{Models\\Base as Root};', 'class Child extends Root { public function run(): void { $this->save(); } }'],
+    ['unaliased', 'use App\\{Models\\Base};', 'class Child extends Base { public function run(): void { $this->save(); } }'],
+  ])('resolves PHP inherited calls through an %s grouped use with a sub-namespace', (_, useStmt, childClass) => {
+    const files = [
+      parseFile('/repo/app/Models/Base.php', '<?php\nnamespace App\\Models;\nclass Base { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Root.php', '<?php\nnamespace App;\nclass Root { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Admin/Base.php', '<?php\nnamespace App\\Admin;\nclass Base { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Admin/Child.php', ['<?php', 'namespace App\\Admin;', useStmt, childClass].join('\n'))!,
+    ];
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS')).toEqual([
+      expect.objectContaining({ srcName: 'Child.run', dstFilePath: '/repo/app/Models/Base.php', dstQualifiedKey: 'Base.save' }),
+    ]);
+  });
+
+  it.each([
+    ['aliased grouped use function', 'use function App\\{other as Base};'],
+    ['unaliased grouped use function', 'use function App\\{Base};'],
+    ['per-clause grouped use function', 'use App\\{function other as Base};'],
+    ['single-clause use function', 'use function App\\other as Base;'],
+  ])('ignores %s when resolving a PHP inherited class method', (_, useStmt) => {
+    const files = [
+      parseFile('/repo/app/Admin/Base.php', '<?php\nnamespace App\\Admin;\nclass Base { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Other.php', '<?php\nnamespace App;\nclass Other { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Base.php', '<?php\nnamespace App;\nclass Base { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Admin/Child.php', ['<?php', 'namespace App\\Admin;', useStmt, 'class Child extends Base { public function run(): void { $this->save(); } }'].join('\n'))!,
+    ];
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS')).toEqual([
+      expect.objectContaining({ srcName: 'Child.run', dstFilePath: '/repo/app/Admin/Base.php', dstQualifiedKey: 'Base.save' }),
+    ]);
+  });
+
+  it.each([
+    ['aliased', 'use X\\Base as Root;'],
+    ['unaliased', 'use X\\Root;'],
+  ])('does not apply an %s PHP import from a type-less namespace block to another namespace', (_, useStmt) => {
+    const files = [
+      parseFile('/repo/app/X/Base.php', '<?php\nnamespace X;\nclass Base { public function save(): void {} }\n')!,
+      parseFile('/repo/app/X/Root.php', '<?php\nnamespace X;\nclass Root { public function save(): void {} }\n')!,
+      parseFile('/repo/app/B/Root.php', '<?php\nnamespace B;\nclass Root { public function save(): void {} }\n')!,
+      parseFile(
+        '/repo/app/Multi.php',
+        [
+          '<?php',
+          `namespace A { ${useStmt} function f() {} }`,
+          'namespace B { class Child extends Root { public function run(): void { $this->save(); } } }',
+        ].join('\n'),
+      )!,
+    ];
+
+    const calls = resolveEdges(files).filter(edge => edge.predicate === 'CALLS' && edge.srcName === 'Child.run');
+    expect(calls).toEqual([
+      expect.objectContaining({ srcName: 'Child.run', dstFilePath: '/repo/app/B/Root.php', dstQualifiedKey: 'Root.save' }),
+    ]);
+  });
+
+  it.each([
+    ['single', 'use X\\Base;'],
+    ['grouped', 'use X\\{Base};'],
+  ])('resolves PHP inherited calls through a %s use beside a global namespace block', (_, useStmt) => {
+    const files = [
+      parseFile('/repo/app/X/Base.php', '<?php\nnamespace X;\nclass Base { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Y/Base.php', '<?php\nnamespace Y;\nclass Base { public function save(): void {} }\n')!,
+      parseFile(
+        '/repo/app/Multi.php',
+        [
+          '<?php',
+          'namespace App {',
+          '  ' + useStmt,
+          '  class Child extends Base { public function run(): void { $this->save(); } }',
+          '}',
+          'namespace {',
+          '  function app_boot() {}',
+          '}',
+        ].join('\n'),
+      )!,
+    ];
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS' && edge.srcName === 'Child.run')).toEqual([
+      expect.objectContaining({ srcName: 'Child.run', dstFilePath: '/repo/app/X/Base.php', dstQualifiedKey: 'Base.save' }),
+    ]);
+  });
+
+  it.each([
+    ['single use in global namespace', 'use X\\{Base};', 'use Y\\Base;', '/repo/app/Y/Base.php'],
+    ['grouped use in global namespace', 'use X\\Base;', 'use Y\\{Base};', '/repo/app/Y/Base.php'],
+    ['no use in global namespace', 'use X\\{Base};', '', '/repo/app/Base.php'],
+  ])('keeps global PHP namespace separate from named ones: %s', (_, named, global, target) => {
+    const files = [
+      parseFile('/repo/app/X/Base.php', '<?php\nnamespace X;\nclass Base { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Y/Base.php', '<?php\nnamespace Y;\nclass Base { public function save(): void {} }\n')!,
+      parseFile('/repo/app/Base.php', '<?php\nclass Base { public function save(): void {} }\n')!,
+      parseFile(
+        '/repo/app/Multi.php',
+        [
+          '<?php',
+          'namespace App { ' + named + ' function app_boot() {} }',
+          'namespace {',
+          '  ' + global,
+          '  class Child extends Base { public function run(): void { $this->save(); } }',
+          '}',
+        ].join('\n'),
+      )!,
+    ];
+
+    expect(resolveEdges(files).filter(edge => edge.predicate === 'CALLS' && edge.srcName === 'Child.run')).toEqual([
+      expect.objectContaining({ srcName: 'Child.run', dstFilePath: target, dstQualifiedKey: 'Base.save' }),
+    ]);
+  });
+
   describe('PHP aliased imports (#1021)', () => {
     const account = () => parseFile(
       '/repo/app/Models/Account.php',

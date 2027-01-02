@@ -29,9 +29,11 @@ export interface FileSummary {
    */
   exportPublicNames?: Array<[string, string, string?]>;
   /** The file's IMPORTS relationships, as the import resolver reads them. */
-  imports: Array<{ dstName: string; importRaw?: string; importVia?: string; importAliased?: boolean; importLocal?: string }>;
+  imports: Array<{ dstName: string; importRaw?: string; importKind?: 'type' | 'function' | 'const'; importScope?: string; importVia?: string; importAliased?: boolean; importLocal?: string }>;
   /** `[fqcn, typeName]` for unambiguous PHP types. */
   phpTypes?: Array<[string, string]>;
+  /** PHP: number of `namespace` declarations when the file has more than one. */
+  phpNamespaceBlocks?: number;
   /** Receiver inference facts needed across incremental batches. */
   receiverFactories?: Array<[string, string]>;
   receiverHeritage?: Array<[string, string]>;
@@ -114,7 +116,9 @@ export function summaryBindings(s: Partial<BindingFields> | undefined): Map<stri
     for (const [name, type] of s.receiverFactories) out.set(`f\0${pkg}\0${name}\0${type}\0${imports}`, javaMember(s, name));
   }
   if (s.receiverHeritage?.length) {
-    const imports = s.language === SupportedLanguages.PHP ? phpHeritageImportsKey(s.imports) : heritageImportsKey(s.imports);
+    const imports = s.language === SupportedLanguages.PHP
+      ? phpHeritageImportsKey(s.imports)
+      : heritageImportsKey(s.imports);
     for (const [name, base] of s.receiverHeritage) out.set(`h\0${pkg}\0${name}\0${base}\0${imports}`, [name]);
   }
   // PHP: whether a subclass's call takes this abstract method or a later parent's.
@@ -176,10 +180,11 @@ export function heritageImportsKey(imports: Array<{ dstName: string }> | undefin
  * path counts, and so does the name an alias binds it to.
  */
 function phpHeritageImportsKey(
-  imports: Array<{ dstName: string; importRaw?: string; importAliased?: boolean; importLocal?: string }> | undefined,
+  imports: Array<{ dstName: string; importRaw?: string; importKind?: 'type' | 'function' | 'const'; importScope?: string; importAliased?: boolean; importLocal?: string }> | undefined,
 ): string {
-  const keys = (imports ?? []).map(i =>
-    `${i.importRaw ?? i.dstName}${i.importAliased ? ` as ${i.importLocal ?? ''}` : ''}`);
+  const keys = (imports ?? [])
+    .filter(i => i.importKind !== 'function' && i.importKind !== 'const')
+    .map(i => `${i.importRaw ?? i.dstName}${i.importAliased ? ` as ${i.importLocal ?? ''}` : ''}${typeof i.importScope === 'string' ? ` in namespace ${i.importScope}` : ''}`);
   return [...new Set(keys)].sort().join('\0');
 }
 
